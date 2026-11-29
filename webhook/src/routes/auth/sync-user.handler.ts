@@ -36,7 +36,7 @@ export const syncUserHandler = async (
   }
 
   const user = await syncUser(uid, email)
-  const claimsUpdated = await syncClaims(uid)
+  const claimsUpdated = await syncClaims(user.id, { firebaseUid: user.firebase_uid })
 
   logger.info('auth.sync_user.succeeded', { uid: user.firebase_uid, claimsUpdated })
   return res.status(200).json({

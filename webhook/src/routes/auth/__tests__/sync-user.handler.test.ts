@@ -60,7 +60,9 @@ describe('auth/sync-user.handler', () => {
     await runHandler(syncUserHandler, req, res)
 
     expect(syncUser).toHaveBeenCalledWith('firebase-user-123', 'user@example.com')
-    expect(syncClaims).toHaveBeenCalledWith('firebase-user-123')
+    expect(syncClaims).toHaveBeenCalledWith('firebase-user-123', {
+      firebaseUid: 'firebase-user-123',
+    })
 
     expect(res.status).toHaveBeenCalledWith(200)
     expect(res.json).toHaveBeenCalledWith({
@@ -97,6 +99,9 @@ describe('auth/sync-user.handler', () => {
     await runHandler(syncUserHandler, req, res)
 
     expect(syncUser).toHaveBeenCalledWith('firebase-user-456', 'legacy@example.com')
+    expect(syncClaims).toHaveBeenCalledWith('legacy-uuid-456', {
+      firebaseUid: 'firebase-user-456',
+    })
     expect(res.status).toHaveBeenCalledWith(200)
     expect(res.json).toHaveBeenCalledWith({
       claimsUpdated: true,

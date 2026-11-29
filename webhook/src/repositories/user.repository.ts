@@ -62,13 +62,28 @@ export async function findUserByUid(
   return result.rows[0] ?? null
 }
 
-export async function listUserRoles(uid: string, ordered = false): Promise<UserRole[]> {
-  const result = await query<UserRoleRow>(
-    `SELECT r.name AS role
+export async function findFirebaseUidById(
+  id: string,
+  client?: PoolClient
+): Promise<string | null> {
+  const sql = 'SELECT firebase_uid FROM safetrust.users WHERE id = $1 LIMIT 1'
+  const result = client
+    ? await client.query<{ firebase_uid: string }>(sql, [id])
+    : await query<{ firebase_uid: string }>(sql, [id])
+  return result.rows[0]?.firebase_uid ?? null
+}
+
+export async function listUserRoles(
+  uid: string,
+  ordered = false,
+  client?: PoolClient
+): Promise<UserRole[]> {
+  const sql = `SELECT r.name AS role
      FROM safetrust.user_roles ur
      JOIN safetrust.roles r ON r.id = ur.role_id
-     WHERE ur.user_id = $1${ordered ? ' ORDER BY r.name DESC' : ''}`,
-    [uid]
-  )
+     WHERE ur.user_id = $1${ordered ? ' ORDER BY r.name DESC' : ''}`
+  const result = client
+    ? await client.query<UserRoleRow>(sql, [uid])
+    : await query<UserRoleRow>(sql, [uid])
   return result.rows.map((row) => row.role)
 }

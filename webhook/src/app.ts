@@ -65,7 +65,6 @@ app.use(cors(corsOptions(corsPolicy)))
 app.use('/health', healthRateLimit)
 app.use('/api/escrows/initialize', publicRateLimit)
 app.use('/reconciliation', publicRateLimit)
-app.use('/webhooks', publicRateLimit)
 app.use('/api', apiIpRateLimit)
 app.use('/api/auth', authIpRateLimit)
 

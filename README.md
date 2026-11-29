@@ -218,7 +218,9 @@ The claim flow is:
    The `on_user_roles_changed` event trigger in
    [`public_user_roles.yaml`](./metadata/tenants/safetrust/databases/tables/public_user_roles.yaml)
    POSTs the insert/delete event to `/webhooks/sync-claims`, authenticated with
-   the `x-hasura-event-secret` header built from `HASURA_EVENT_SECRET`.
+   the `x-hasura-event-secret` header built from `HASURA_EVENT_SECRET`. The
+   endpoint uses its own delivery-sized rate limit (`WEBHOOK_RATE_LIMIT_MAX`)
+   instead of the shared public limiter.
 3. Hasura reads the claims from the configured namespace on every request. An
    existing ID token keeps its old claims until the client refreshes it with
    `getIdToken(true)`.

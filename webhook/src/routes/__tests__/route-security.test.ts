@@ -31,6 +31,7 @@ jest.mock('../../middleware/rate-limit', () => {
     apiIpRateLimit: passThrough,
     apiRouteIpRateLimit: passThrough,
     apiRateLimit: passThrough,
+    claimsWebhookRateLimit: passThrough,
     authIpRateLimit: passThrough,
     authRateLimit: passThrough,
   }
@@ -338,7 +339,6 @@ describe('public route boundary', () => {
       '/reconciliation:publicRateLimit',
       '/reconciliation:reconciliationRoutes',
       '/webhooks:claimsWebhookRoutes',
-      '/webhooks:publicRateLimit',
     ])
 
     const bareUses = [...appSource.matchAll(/app\.use\(\s*([A-Za-z_$][\w$]*)\s*\)/g)]

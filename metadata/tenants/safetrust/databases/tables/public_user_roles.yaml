@@ -7,7 +7,8 @@ event_triggers:
       enable_manual: false
       insert:
         columns: "*"
-      delete: {}
+      delete:
+        columns: "*"
     retry_conf:
       num_retries: 3
       interval_sec: 10
