@@ -2,8 +2,8 @@ import request from 'supertest'
 import express from 'express'
 import router, { setPaymentMiddleware } from '../initialize.route'
 import { setX402ResourceServer, buildX402ResourceServer } from '../../../config/x402'
-import { FacilitatorClient } from '@x402/core/server'
 import { errorHandler } from '../../../middleware/error-handler'
+import { FacilitatorClient } from '@x402/core/server'
 
 jest.mock('../../../services/escrow.service', () => ({
   EscrowValidationError: class EscrowValidationError extends Error {
@@ -99,6 +99,8 @@ describe('initialize.route with official x402 payment gate', () => {
       expect(res.body.success).toBe(false)
       expect(res.body.error).toBe('Service unavailable')
       expect(res.body.code).toBe('feature_unavailable')
+      // The internal reason is never exposed on a 5xx body.
+      expect(JSON.stringify(res.body)).not.toContain('x402 payments are disabled')
     })
 
     it('fails closed when an X-Payment header is sent while x402 is disabled', async () => {

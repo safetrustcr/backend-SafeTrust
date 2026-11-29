@@ -16,6 +16,15 @@ jest.mock('../../../services/reconciliation.service', () => ({
 
 describe('syncEscrowsHandler', () => {
   let syncEscrowsHandler: (req: Request, res: Response) => Promise<Response>
+  const originalPlatformTenantId = process.env.PLATFORM_TENANT_ID
+
+  afterEach(() => {
+    if (originalPlatformTenantId === undefined) {
+      delete process.env.PLATFORM_TENANT_ID
+    } else {
+      process.env.PLATFORM_TENANT_ID = originalPlatformTenantId
+    }
+  })
 
   beforeEach(async () => {
     jest.clearAllMocks()
@@ -65,6 +74,7 @@ describe('syncEscrowsHandler', () => {
   })
 
   it('processes chunks successfully when SOROBAN_VALIDATION_ENABLED is false', async () => {
+    process.env.PLATFORM_TENANT_ID = 'tenant-test'
     ;(reconciliationService.fetchEscrowContractIds as jest.Mock).mockResolvedValueOnce([
       'mock_1',
     ])
@@ -95,13 +105,15 @@ describe('syncEscrowsHandler', () => {
 
     expect(reconciliationService.syncEscrowsWithIndexer).toHaveBeenCalledWith(['mock_1'], {
       applyTransitions: true,
-      tenantId: 'safetrust',
+      tenantId: 'tenant-test',
     })
     expect(reconciliationService.validateSorobanDrift).toHaveBeenCalledWith(
       ['mock_1'],
       'testnet',
-      { tenantId: 'safetrust', skipStatusCorrectionFor: ['mock_1'] }
+      { tenantId: 'tenant-test', skipStatusCorrectionFor: ['mock_1'] }
     )
+    expect(reconciliationService.fetchEscrowContractIds).toHaveBeenCalledWith('tenant-test')
+    expect(reconciliationService.detectStaleEscrows).toHaveBeenCalledWith(7, 'tenant-test')
 
     expect(res.status).toHaveBeenCalledWith(200)
     expect(res.json).toHaveBeenCalledWith(
