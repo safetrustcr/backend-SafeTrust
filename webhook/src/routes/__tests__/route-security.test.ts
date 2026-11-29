@@ -371,7 +371,7 @@ describe('public route boundary', () => {
       .toEqual(['/api/escrows/confirm-transaction'])
 
     const reconciliation = readFileSync(
-      join(__dirname, '..', 'reconciliation', 'sync-escrows.route.ts'),
+      join(__dirname, '..', 'reconciliation', 'index.ts'),
       'utf8'
     )
     expect(declaredPaths(reconciliation)).toEqual(['/sync-escrows'])
@@ -380,7 +380,7 @@ describe('public route boundary', () => {
   it('requires role middleware on every write route except the public allowlist', () => {
     const publicWrites = new Set([
       'escrows/initialize.route.ts:/api/escrows/initialize',
-      'reconciliation/sync-escrows.route.ts:/sync-escrows',
+      'reconciliation/index.ts:/sync-escrows',
     ])
     const violations = routeSourceFiles(join(__dirname, '..'))
       .flatMap((file) => {

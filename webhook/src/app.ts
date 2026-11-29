@@ -15,7 +15,7 @@ import {
 } from './middleware/rate-limit'
 
 import routes from './routes'
-import reconciliationRoutes from './routes/reconciliation/sync-escrows.route'
+import reconciliationRoutes from './routes/reconciliation'
 
 const app: Application = express()
 

@@ -135,7 +135,7 @@ The current flow is:
   reconciles indexed escrow state into Postgres; there are no inbound
   webhooks from Trustless Work any more.
 
-See [`sync-escrows`](../../webhook/src/routes/reconciliation/sync-escrows.route.ts)
+See [`sync-escrows`](../../webhook/src/routes/reconciliation/index.ts)
 for the polling implementation.
 
 ## Repository structure

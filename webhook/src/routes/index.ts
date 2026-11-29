@@ -14,7 +14,7 @@ import authRoutes from './auth'
 import apartmentRoutes from './apartments'
 import bidRequestsRoute from './bid-requests'
 import reservationsRoute from './reservations'
-import escrowClaimsRoute from './escrow-claims/claims.route'
+import escrowClaimsRoute from './escrow-claims'
 import v1BookingsRoute from './v1/bookings'
 
 const router = express.Router()
