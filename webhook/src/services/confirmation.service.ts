@@ -726,85 +726,6 @@ export async function processHelperSubmission(params: {
     }
   }
 
-  // Look up expected booking parties if not passed explicitly
-  let expectedSources = params.expectedSourceAccounts
-  if (!expectedSources || expectedSources.length === 0) {
-    try {
-      const escrowRow = await db.query(
-        `SELECT e.approver, e.marker, e.releaser, gw.wallet_address AS guest_wallet, hw.wallet_address AS host_wallet
-         FROM safetrust.trustless_work_escrows e
-         LEFT JOIN safetrust.reservations r ON r.escrow_id = e.id
-         LEFT JOIN safetrust.apartments a ON a.id = r.apartment_id
-         LEFT JOIN safetrust.user_wallets gw ON gw.user_id = r.guest_id AND gw.chain_type = 'STELLAR' AND gw.is_primary = true
-         LEFT JOIN safetrust.user_wallets hw ON hw.user_id = a.owner_id AND hw.chain_type = 'STELLAR' AND hw.is_primary = true
-         WHERE (e.contract_id = $1 OR e.id::text = $1)
-         LIMIT 1`,
-        [escrowId]
-      )
-      if (!escrowRow.rows?.[0]) {
-        return {
-          success: false,
-          stage: 'xdr_issued',
-          txHash: '',
-          escrowId,
-          action,
-          network,
-          submissionPath: 'helper',
-          error: `Escrow record not found for ${escrowId}: party verification failed`,
-        }
-      }
-      const r = escrowRow.rows[0]
-      const config = getStellarConfig()
-      expectedSources = [
-        r.approver,
-        r.guest_wallet,
-        r.marker,
-        r.host_wallet,
-        config.platformWallet,
-        config.releaseSigner,
-      ].filter(Boolean) as string[]
-
-      if (expectedSources.length === 0) {
-        return {
-          success: false,
-          stage: 'xdr_issued',
-          txHash: '',
-          escrowId,
-          action,
-          network,
-          submissionPath: 'helper',
-          error: `No authorized party sources found for escrow ${escrowId}`,
-        }
-      }
-    } catch (err) {
-      return {
-        success: false,
-        stage: 'xdr_issued',
-        txHash: '',
-        escrowId,
-        action,
-        network,
-        submissionPath: 'helper',
-        error: `Database lookup failure while verifying party sources for escrow ${escrowId}: ${(err as Error).message}`,
-      }
-    }
-  }
-
-  // Pre-validate signed XDR against network passphrase, contract binding, action, and expected source party
-  const xdrValidation = validateSignedXdr(signedXdr, network, escrowId, action, expectedSources)
-  if (!xdrValidation.valid) {
-    return {
-      success: false,
-      stage: 'xdr_issued',
-      txHash: '',
-      escrowId,
-      action,
-      network,
-      submissionPath: 'helper',
-      error: xdrValidation.error ?? 'Invalid signed XDR',
-    }
-  }
-
   // Derive the hash locally before sending; malformed XDR was never submitted.
   const derivedHash = deriveTxHashFromSignedXdr(signedXdr, network)
   if (!derivedHash) {
@@ -817,6 +738,27 @@ export async function processHelperSubmission(params: {
       network,
       submissionPath: 'helper',
       error: 'Signed XDR is malformed and cannot be submitted',
+    }
+  }
+
+  // Pre-validate signed XDR against network passphrase, contract binding, action, and expected source party
+  const xdrValidation = validateSignedXdr(
+    signedXdr,
+    network,
+    escrowId,
+    action,
+    params.expectedSourceAccounts
+  )
+  if (!xdrValidation.valid) {
+    return {
+      success: false,
+      stage: 'xdr_issued',
+      txHash: '',
+      escrowId,
+      action,
+      network,
+      submissionPath: 'helper',
+      error: xdrValidation.error ?? 'Invalid signed XDR',
     }
   }
 

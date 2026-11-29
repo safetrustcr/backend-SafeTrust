@@ -39,30 +39,21 @@ function buildSignedXdr(options: {
     networkPassphrase: Networks.TESTNET,
   })
 
-  if (options.action === 'deploy' || !options.action) {
-    builder.addOperation(
-      Operation.invokeHostFunction({
-        func: xdr.HostFunction.hostFunctionTypeInvokeContract(
-          new xdr.InvokeContractArgs({
-            contractAddress: Address.fromString(
-              options.contractId ?? 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'
-            ).toScAddress(),
-            functionName: 'init',
-            args: [],
-          })
-        ),
-        auth: [],
-      })
-    )
-  } else {
-    builder.addOperation(
-      Operation.payment({
-        destination: kp.publicKey(),
-        asset: Asset.native(),
-        amount: '10',
-      })
-    )
-  }
+  const contractAddress = options.contractId ?? 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'
+  const fnName = options.action === 'fund' ? 'fund' : 'initialize'
+
+  builder.addOperation(
+    Operation.invokeHostFunction({
+      func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(contractAddress).toScAddress(),
+          functionName: fnName,
+          args: [],
+        })
+      ),
+      auth: [],
+    })
+  )
 
   const tx = builder.setTimeout(0).build()
   tx.sign(kp)
@@ -196,7 +187,7 @@ describe('Confirmation Service - Issue #660', () => {
     })
 
     it('records a retry record (pending_confirmation) when the helper send times out, without resending', async () => {
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'deploy' })
       const mockFetch = jest.fn().mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
       global.fetch = mockFetch as any
       mockedDbQuery.mockResolvedValueOnce({ rows: [{ id: 'retry-uuid-2' }] } as any)
@@ -219,7 +210,7 @@ describe('Confirmation Service - Issue #660', () => {
     })
 
     it('keeps xdr_issued and writes no retry record when the helper rejects with a 4xx', async () => {
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'deploy' })
       global.fetch = jest.fn().mockResolvedValue({
         ok: false,
         status: 400,
@@ -266,7 +257,7 @@ describe('Confirmation Service - Issue #660', () => {
         })
 
       global.fetch = mockFetch
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'fund' })
 
       mockedDbQuery
         .mockResolvedValueOnce({ rows: [{ id: 'retry-dead-1', status: 'retrying' }] } as any)
@@ -304,7 +295,7 @@ describe('Confirmation Service - Issue #660', () => {
         })
 
       global.fetch = mockFetch
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'fund' })
 
       mockedDbQuery
         .mockResolvedValueOnce({ rows: [{ id: 'retry-pending-1', status: 'retrying' }] } as any)
