@@ -55,11 +55,6 @@ COPY --from=builder /app/crates/webhook-verifier/index.node /app/crates/webhook-
 COPY --from=builder /app/crates/webhook-verifier/index.js /app/crates/webhook-verifier/index.js
 COPY --from=builder /app/crates/webhook-verifier/fallback.js /app/crates/webhook-verifier/fallback.js
 COPY --from=builder /app/crates/webhook-verifier/package.json /app/crates/webhook-verifier/package.json
-COPY --from=builder /app/crates/zk-verifier/index.node /app/crates/zk-verifier/index.node
-COPY --from=builder /app/crates/zk-verifier/package.json /app/crates/zk-verifier/package.json
-COPY --from=builder /app/crates/zk-verifier/index.d.ts /app/crates/zk-verifier/index.d.ts
-COPY --from=builder /app/crates/zk-verifier/bb /app/crates/zk-verifier/bb
-RUN chmod 0755 /app/crates/zk-verifier/bb
 # Runtime pieces of the stellar-utils addon (package.json → main: native/index.node).
 # Placed at /app/crates/… so `require('../../../../crates/stellar-utils')` from
 # dist/routes/auth resolves correctly.
@@ -74,9 +69,6 @@ COPY --from=builder /app/crates/pg-bulk-upsert/package.json /app/crates/pg-bulk-
 # soroban-reconciler: reconcile escrow state.
 COPY --from=builder /app/crates/soroban-reconciler/package.json /app/crates/soroban-reconciler/package.json
 COPY --from=builder /app/crates/soroban-reconciler/native /app/crates/soroban-reconciler/native
-# x402-processor: x402 payment protocol verifier (built by build:rust --workspace).
-COPY --from=builder /app/crates/x402-processor/index.node /app/crates/x402-processor/index.node
-COPY --from=builder /app/crates/x402-processor/package.json /app/crates/x402-processor/package.json
 # escrow-state-machine: compile-time SafeTrust escrow lifecycle (built by build:rust --workspace).
 COPY --from=builder /app/crates/escrow-state-machine/index.node /app/crates/escrow-state-machine/index.node
 COPY --from=builder /app/crates/escrow-state-machine/package.json /app/crates/escrow-state-machine/package.json
