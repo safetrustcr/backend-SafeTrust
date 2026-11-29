@@ -6,10 +6,13 @@
  *              and durable PostgreSQL retry mechanism for escrow transactions.
  */
 
+import { Networks, Transaction, FeeBumpTransaction, TransactionBuilder } from '@stellar/stellar-sdk'
 import db, { withTransaction } from './db'
 import { hasuraRequest } from './hasura'
-import { getTrustlessWorkApiKey, getTrustlessWorkApiUrl } from '../lib/source-adapters/tw.adapter'
 import { getPlatformTenantId } from '../config/tenant'
+import { getTransactionByHash } from '../clients/stellar.client'
+import { sendTransaction, updateIndexerFromTxHash } from '../clients/trustless-work.client'
+import { UpstreamError, UpstreamTimeoutError } from '../utils/upstream-errors'
 import {
   upsertRetryRecord,
   updateRetryRecordStatus,
@@ -24,6 +27,17 @@ export {
   type UpsertRetryRecordParams,
 }
 
+/** Describe an upstream failure for the retry record / result error field. */
+function upstreamErrorText(upstream: string, error: unknown): string {
+  if (error instanceof UpstreamTimeoutError) {
+    return `${upstream} timed out after ${error.timeoutMs} ms at ${error.upstreamPath}`
+  }
+  if (error instanceof UpstreamError) {
+    return `${upstream} upstream error at ${error.upstreamPath}: ${error.message}`
+  }
+  return `${upstream} request failed: ${error instanceof Error ? error.message : String(error)}`
+}
+
 // ── Types & Constants ─────────────────────────────────────────────────────────
 
 export type LifecycleStage =
@@ -32,6 +46,8 @@ export type LifecycleStage =
   | 'ledger_confirmed'
   | 'tw_indexed'
   | 'confirmed'
+  /** Terminal failure: the transaction can never confirm, so retries stop. */
+  | 'dead_letter'
 
 export type EscrowAction = 'deploy' | 'fund'
 export type SubmissionPath = 'helper' | 'external'
@@ -112,39 +128,31 @@ export async function verifyStellarTransaction(
     }
   }
 
-  const horizonBase =
-    expectedNetwork === 'mainnet'
-      ? 'https://horizon.stellar.org'
-      : 'https://horizon-testnet.stellar.org'
-
   try {
-    const response = await fetch(`${horizonBase}/transactions/${txHash}`)
-    if (response.status === 404) {
+    const txData = await getTransactionByHash(txHash, expectedNetwork)
+    if (txData === null) {
       return {
         verified: false,
         error: `Transaction not found on Stellar ${expectedNetwork} (pending, expired, or wrong network)`,
       }
     }
 
-    if (!response.ok) {
+    // Only an explicit `successful: false` is terminal. Horizon omits the
+    // field for responses that do not yet report the ledger outcome, and such
+    // an incomplete 200 must stay retryable: leaving `successful` undefined
+    // keeps the caller on pending_confirmation instead of dead_letter.
+    if (txData.successful === false) {
       return {
         verified: false,
-        error: `Stellar Horizon returned status ${response.status}`,
+        successful: false,
+        error: 'Transaction failed on-ledger',
       }
-    }
-
-    const txData = (await response.json()) as {
-      successful?: boolean
-      ledger?: number
-      id?: string
-      network?: string
     }
 
     if (txData.successful !== true) {
       return {
         verified: false,
-        successful: false,
-        error: 'Transaction failed on-ledger',
+        error: `Transaction execution is not confirmed on Stellar ${expectedNetwork}`,
       }
     }
 
@@ -171,6 +179,7 @@ export async function verifyStellarTransaction(
  */
 export async function updateTWIndexerFromTxHash(
   txHash: string,
+  network: StellarNetwork,
   isTWGenerated: boolean
 ): Promise<{ success: boolean; error?: string }> {
   if (!isTWGenerated) {
@@ -181,32 +190,13 @@ export async function updateTWIndexerFromTxHash(
     }
   }
 
-  const twBaseUrl = getTrustlessWorkApiUrl()
-  const twApiKey = getTrustlessWorkApiKey()
-
   try {
-    const response = await fetch(`${twBaseUrl}/indexer/update-from-txhash`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(twApiKey ? { 'x-api-key': twApiKey } : {}),
-      },
-      body: JSON.stringify({ txHash }),
-    })
-
-    if (!response.ok) {
-      const errText = await response.text()
-      return {
-        success: false,
-        error: `TW indexer returned status ${response.status}: ${errText}`,
-      }
-    }
-
+    await updateIndexerFromTxHash(txHash, network)
     return { success: true }
   } catch (err) {
     return {
       success: false,
-      error: `TW indexer network error: ${(err as Error).message}`,
+      error: upstreamErrorText('TW indexer', err),
     }
   }
 }
@@ -215,44 +205,49 @@ export async function updateTWIndexerFromTxHash(
  * Calls Trustless Work's helper/send-transaction endpoint (Path A).
  */
 export async function sendTransactionViaTWHelper(
-  signedXdr: string
-): Promise<{ success: boolean; txHash?: string; error?: string }> {
-  const twBaseUrl = getTrustlessWorkApiUrl()
-  const twApiKey = getTrustlessWorkApiKey()
-
+  signedXdr: string,
+  network: StellarNetwork
+): Promise<{ success: boolean; txHash?: string; error?: string; ambiguous?: boolean }> {
   try {
-    const response = await fetch(`${twBaseUrl}/helper/send-transaction`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(twApiKey ? { 'x-api-key': twApiKey } : {}),
-      },
-      body: JSON.stringify({ signedXdr }),
-    })
-
-    if (!response.ok) {
-      const errText = await response.text()
-      return {
-        success: false,
-        error: `TW helper returned status ${response.status}: ${errText}`,
-      }
-    }
-
-    const data = (await response.json()) as { txHash?: string; hash?: string }
-    const txHash = data.txHash || data.hash
+    const { txHash } = await sendTransaction(signedXdr, network)
     if (!txHash) {
+      // The helper answered 2xx, so it may have accepted the transaction.
       return {
         success: false,
+        ambiguous: true,
         error: 'TW helper response did not include transaction hash',
       }
     }
 
     return { success: true, txHash }
   } catch (err) {
+    // A 4xx proves the helper rejected the request. Timeouts, transport
+    // failures and 5xx may have reached the network, so they are ambiguous.
+    const status = err instanceof UpstreamError ? err.upstreamStatus : undefined
+    const rejected = status !== undefined && status >= 400 && status < 500
     return {
       success: false,
-      error: `TW helper network error: ${(err as Error).message}`,
+      ambiguous: !rejected,
+      error: upstreamErrorText('TW helper', err),
     }
+  }
+}
+
+/**
+ * Derive the transaction hash locally from the signed XDR and network
+ * passphrase (never from the helper response). Returns null when the XDR
+ * is malformed, which proves nothing was submitted.
+ */
+export function deriveTxHashFromSignedXdr(
+  signedXdr: string,
+  network: StellarNetwork
+): string | null {
+  try {
+    const passphrase = network === 'mainnet' ? Networks.PUBLIC : Networks.TESTNET
+    const tx = TransactionBuilder.fromXDR(signedXdr, passphrase)
+    return (tx as Transaction | FeeBumpTransaction).hash().toString('hex')
+  } catch {
+    return null
   }
 }
 
@@ -285,18 +280,9 @@ export async function promoteEscrowStatus(
 ): Promise<void> {
   const runner = db.withTransaction ?? withTransaction
   await runner(async (client) => {
-    type EscrowRow = {
-      id: string
-      tenant_id: string
-      contract_id: string
-      amount: string | number
-      marker: string
-      approver: string
-    }
-
-    let escrowRow: EscrowRow | undefined
+    let updateResult: { rows: any[] }
     if (action === 'deploy') {
-      const result = await client.query<EscrowRow>(
+      updateResult = await client.query(
         `
         UPDATE safetrust.trustless_work_escrows
         SET
@@ -310,9 +296,8 @@ export async function promoteEscrowStatus(
         `,
         [txHash, network, escrowId, tenantId]
       )
-      escrowRow = result.rows[0]
     } else if (action === 'fund') {
-      const result = await client.query<EscrowRow>(
+      updateResult = await client.query(
         `
         UPDATE safetrust.trustless_work_escrows
         SET
@@ -327,19 +312,21 @@ export async function promoteEscrowStatus(
         `,
         [txHash, network, escrowId, tenantId]
       )
-      escrowRow = result.rows[0]
     } else {
-      return
+      updateResult = { rows: [] }
     }
 
-    if (escrowRow) {
+    const escrowRow = updateResult?.rows?.[0]
+    const internalEscrowId = escrowRow?.id
+    const resolvedTenantId = escrowRow?.tenant_id ?? tenantId
+
+    if (internalEscrowId) {
       const updateTx = await client.query(
         `
         WITH target_tx AS (
           SELECT id
           FROM safetrust.escrow_transactions
           WHERE escrow_id = $2
-            AND tenant_id = $4
             AND (
               tx_hash = $1
               OR (tx_hash IS NULL AND kind = $3 AND status IN ('pending_signature', 'submitted'))
@@ -354,13 +341,12 @@ export async function promoteEscrowStatus(
           updated_at = NOW()
         FROM target_tx
         WHERE et.id = target_tx.id
-          AND et.tenant_id = $4
         RETURNING et.id
         `,
-        [txHash, escrowRow.id, action, tenantId]
+        [txHash, internalEscrowId, action]
       )
 
-      if (updateTx.rows.length === 0) {
+      if (updateTx?.rows && updateTx.rows.length === 0) {
         await client.query(
           `
           INSERT INTO safetrust.escrow_transactions (
@@ -384,15 +370,15 @@ export async function promoteEscrowStatus(
             updated_at = NOW()
           `,
           [
-            escrowRow.id,
+            internalEscrowId,
             action,
             txHash,
             escrowRow.contract_id ?? escrowId,
-            `eng_${escrowRow.id}`,
-            escrowRow.approver,
-            escrowRow.marker,
-            escrowRow.amount,
-            escrowRow.tenant_id
+            `eng_${internalEscrowId}`,
+            escrowRow.approver ?? '',
+            escrowRow.marker ?? '',
+            escrowRow.amount ?? 0,
+            resolvedTenantId
           ]
         )
       }
@@ -402,12 +388,7 @@ export async function promoteEscrowStatus(
         WITH target_tx AS (
           SELECT id
           FROM safetrust.escrow_transactions
-          WHERE escrow_id = (
-            SELECT id FROM safetrust.trustless_work_escrows
-            WHERE contract_id = $2 AND tenant_id = $4
-            LIMIT 1
-          )
-            AND tenant_id = $4
+          WHERE escrow_id = (SELECT id FROM safetrust.trustless_work_escrows WHERE contract_id = $2 LIMIT 1)
             AND (
               tx_hash = $1
               OR (tx_hash IS NULL AND kind = $3 AND status IN ('pending_signature', 'submitted'))
@@ -422,9 +403,8 @@ export async function promoteEscrowStatus(
           updated_at = NOW()
         FROM target_tx
         WHERE et.id = target_tx.id
-          AND et.tenant_id = $4
         `,
-        [txHash, escrowId, action, tenantId]
+        [txHash, escrowId, action]
       )
     }
   })
@@ -443,7 +423,13 @@ export async function processHelperSubmission(params: {
   isTWGenerated?: boolean
   tenantId?: string
 }): Promise<ConfirmationResult> {
-  const { signedXdr, escrowId, action, network, tenantId = getPlatformTenantId() } = params
+  const {
+    signedXdr,
+    escrowId,
+    action,
+    network,
+    tenantId = getPlatformTenantId(),
+  } = params
 
   if (!signedXdr || typeof signedXdr !== 'string') {
     return {
@@ -458,8 +444,47 @@ export async function processHelperSubmission(params: {
     }
   }
 
-  // Submit via TW helper
-  const sendRes = await sendTransactionViaTWHelper(signedXdr)
+  // Derive the hash locally before sending; malformed XDR was never submitted.
+  const derivedHash = deriveTxHashFromSignedXdr(signedXdr, network)
+  if (!derivedHash) {
+    return {
+      success: false,
+      stage: 'xdr_issued',
+      txHash: '',
+      escrowId,
+      action,
+      network,
+      submissionPath: 'helper',
+      error: 'Signed XDR is malformed and cannot be submitted',
+    }
+  }
+
+  // Submit via TW helper (never re-sent; ambiguous failures reconcile by hash)
+  const sendRes = await sendTransactionViaTWHelper(signedXdr, network)
+  if (!sendRes.success && sendRes.ambiguous) {
+    const errorMsg = sendRes.error ?? 'TW helper submission outcome unknown'
+    const retryRecord = await upsertRetryRecord({
+      txHash: derivedHash,
+      escrowId,
+      action,
+      network,
+      submissionPath: 'helper',
+      status: 'retrying',
+      attemptCount: 1,
+      lastError: errorMsg,
+    })
+    return {
+      success: false,
+      stage: 'pending_confirmation',
+      txHash: derivedHash,
+      escrowId,
+      action,
+      network,
+      submissionPath: 'helper',
+      retryRecordId: retryRecord.id,
+      error: errorMsg,
+    }
+  }
   if (!sendRes.success || !sendRes.txHash) {
     return {
       success: false,
@@ -473,7 +498,7 @@ export async function processHelperSubmission(params: {
     }
   }
 
-  const txHash = sendRes.txHash
+  const txHash = derivedHash
 
   // Persist pending confirmation and retry record immediately
   const retryRecord = await upsertRetryRecord({
@@ -491,6 +516,25 @@ export async function processHelperSubmission(params: {
   const ledgerRes = await verifyStellarTransaction(txHash, network)
   if (!ledgerRes.verified) {
     const errorMsg = ledgerRes.error ?? 'Ledger confirmation failed'
+    // A transaction that failed on-ledger can never confirm: dead-letter the
+    // retry record and report a terminal stage, so the caller answers 400
+    // instead of promising a retry that cannot succeed. Pending/unknown
+    // transactions (404, network errors) stay retryable and keep 202.
+    if (ledgerRes.successful === false) {
+      await updateRetryRecordStatus(retryRecord.id, 'dead_letter', 1, errorMsg, tenantId)
+      return {
+        success: false,
+        stage: 'dead_letter',
+        txHash,
+        escrowId,
+        action,
+        network,
+        submissionPath: 'helper',
+        retryRecordId: retryRecord.id,
+        error: errorMsg,
+      }
+    }
+
     await updateRetryRecordStatus(retryRecord.id, 'retrying', 1, errorMsg, tenantId)
     return {
       success: false,
@@ -609,7 +653,7 @@ export async function processExternalSubmission(params: {
   }
 
   // 5. Invoke Trustless Work indexer/update-from-txHash
-  const twRes = await updateTWIndexerFromTxHash(txHash, isTWGenerated)
+  const twRes = await updateTWIndexerFromTxHash(txHash, network, isTWGenerated)
   if (!twRes.success) {
     const errorMsg = twRes.error ?? 'TW indexer synchronization failed'
     await updateRetryRecordStatus(retryRecord.id, 'retrying', 1, errorMsg, tenantId)
@@ -651,9 +695,7 @@ export async function processExternalSubmission(params: {
  * Sweeps pending confirmation retries from the database, executing with
  * exponential backoff, dead-lettering after MAX_ATTEMPTS, and maintaining idempotency.
  */
-export async function processPendingConfirmationRetries(
-  tenantId: string = getPlatformTenantId()
-): Promise<ProcessRetriesSummary> {
+export async function processPendingConfirmationRetries(): Promise<ProcessRetriesSummary> {
   const summary: ProcessRetriesSummary = {
     processed: 0,
     succeeded: 0,
@@ -663,7 +705,7 @@ export async function processPendingConfirmationRetries(
   }
 
   // Fetch retries ready to execute
-  const rows = await fetchPendingRetries(50, tenantId)
+  const rows = await fetchPendingRetries(50)
 
   if (rows.length === 0) {
     return summary
@@ -679,8 +721,7 @@ export async function processPendingConfirmationRetries(
         record.id,
         'dead_letter',
         record.attemptCount,
-        'Exceeded maximum confirmation retry attempts',
-        tenantId
+        'Exceeded maximum confirmation retry attempts'
       )
       summary.deadLettered++
       continue
@@ -698,8 +739,7 @@ export async function processPendingConfirmationRetries(
             record.id,
             'dead_letter',
             nextAttempt,
-            ledgerRes.error ?? 'Transaction failed on-ledger',
-            tenantId
+            ledgerRes.error ?? 'Transaction failed on-ledger'
           )
           summary.deadLettered++
         } else {
@@ -707,8 +747,7 @@ export async function processPendingConfirmationRetries(
             record.id,
             'retrying',
             nextAttempt,
-            ledgerRes.error ?? 'Ledger confirmation pending',
-            tenantId
+            ledgerRes.error ?? 'Ledger confirmation pending'
           )
           summary.retried++
         }
@@ -719,6 +758,7 @@ export async function processPendingConfirmationRetries(
       if (record.submissionPath === 'external') {
         const twRes = await updateTWIndexerFromTxHash(
           record.txHash,
+          record.network,
           true
         )
         if (!twRes.success) {
@@ -727,8 +767,7 @@ export async function processPendingConfirmationRetries(
               record.id,
               'dead_letter',
               nextAttempt,
-              twRes.error ?? 'TW indexer failed',
-              tenantId
+              twRes.error ?? 'TW indexer failed'
             )
             summary.deadLettered++
           } else {
@@ -736,8 +775,7 @@ export async function processPendingConfirmationRetries(
               record.id,
               'retrying',
               nextAttempt,
-              twRes.error ?? 'TW indexer synchronization failed',
-              tenantId
+              twRes.error ?? 'TW indexer synchronization failed'
             )
             summary.retried++
           }
@@ -750,10 +788,9 @@ export async function processPendingConfirmationRetries(
         record.escrowId,
         record.escrowAction,
         record.txHash,
-        record.network,
-        tenantId
+        record.network
       )
-      await updateRetryRecordStatus(record.id, 'completed', nextAttempt, null, tenantId)
+      await updateRetryRecordStatus(record.id, 'completed', nextAttempt, null)
       summary.succeeded++
     } catch (workerErr) {
       const errMessage = (workerErr as Error).message
@@ -763,8 +800,7 @@ export async function processPendingConfirmationRetries(
           record.id,
           'dead_letter',
           nextAttempt,
-          errMessage,
-          tenantId
+          errMessage
         )
         summary.deadLettered++
       } else {
@@ -772,8 +808,7 @@ export async function processPendingConfirmationRetries(
           record.id,
           'retrying',
           nextAttempt,
-          errMessage,
-          tenantId
+          errMessage
         )
         summary.retried++
       }

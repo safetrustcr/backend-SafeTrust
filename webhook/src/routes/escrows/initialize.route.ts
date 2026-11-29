@@ -82,9 +82,14 @@ router.post(
   '/api/escrows/initialize',
   (req: Request, res: Response, next: NextFunction) => {
     if (process.env.X402_ENABLED !== 'true') {
-      throw new ServiceUnavailableError('x402 payments are disabled', {
-        code: 'feature_unavailable',
-      })
+      // Fails closed with a typed 503 so the shared error handler owns the
+      // response shape (Issue #815): route modules never build error bodies.
+      next(
+        new ServiceUnavailableError('x402 payments are disabled', {
+          code: 'feature_unavailable',
+        })
+      )
+      return
     }
 
     // The paid path trusts only PAYMENT-SIGNATURE (x402 v2).
