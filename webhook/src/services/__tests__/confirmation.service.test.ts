@@ -57,7 +57,7 @@ function buildSignedXdr(options: {
 
   const tx = builder.setTimeout(0).build()
   tx.sign(kp)
-  return { xdr: tx.toXDR(), hash: tx.hash().toString('hex'), keypair: kp }
+  return { xdr: tx.toXDR(), hash: Buffer.from(tx.hash()).toString('hex') }
 }
 
 jest.mock('../db', () => {
