@@ -27,6 +27,48 @@ import {
   Address,
 } from '@stellar/stellar-sdk'
 
+function buildSignedXdr(options: {
+  action?: 'deploy' | 'fund' | 'release'
+  contractId?: string
+  keypair?: Keypair
+} = {}): { xdr: string; hash: string; keypair: Keypair } {
+  const kp = options.keypair ?? Keypair.random()
+  const account = new Account(kp.publicKey(), '1')
+  const builder = new TransactionBuilder(account, {
+    fee: '100',
+    networkPassphrase: Networks.TESTNET,
+  })
+
+  if (options.action === 'deploy' || !options.action) {
+    builder.addOperation(
+      Operation.invokeHostFunction({
+        func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(
+              options.contractId ?? 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'
+            ).toScAddress(),
+            functionName: 'init',
+            args: [],
+          })
+        ),
+        auth: [],
+      })
+    )
+  } else {
+    builder.addOperation(
+      Operation.payment({
+        destination: kp.publicKey(),
+        asset: Asset.native(),
+        amount: '10',
+      })
+    )
+  }
+
+  const tx = builder.setTimeout(0).build()
+  tx.sign(kp)
+  return { xdr: tx.toXDR(), hash: tx.hash().toString('hex'), keypair: kp }
+}
+
 jest.mock('../db', () => {
   const query = jest.fn()
   return {
@@ -96,6 +138,11 @@ describe('Confirmation Service - Issue #660', () => {
         })
 
       global.fetch = mockFetch
+      const signed = buildSignedXdr({ action: 'fund' })
+      mockFetch.mockReset()
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ txHash: signed.hash }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ successful: true, ledger: 1234567 }) })
 
       // Mock DB: 1st upsertRetryRecord, 2nd promote trustless_work_escrows, 3rd promote escrow_transactions, 4th updateRetryRecordStatus
       mockedDbQuery
@@ -103,9 +150,9 @@ describe('Confirmation Service - Issue #660', () => {
           rows: [
             {
               id: 'retry-uuid-1',
-              txHash: VALID_TX_HASH,
+              txHash: signed.hash,
               escrowId: ESCROW_ID,
-              action: 'deploy',
+              action: 'fund',
               network: 'testnet',
               submissionPath: 'helper',
               status: 'retrying',
@@ -116,53 +163,165 @@ describe('Confirmation Service - Issue #660', () => {
         .mockResolvedValueOnce({ rows: [] } as any) // update escrow_transactions
         .mockResolvedValueOnce({ rows: [] } as any) // updateRetryRecordStatus completed
 
-      // Generate a valid signed transaction for helper submission
-      const testKp = Keypair.random()
-      const account = new Account(testKp.publicKey(), '100')
-      const tx = new TransactionBuilder(account, {
-        fee: '100',
-        networkPassphrase: Networks.TESTNET,
-      })
-        .addOperation(
-          Operation.payment({
-            destination: testKp.publicKey(),
-            asset: Asset.native(),
-            amount: '10',
-          })
-        )
-        .setTimeout(30)
-        .build()
-      tx.sign(testKp)
-      const validTestXdr = tx.toXDR()
-
       const result = await processHelperSubmission({
-        signedXdr: validTestXdr,
+        signedXdr: signed.xdr,
         escrowId: ESCROW_ID,
         action: 'fund',
         network: 'testnet',
-        expectedSourceAccounts: [testKp.publicKey()],
+        expectedSourceAccounts: [signed.keypair.publicKey()],
       })
 
       expect(result.success).toBe(true)
       expect(result.stage).toBe('confirmed')
-      expect(result.txHash).toBe(VALID_TX_HASH)
+      expect(result.txHash).toBe(signed.hash)
       expect(result.ledger).toBe(1234567)
       expect(result.twIndexed).toBe(true)
 
-      // Ensure helper endpoint was called with signedXdr
+      // Ensure helper endpoint was called with signedXdr and network
       expect(mockFetch).toHaveBeenNthCalledWith(
         1,
         expect.stringContaining('/helper/send-transaction'),
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ signedXdr: validTestXdr }),
+          body: JSON.stringify({ signedXdr: signed.xdr, network: 'testnet' }),
         })
       )
 
       // Ensure Stellar Horizon testnet was queried for verification
       expect(mockFetch).toHaveBeenNthCalledWith(
         2,
-        `https://horizon-testnet.stellar.org/transactions/${VALID_TX_HASH}`
+        `https://horizon-testnet.stellar.org/transactions/${signed.hash}`,
+        expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) })
+      )
+    })
+
+    it('records a retry record (pending_confirmation) when the helper send times out, without resending', async () => {
+      const signed = buildSignedXdr()
+      const mockFetch = jest.fn().mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
+      global.fetch = mockFetch as any
+      mockedDbQuery.mockResolvedValueOnce({ rows: [{ id: 'retry-uuid-2' }] } as any)
+
+      const result = await processHelperSubmission({
+        signedXdr: signed.xdr,
+        escrowId: ESCROW_ID,
+        action: 'deploy',
+        network: 'testnet',
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.stage).toBe('pending_confirmation')
+      expect(result.txHash).toBe(signed.hash)
+      expect(result.retryRecordId).toBe('retry-uuid-2')
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      const params = (mockedDbQuery.mock.calls[0] as any)[1]
+      expect(params[0]).toBe(signed.hash)
+      expect(params).toEqual(expect.arrayContaining(['helper', 'retrying']))
+    })
+
+    it('keeps xdr_issued and writes no retry record when the helper rejects with a 4xx', async () => {
+      const signed = buildSignedXdr()
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: async () => 'bad',
+      }) as any
+
+      const result = await processHelperSubmission({
+        signedXdr: signed.xdr,
+        escrowId: ESCROW_ID,
+        action: 'deploy',
+        network: 'testnet',
+      })
+
+      expect(result.stage).toBe('xdr_issued')
+      expect(mockedDbQuery).not.toHaveBeenCalled()
+    })
+
+    it('keeps xdr_issued and never calls the helper for malformed XDR', async () => {
+      const mockFetch = jest.fn()
+      global.fetch = mockFetch as any
+      const result = await processHelperSubmission({
+        signedXdr: 'not-a-real-xdr',
+        escrowId: ESCROW_ID,
+        action: 'deploy',
+        network: 'testnet',
+      })
+      expect(result.stage).toBe('xdr_issued')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(mockedDbQuery).not.toHaveBeenCalled()
+    })
+
+    it('dead-letters the retry and returns a terminal stage when the transaction failed on-ledger', async () => {
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ txHash: VALID_TX_HASH }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ successful: false, ledger: 987654 }),
+        })
+
+      global.fetch = mockFetch
+      const signed = buildSignedXdr()
+
+      mockedDbQuery
+        .mockResolvedValueOnce({ rows: [{ id: 'retry-dead-1', status: 'retrying' }] } as any)
+        .mockResolvedValueOnce({ rows: [] } as any) // updateRetryRecordStatus -> dead_letter
+
+      const result = await processHelperSubmission({
+        signedXdr: signed.xdr,
+        escrowId: ESCROW_ID,
+        action: 'fund',
+        network: 'testnet',
+      })
+
+      expect(result.success).toBe(false)
+      // A terminal stage makes the route answer 400 instead of 202.
+      expect(result.stage).toBe('dead_letter')
+      expect(result.retryRecordId).toBe('retry-dead-1')
+      expect(mockedDbQuery).toHaveBeenLastCalledWith(
+        expect.stringContaining('UPDATE safetrust.escrow_confirmation_retries'),
+        ['dead_letter', 1, expect.stringContaining('failed'), 0, 'retry-dead-1']
+      )
+    })
+
+    it('keeps an unconfirmed transaction retryable and reports pending_confirmation', async () => {
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ txHash: VALID_TX_HASH }),
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+        })
+
+      global.fetch = mockFetch
+      const signed = buildSignedXdr()
+
+      mockedDbQuery
+        .mockResolvedValueOnce({ rows: [{ id: 'retry-pending-1', status: 'retrying' }] } as any)
+        .mockResolvedValueOnce({ rows: [] } as any) // updateRetryRecordStatus -> retrying
+
+      const result = await processHelperSubmission({
+        signedXdr: signed.xdr,
+        escrowId: ESCROW_ID,
+        action: 'fund',
+        network: 'testnet',
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.stage).toBe('pending_confirmation')
+      expect(mockedDbQuery).toHaveBeenLastCalledWith(
+        expect.stringContaining('UPDATE safetrust.escrow_confirmation_retries'),
+        ['retrying', 1, expect.any(String), expect.any(Number), 'retry-pending-1']
       )
     })
   })
@@ -221,10 +380,10 @@ describe('Confirmation Service - Issue #660', () => {
       // Guardrail check: indexer/update-from-txHash was called
       expect(mockFetch).toHaveBeenNthCalledWith(
         2,
-        expect.stringContaining('/indexer/update-from-txhash'),
+        expect.stringContaining('/indexer/update-from-txHash'),
         expect.objectContaining({
-          method: 'PUT',
-          body: JSON.stringify({ txHash: VALID_TX_HASH }),
+          method: 'POST',
+          body: JSON.stringify({ txHash: VALID_TX_HASH, network: 'testnet' }),
         })
       )
     })
@@ -304,7 +463,8 @@ describe('Confirmation Service - Issue #660', () => {
       expect(verification.verified).toBe(false)
       expect(verification.error).toContain('mainnet')
       expect(global.fetch).toHaveBeenCalledWith(
-        `https://horizon.stellar.org/transactions/${VALID_TX_HASH}`
+        `https://horizon.stellar.org/transactions/${VALID_TX_HASH}`,
+        expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) })
       )
     })
 
@@ -386,7 +546,8 @@ describe('Confirmation Service - Issue #660', () => {
 
       expect(result.success).toBe(false)
       expect(result.stage).toBe('ledger_confirmed')
-      expect(result.error).toContain('TW indexer returned status 503')
+      expect(result.error).toContain('TW indexer upstream error at /indexer/update-from-txHash')
+      expect(result.error).toContain('503')
 
       // Verify retry was updated with status 'retrying' and attempt 1
       expect(mockedDbQuery).toHaveBeenCalledWith(

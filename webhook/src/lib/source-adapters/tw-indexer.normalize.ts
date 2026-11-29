@@ -50,18 +50,9 @@
 import type { EscrowRecord } from '../reconciliation.types'
 import type { TwFlags, TwIndexerEscrow, TwMilestone } from './tw-indexer.types'
 import { amountToStroops } from '../stellar-amounts'
+import { EscrowStatus, isEscrowStatus } from '../../domain'
 
-export type DerivedEscrowStatus =
-  | 'created'
-  | 'partially_funded'
-  | 'pending_funding'
-  | 'funded'
-  | 'milestone_approved'
-  | 'disputed'
-  | 'completed'
-  | 'resolved'
-  | 'cancelled'
-  | 'untrusted'
+export type DerivedEscrowStatus = EscrowStatus
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
