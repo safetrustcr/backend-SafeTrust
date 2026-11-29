@@ -122,7 +122,9 @@ async function runInTransaction<T>(
     try {
       await client.query('ROLLBACK')
     } catch (rollbackError) {
-      console.error('[db] Failed to rollback transaction:', rollbackError)
+      logger.error('db.rollback.failed', {
+        error: rollbackError,
+      })
       // Rollback failed: the connection may still be in an aborted transaction.
       // Pass the error to release() so pg discards it instead of pooling it.
       releaseError = rollbackError as Error

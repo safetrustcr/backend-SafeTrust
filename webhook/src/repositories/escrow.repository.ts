@@ -32,6 +32,8 @@
  *    number or numeric status ranking.
  */
 
+import { logger } from '../middleware/logger'
+
 import { hasuraRequest } from '../services/hasura'
 import { hasuraTenantRequest } from '../services/tenant-scoped-hasura'
 import { getPlatformTenantId } from '../config/tenant'
@@ -157,9 +159,10 @@ export async function getEscrowByContractId(
   }
 
   if (!isEscrowStatus(escrow.status)) {
-    console.warn(
-      `[escrow.repository] Unknown escrow status '${escrow.status}' from database for contractId '${contractId}'`
-    )
+    logger.warn('escrow.status.unknown', {
+      contractId,
+      status: String(escrow.status),
+    })
     return null
   }
 
