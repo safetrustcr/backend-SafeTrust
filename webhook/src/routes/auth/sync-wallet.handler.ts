@@ -66,9 +66,8 @@ export async function syncWalletHandler(
     return res.status(400).json({ error: 'is_primary must be a boolean' })
   }
   if (
-    chain_type === 'STELLAR' ||
-    isStellarAddress(wallet_address) ||
-    /^C[A-Z2-7]{55}$/.test(wallet_address)
+    chain_type === 'STELLAR' &&
+    (isStellarAddress(wallet_address) || /^C[A-Z2-7]{55}$/.test(wallet_address))
   ) {
     return res.status(400).json({
       error: 'WALLET_CHALLENGE_REQUIRED',
