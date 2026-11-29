@@ -1,6 +1,8 @@
 # ── Stage 1: Build ────────────────────────────────────────────────────────────
-# Base images are pinned by digest; the tag in the comment is what Dependabot tracks.
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS builder # 25-bookworm-slim
+# Base images are pinned by digest; the tag stays in the reference so Dependabot
+# can track it. Never add a trailing `# …` comment to a FROM line: the Dockerfile
+# parser reads it as extra FROM arguments and fails the build.
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS builder
 
 # Rust toolchain for the Neon addons (webhook-verifier, zk-verifier,
 # stellar-utils, chunk-processor, pg-bulk-upsert, x402-processor), plus a glibc
@@ -33,7 +35,7 @@ COPY webhook/src/ ./webhook/src/
 RUN cd webhook && npm run build
 
 # ── Stage 2: Production ───────────────────────────────────────────────────────
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS production # 25-bookworm-slim
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS production
 
 WORKDIR /app/webhook
 

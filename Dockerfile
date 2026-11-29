@@ -1,9 +1,11 @@
 # Hasura CLI image — migrations, seeds and metadata tooling.
 #
-# Base image is pinned by digest; the tag in the comment is what Dependabot tracks.
+# Base image is pinned by digest; the tag stays in the reference so Dependabot can
+# track it. Never add a trailing `# …` comment to a FROM line: the Dockerfile
+# parser reads it as extra FROM arguments and fails the build.
 # THE IMAGE RUNS AS A NON-ROOT USER AND CONTAINS ONLY THE HASURA PROJECT, never
 # the repository (no .env files, keys, CI config or docs).
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e # bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # --no-install-recommends keeps the package set minimal; the apt cache is
 # removed so the layer does not ship package indexes. postgresql-client (psql)

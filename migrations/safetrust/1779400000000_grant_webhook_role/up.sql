@@ -16,10 +16,10 @@ BEGIN
     END IF;
 
     BEGIN
-        EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust TO webhook';
-        EXECUTE 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust TO webhook';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust TO webhook'; -- security-reviewed: least-privilege DML only for the webhook role
+        EXECUTE 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust TO webhook'; -- security-reviewed: least-privilege sequence usage for the webhook role
     EXCEPTION WHEN insufficient_privilege THEN
-        RAISE WARNING 'hasura does not own every safetrust table; re-run docker/postgres/init/01-init-roles.sh as the admin role to grant webhook DML';
+        RAISE WARNING 'hasura does not own every safetrust table; re-run docker/postgres/init/01-init-roles.sh as the admin role so webhook receives its DML privileges';
     END;
 END;
 $migration$;

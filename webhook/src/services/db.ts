@@ -18,7 +18,6 @@ function positiveIntegerFromEnv(name: string, defaultValue: number): number {
 
 // Fail fast - never use hardcoded credentials in production
 const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_DB', 'POSTGRES_USER']
-const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_USER', 'POSTGRES_PASSWORD']
 for (const key of requiredEnvVars) {
   if (!process.env[key] && process.env.NODE_ENV === 'production') {
     throw new Error(`Missing required environment variable: ${key}`)
@@ -36,15 +35,6 @@ if (!postgresPassword && process.env.NODE_ENV === 'production') {
 const connectionTimeoutMillis = positiveIntegerFromEnv('DB_CONNECTION_TIMEOUT_MS', 5_000)
 const query_timeout = positiveIntegerFromEnv('DB_QUERY_TIMEOUT_MS', 30_000)
 
-export const pool = new Pool({
-  host:     process.env.POSTGRES_HOST     ?? 'localhost',
-  port:     parseInt(process.env.POSTGRES_PORT ?? '5432', 10),
-  database: process.env.POSTGRES_DB       ?? 'postgres',
-  user:     process.env.POSTGRES_USER     ?? 'postgres',
-  password: postgresPassword           ?? 'postgrespassword',
-  connectionTimeoutMillis,
-  query_timeout,
-})
 // One database per tenant. POSTGRES_DB is accepted as a legacy fallback for the
 // safetrust database so existing deployments keep working until they migrate.
 export const SAFETRUST_DB = process.env.POSTGRES_SAFETRUST_DB ?? process.env.POSTGRES_DB ?? 'safetrust'
@@ -56,7 +46,7 @@ function createTenantPool(database: string): Pool {
     port:     parseInt(process.env.POSTGRES_PORT ?? '5432', 10),
     database,
     user:     process.env.POSTGRES_USER     ?? 'postgres',
-    password: process.env.POSTGRES_PASSWORD ?? 'postgrespassword',
+    password: postgresPassword ?? 'postgrespassword',
     connectionTimeoutMillis,
     query_timeout,
   })
