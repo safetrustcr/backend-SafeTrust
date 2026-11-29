@@ -21,7 +21,7 @@ import {
   validateTransition,
 } from '../escrow-transitions'
 import { CANONICAL_TRANSITIONS } from '../escrow-freshness'
-import { EscrowEventType as E, EscrowStatus as S } from '../../types/escrow.types'
+import { EscrowEventType as E, EscrowStatus as S } from '../../domain'
 
 // ── Captured from the Rust crate (cargo test, before deletion) ──────────────
 

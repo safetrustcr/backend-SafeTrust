@@ -13,7 +13,7 @@
  * tests live on as `lib/__tests__/escrow-state-machine.test.ts`.
  */
 
-import { EscrowStatus, EscrowEventType } from '../types/escrow.types'
+import { EscrowStatus, EscrowEventType } from '../domain'
 import { ConflictError } from '../utils/errors'
 
 export class StateConflictError extends ConflictError {
@@ -237,9 +237,9 @@ export function canTransition(from: EscrowStatus | string, to: EscrowStatus | st
  * Asserts that a state transition is legal. Throws StateConflictError if invalid.
  */
 export function assertValidTransition(
-  from: EscrowStatus | string,
-  to: EscrowStatus | string,
-  event: EscrowEventType | string
+  from: EscrowStatus,
+  to: EscrowStatus,
+  event: EscrowEventType
 ): void {
   const isValid = validateTransition(from, to, event)
   if (!isValid) {

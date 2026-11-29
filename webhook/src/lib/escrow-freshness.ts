@@ -45,25 +45,15 @@
  *    immutable and can never be overwritten regardless of incoming sequence number or rank.
  */
 
+import { EscrowStatus, isEscrowStatus } from '../domain'
 import {
   ESCROW_STATUSES,
   PENDING_STATUSES,
   TERMINAL_STATUSES,
   canTransition,
-  isEscrowStatus,
 } from './escrow-transitions'
 
-export type EscrowStatus =
-  | 'created'
-  | 'pending_funding'
-  | 'funded'
-  | 'active'
-  | 'milestone_approved'
-  | 'completed'
-  | 'disputed'
-  | 'resolved'
-  | 'cancelled'
-  | string
+export type { EscrowStatus }
 
 export interface StoredEscrowState {
   id?: string
@@ -118,14 +108,15 @@ export function isPendingStatus(status: string | null | undefined): boolean {
  * `escrow-transitions.ts`, so the freshness evaluator and the reconciliation
  * UPSERT guard cannot drift from the escrow service.
  */
-export const CANONICAL_TRANSITIONS: Readonly<Record<string, readonly string[]>> = Object.freeze(
-  Object.fromEntries(
-    ESCROW_STATUSES.map((from) => [
-      from,
-      Object.freeze(ESCROW_STATUSES.filter((to) => to !== from && canTransition(from, to))),
-    ])
+export const CANONICAL_TRANSITIONS: Readonly<Record<EscrowStatus, readonly EscrowStatus[]>> =
+  Object.freeze(
+    Object.fromEntries(
+      ESCROW_STATUSES.map((from) => [
+        from,
+        Object.freeze(ESCROW_STATUSES.filter((to) => to !== from && canTransition(from, to))),
+      ])
+    ) as Record<EscrowStatus, readonly EscrowStatus[]>
   )
-)
 
 /**
  * Validates whether transitioning from `fromStatus` to `toStatus` is legal
