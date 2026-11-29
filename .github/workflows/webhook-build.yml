@@ -189,6 +189,11 @@ jobs:
         run: npm ci --ignore-scripts
         working-directory: webhook
 
+      - name: Verify committed Karate JavaScript exists
+        run: |
+          test -f tests/karate/src/test/resources/karate-config.js
+          test -f tests/karate/src/test/resources/helpers/get-firebase-token.js
+
       - name: Regenerate committed Karate JavaScript
         run: npm run build:karate
 
