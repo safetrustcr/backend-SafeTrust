@@ -3,6 +3,7 @@
 import { readFileSync } from 'fs'
 import { Pool, QueryResult, PoolClient, QueryResultRow, PoolConfig } from 'pg'
 import { logger } from '../middleware/logger'
+import { readSecret } from '../config/secrets'
 
 function positiveIntegerFromEnv(
   name: string,
@@ -53,6 +54,15 @@ function parseHostAllowlist(value: string | undefined): string[] {
  * A password is required in every environment. TLS defaults to `require` in
  * production and `disable` elsewhere; production can disable TLS only for an
  * explicitly allowlisted database host.
+ * - `POSTGRES_PASSWORD` (or the file-backed `POSTGRES_PASSWORD_FILE`, the
+ *   production path under /run/secrets/…) is required in every environment:
+ *   there is no fallback password, so a deployment that forgets it fails fast
+ *   instead of silently connecting with a well-known credential.
+ * - `POSTGRES_SSL_MODE` selects the TLS behaviour (`disable` | `require` |
+ *   `verify-full`). It defaults to `require` in production and `disable`
+ *   elsewhere.
+ * - In production, `disable` is refused unless the target host is listed in
+ *   `POSTGRES_SSL_ALLOW_DISABLE_HOSTS` (comma-separated).
  */
 export function resolveDbConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -60,7 +70,9 @@ export function resolveDbConfig(
 ): PoolConfig {
   const nodeEnv = env.NODE_ENV ?? 'development'
 
-  const password = env.POSTGRES_PASSWORD
+  // Read the secret from `env`, not process.env, so resolveDbConfig(env) stays
+  // pure for callers and tests.
+  const password = readSecret('POSTGRES_PASSWORD', env)
   if (!password) {
     throw new Error(
       'POSTGRES_PASSWORD is required (no default password is provided). ' +
@@ -70,6 +82,10 @@ export function resolveDbConfig(
 
   if (nodeEnv === 'production') {
     for (const key of ['POSTGRES_HOST', 'POSTGRES_USER']) {
+  // Fail fast - never use hardcoded credentials in production
+  const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_DB', 'POSTGRES_USER']
+  if (nodeEnv === 'production') {
+    for (const key of requiredEnvVars) {
       if (!env[key]) {
         throw new Error(`Missing required environment variable: ${key}`)
       }
@@ -123,6 +139,15 @@ export const HOTEL_INDUSTRY_DB =
 
 function createTenantPool(database: string): Pool {
   return new Pool(resolveDbConfig(process.env, database))
+// One database per tenant. POSTGRES_DB is accepted as a legacy fallback for the
+// safetrust database so existing deployments keep working until they migrate.
+export const SAFETRUST_DB = process.env.POSTGRES_SAFETRUST_DB ?? process.env.POSTGRES_DB ?? 'safetrust'
+export const HOTEL_INDUSTRY_DB = process.env.POSTGRES_HOTEL_INDUSTRY_DB ?? 'hotel_industry'
+
+function createTenantPool(database: string): Pool {
+  // resolveDbConfig still resolves POSTGRES_PASSWORD_FILE when it is set, so the
+  // production secret-file path applies to every tenant pool.
+  return new Pool({ ...resolveDbConfig(process.env), database })
 }
 
 /** Pool for the `safetrust` tenant database. */
