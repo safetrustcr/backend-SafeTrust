@@ -64,12 +64,15 @@ jobs:
   compose-config:
     runs-on: ubuntu-latest
     env:
-      # The stack refuses to start without these; rendering needs placeholder
-      # values only, and nothing here is a real credential.
+      # The stack refuses to start without these (`:?` interpolation in both
+      # Compose files); rendering needs placeholder values only, and nothing
+      # here is a real credential.
       POSTGRES_PASSWORD: ci-postgres-password
       HASURA_DB_PASSWORD: ci-hasura-password
       HASURA_METADATA_DB_PASSWORD: ci-hasura-metadata-password
       WEBHOOK_DB_PASSWORD: ci-webhook-password
+      HASURA_ADMIN_SECRET: ci-hasura-admin-secret
+      TEST_ADMIN_SECRET: ci-test-admin-secret
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
