@@ -245,7 +245,7 @@ describe('Confirmation Service - Issue #660', () => {
       expect(result.retryRecordId).toBe('retry-dead-1')
       expect(mockedDbQuery).toHaveBeenLastCalledWith(
         expect.stringContaining('UPDATE safetrust.escrow_confirmation_retries'),
-        ['dead_letter', 1, expect.stringContaining('failed'), 0, 'retry-dead-1']
+        ['dead_letter', 1, expect.stringContaining('failed'), 0, 'retry-dead-1', 'safetrust']
       )
     })
 
@@ -281,7 +281,7 @@ describe('Confirmation Service - Issue #660', () => {
       expect(result.stage).toBe('pending_confirmation')
       expect(mockedDbQuery).toHaveBeenLastCalledWith(
         expect.stringContaining('UPDATE safetrust.escrow_confirmation_retries'),
-        ['retrying', 1, expect.any(String), expect.any(Number), 'retry-pending-1']
+        ['retrying', 1, expect.any(String), expect.any(Number), 'retry-pending-1', 'safetrust']
       )
     })
   })

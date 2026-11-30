@@ -265,7 +265,9 @@ describe('hold.repository - cancelUnfundedReservationsForExpiredHolds', () => {
   let client: { query: jest.Mock; release: jest.Mock }
 
   beforeEach(() => {
+    jest.clearAllMocks()
     querySpy = query as jest.Mock
+    querySpy.mockReset()
     querySpy.mockResolvedValue({ rowCount: 1, rows: [escrowCreatedCandidate] })
 
     client = { query: jest.fn(), release: jest.fn() }
