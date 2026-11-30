@@ -17,6 +17,7 @@ import {
   ReconciliationResponse,
 } from '../../services/reconciliation.service'
 import { logger } from '../../middleware/logger'
+import { getPlatformTenantId } from '../../config/tenant'
 
 export interface SyncEscrowsPayload {
   [key: string]: unknown
@@ -27,8 +28,6 @@ export type SyncEscrowsResult = ReconciliationResponse
 export { SyncSummary, ReconciliationResponse }
 
 const STALE_ESCROW_DAYS = 7
-const TENANT_ID = 'safetrust'
-
 /**
  * Handles the POST /reconciliation/sync-escrows trigger from Hasura cron job.
  * Synchronizes database escrow states against the TrustlessWork indexer.
@@ -42,14 +41,15 @@ export const syncEscrowsHandler = async (
   res: Response
 ): Promise<Response> => {
   const startTime = Date.now()
+  const tenantId = getPlatformTenantId()
   logger.info('reconciliation.sync.started')
 
-  const contractIds = await fetchEscrowContractIds(TENANT_ID)
+  const contractIds = await fetchEscrowContractIds(tenantId)
   const sync = await syncEscrowsWithIndexer(contractIds, {
     applyTransitions: true,
-    tenantId: TENANT_ID,
+    tenantId,
   })
-  const stale = await detectStaleEscrows(STALE_ESCROW_DAYS)
+  const stale = await detectStaleEscrows(STALE_ESCROW_DAYS, tenantId)
   const summary = formatReconciliationSummary(
     sync,
     stale,

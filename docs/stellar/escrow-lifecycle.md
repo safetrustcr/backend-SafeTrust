@@ -6,7 +6,7 @@ This document describes the full escrow lifecycle: canonical state machine, stri
 
 | Concern | Source of truth |
 |---|---|
-| Valid states | [`webhook/src/types/escrow.types.ts`](../../webhook/src/types/escrow.types.ts) (`EscrowStatus`) |
+| Valid states | [`webhook/src/domain/escrow.ts`](../../webhook/src/domain/escrow.ts) (`EscrowStatus`) |
 | Valid transitions | [`webhook/src/lib/escrow-transitions.ts`](../../webhook/src/lib/escrow-transitions.ts) (`getTransitionTable()`) |
 | Persisted escrow values | [`migrations/safetrust/1731909059420_create_trustless_work_escrows/up.sql`](../../migrations/safetrust/1731909059420_create_trustless_work_escrows/up.sql) |
 | Retry & tx confirmation schema | [`migrations/safetrust/1793000000000_create_escrow_confirmation_retries/up.sql`](../../migrations/safetrust/1793000000000_create_escrow_confirmation_retries/up.sql) |
@@ -356,4 +356,3 @@ sequenceDiagram
    transaction before upserting remaining indexer fields, withholding failed
    transitions so they remain retryable. Advancing past `funded` requires a
    versioned snapshot (newer ledger sequence) or transaction confirmation.
-

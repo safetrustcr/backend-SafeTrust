@@ -16,9 +16,10 @@ DECLARE
   missing_search_path text;
   public_executable text;
 BEGIN
-  -- 3. The `extensions` schema is expected to exist (created by the hardening
-  --    task). Report it if it is missing so the failure is obvious.
-  IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'extensions') THEN
+  -- The extensions schema is created by the SafeTrust migration, not the
+  -- hotel_industry migration.
+  IF current_database() = 'safetrust'
+     AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'extensions') THEN
     RAISE EXCEPTION 'extensions schema violation: schema "extensions" does not exist';
   END IF;
 

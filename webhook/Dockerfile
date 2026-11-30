@@ -2,7 +2,7 @@
 # Base images are pinned by digest; the tag stays in the reference so Dependabot
 # can track it. Never add a trailing `# …` comment to a FROM line: the Dockerfile
 # parser reads it as extra FROM arguments and fails the build.
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS builder
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS builder
 
 # Build context is the repo root, so source paths are repo-root relative.
 WORKDIR /app
@@ -21,20 +21,26 @@ COPY webhook/src/ ./webhook/src/
 RUN cd webhook && npm run build
 
 # ── Stage 2: Production ───────────────────────────────────────────────────────
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS production
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS production
 
 WORKDIR /app/webhook
 
-# No extra binaries: the health check below uses Node's built-in fetch. The
-# base image ships curl, so remove it — nothing in the runtime needs it and it
-# is one more download tool an attacker could use.
-RUN if dpkg -s curl >/dev/null 2>&1; then \
-        apt-get purge -y curl \
-        && rm -rf /var/lib/apt/lists/* \
-    ; fi
+# The runtime needs only Node, not its package managers or download tools.
+# Apply current Debian security updates, then remove curl from the base image.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && if dpkg -s curl >/dev/null 2>&1; then apt-get purge -y curl; fi \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY webhook/package*.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --omit=dev --ignore-scripts \
+    && npm cache clean --force \
+    && rm -rf /root/.npm \
+        /usr/local/lib/node_modules/npm \
+        /usr/local/lib/node_modules/corepack \
+        /usr/local/bin/npm \
+        /usr/local/bin/npx \
+        /usr/local/bin/corepack
 
 COPY --from=builder /app/webhook/dist ./dist
 
