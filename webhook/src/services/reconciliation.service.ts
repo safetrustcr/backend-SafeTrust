@@ -41,6 +41,7 @@ import type {
   UpsertResult,
 } from '../lib/reconciliation.types'
 
+export { markEscrowUntrusted }
 export const CHUNK_SIZE = 50
 
 export function chunkArray<T>(arr: T[], size: number): T[][] {
@@ -214,36 +215,7 @@ export async function verifyOnChainEscrowTransition(
   const config = getStellarConfig()
   const network = config.network === 'mainnet' ? 'mainnet' : 'testnet'
 
-  let onChainStroops: bigint | null = null
-
-  if (hasSorobanReconciler()) {
-    try {
-      const rawJson = querySorobanEscrow(contractId, network)
-      const sorobanData: any = rawJson ? JSON.parse(rawJson) : null
-      if (!sorobanData) {
-        return {
-          verified: false,
-          error: `Failed to query on-chain Soroban escrow data for ${contractId}`,
-          mismatchType: 'unavailable',
-        }
-      }
-
-      onChainStroops = parseStroopsAllowZero(sorobanData.balance)
-      if (onChainStroops === null) {
-        return {
-          verified: false,
-          error: `Invalid on-chain balance observation: ${sorobanData.balance}`,
-          mismatchType: 'balance_mismatch',
-        }
-      }
-    } catch (err) {
-      return {
-        verified: false,
-        error: `Error querying on-chain Soroban escrow: ${(err as Error).message}`,
-        mismatchType: 'unavailable',
-      }
-    }
-  }
+  const onChainStroops: bigint | null = null
 
   try {
     const escrowRes = await query<{

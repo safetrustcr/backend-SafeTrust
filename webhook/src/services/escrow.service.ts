@@ -15,6 +15,13 @@ import {
   markWebhookEventProcessed,
 } from '../repositories/webhook-event.repository';
 import { amountToStroops } from '../lib/stellar-amounts';
+import {
+  verifyEscrowForReservation,
+  getReservationVerificationData,
+  recordEscrowVerificationEvent,
+  markEscrowUntrusted,
+  VerificationContext,
+} from './escrow-verification';
 import { getValidPriorStates } from '../lib/escrow-transitions';
 
 export { TenantMismatchError, VerificationContext };
