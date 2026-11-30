@@ -55,9 +55,8 @@ export async function syncWalletHandler(
     throw new ValidationError('is_primary must be a boolean')
   }
   if (
-    chain_type === 'STELLAR' ||
-    isStellarAddress(wallet_address) ||
-    /^C[A-Z2-7]{55}$/.test(wallet_address)
+    chain_type === 'STELLAR' &&
+    (isStellarAddress(wallet_address) || /^C[A-Z2-7]{55}$/.test(wallet_address))
   ) {
     throw new ValidationError('WALLET_CHALLENGE_REQUIRED', {
       code: 'wallet_challenge_required',
