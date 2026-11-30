@@ -296,12 +296,10 @@ services:
       - ./scripts/sql/verify-function-hardening.sql:/verify-function-hardening.sql:ro
     command:
       - bash
-      - -lc
+      - -ec
       - |
-        for database in safetrust hotel_industry; do
-          echo "Verifying function hardening in $$database..."
-          PGDATABASE="$$database" psql -v ON_ERROR_STOP=1 -f /verify-function-hardening.sql
-        done
+        psql -v ON_ERROR_STOP=1 -d safetrust -f /verify-function-hardening.sql
+        psql -v ON_ERROR_STOP=1 -d hotel_industry -f /verify-function-hardening.sql
     depends_on:
       postgres_test:
         condition: service_healthy
