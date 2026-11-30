@@ -7,7 +7,8 @@
  */
 
 import { Request, Response } from 'express'
-import { ok, serverError } from '../../utils/response'
+import { ok } from '../../utils/response'
+import { AppError } from '../../utils/errors'
 import { pruneOperationalData } from '../../services/retention.service'
 import { logger } from '../../middleware/logger'
 
@@ -17,6 +18,6 @@ export const pruneRetentionHandler = async (_req: Request, res: Response): Promi
     return ok(res, result)
   } catch (error) {
     logger.error('retention.prune.failed', { error })
-    return serverError(res, 'Retention cleanup failed')
+    throw new AppError('Retention cleanup failed', 500)
   }
 }

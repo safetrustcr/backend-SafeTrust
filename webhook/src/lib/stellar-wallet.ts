@@ -47,8 +47,8 @@ export function verifyStellarEd25519(
   if (typeof signatureHex !== 'string' || !SIGNATURE_HEX.test(signatureHex)) return false
   if (!isStellarAccountAddress(address)) return false
   try {
-    const data = new Uint8Array(Buffer.from(message, 'utf8'))
-    const signature = new Uint8Array(Buffer.from(signatureHex, 'hex'))
+    const data = Buffer.from(message, 'utf8')
+    const signature = Buffer.from(signatureHex, 'hex')
     return Keypair.fromPublicKey(address).verify(data, signature)
   } catch {
     return false
