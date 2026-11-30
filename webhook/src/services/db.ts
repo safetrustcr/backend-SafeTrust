@@ -1,10 +1,15 @@
 'use strict'
 
-import { Pool, QueryResult, PoolClient, QueryResultRow } from 'pg'
+import { readFileSync } from 'fs'
+import { Pool, QueryResult, PoolClient, QueryResultRow, PoolConfig } from 'pg'
 import { readSecret } from '../config/secrets'
 
-function positiveIntegerFromEnv(name: string, defaultValue: number): number {
-  const value = process.env[name]
+function positiveIntegerFromEnv(
+  name: string,
+  defaultValue: number,
+  env: NodeJS.ProcessEnv
+): number {
+  const value = env[name]
   if (value === undefined) {
     return defaultValue
   }
@@ -16,24 +21,106 @@ function positiveIntegerFromEnv(name: string, defaultValue: number): number {
   return parsed
 }
 
-// Fail fast - never use hardcoded credentials in production
-const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_DB', 'POSTGRES_USER']
-for (const key of requiredEnvVars) {
-  if (!process.env[key] && process.env.NODE_ENV === 'production') {
-    throw new Error(`Missing required environment variable: ${key}`)
+export type DbSslMode = 'disable' | 'require' | 'verify-full'
+
+const SSL_MODES: readonly DbSslMode[] = ['disable', 'require', 'verify-full']
+
+function parseSslMode(value: string | undefined, nodeEnv: string): DbSslMode {
+  const raw = (value ?? '').trim().toLowerCase()
+  if (raw === '') {
+    // Secure by default: production requires TLS unless explicitly disabled,
+    // while the local Compose network has no TLS endpoint.
+    return nodeEnv === 'production' ? 'require' : 'disable'
+  }
+  if (!(SSL_MODES as readonly string[]).includes(raw)) {
+    throw new Error(
+      `POSTGRES_SSL_MODE must be one of ${SSL_MODES.join(', ')} (got "${value}")`
+    )
+  }
+  return raw as DbSslMode
+}
+
+function parseHostAllowlist(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean)
+}
+
+/**
+ * Resolves the pg pool configuration from the environment.
+ *
+ * - `POSTGRES_PASSWORD` (or the file-backed `POSTGRES_PASSWORD_FILE`, the
+ *   production path under /run/secrets/…) is required in every environment:
+ *   there is no fallback password, so a deployment that forgets it fails fast
+ *   instead of silently connecting with a well-known credential.
+ * - `POSTGRES_SSL_MODE` selects the TLS behaviour (`disable` | `require` |
+ *   `verify-full`). It defaults to `require` in production and `disable`
+ *   elsewhere.
+ * - In production, `disable` is refused unless the target host is listed in
+ *   `POSTGRES_SSL_ALLOW_DISABLE_HOSTS` (comma-separated).
+ */
+export function resolveDbConfig(env: NodeJS.ProcessEnv = process.env): PoolConfig {
+  const nodeEnv = env.NODE_ENV ?? 'development'
+
+  // Read the secret from `env`, not process.env, so resolveDbConfig(env) stays
+  // pure for callers and tests.
+  const password = readSecret('POSTGRES_PASSWORD', env)
+  if (!password) {
+    throw new Error(
+      'POSTGRES_PASSWORD is required (no default password is provided). ' +
+        'Set it in the environment or .env file.'
+    )
+  }
+
+  // Fail fast - never use hardcoded credentials in production
+  const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_DB', 'POSTGRES_USER']
+  if (nodeEnv === 'production') {
+    for (const key of requiredEnvVars) {
+      if (!env[key]) {
+        throw new Error(`Missing required environment variable: ${key}`)
+      }
+    }
+  }
+
+  const host = env.POSTGRES_HOST ?? 'localhost'
+  const sslMode = parseSslMode(env.POSTGRES_SSL_MODE, nodeEnv)
+
+  if (sslMode === 'disable' && nodeEnv === 'production') {
+    const allowed = parseHostAllowlist(env.POSTGRES_SSL_ALLOW_DISABLE_HOSTS)
+    if (!allowed.includes(host.toLowerCase())) {
+      throw new Error(
+        'POSTGRES_SSL_MODE=disable is refused in production unless the database ' +
+          `host is listed in POSTGRES_SSL_ALLOW_DISABLE_HOSTS (host: ${host})`
+      )
+    }
+  }
+
+  let ssl: PoolConfig['ssl'] = false
+  if (sslMode === 'require') {
+    // Encrypt in transit but do not verify the server certificate.
+    ssl = { rejectUnauthorized: false }
+  } else if (sslMode === 'verify-full') {
+    const caFile = env.POSTGRES_SSL_CA_FILE
+    if (!caFile) {
+      throw new Error(
+        'POSTGRES_SSL_MODE=verify-full requires POSTGRES_SSL_CA_FILE to point at a CA certificate'
+      )
+    }
+    ssl = { rejectUnauthorized: true, ca: readFileSync(caFile, 'utf8') }
+  }
+
+  return {
+    host,
+    port: parseInt(env.POSTGRES_PORT ?? '5432', 10),
+    database: env.POSTGRES_DB ?? 'postgres',
+    user: env.POSTGRES_USER ?? 'postgres',
+    password,
+    ssl,
+    connectionTimeoutMillis: positiveIntegerFromEnv('DB_CONNECTION_TIMEOUT_MS', 5_000, env),
+    query_timeout: positiveIntegerFromEnv('DB_QUERY_TIMEOUT_MS', 30_000, env),
   }
 }
-
-// The password may come from POSTGRES_PASSWORD_FILE (/run/secrets/…) in production.
-const postgresPassword = readSecret('POSTGRES_PASSWORD')
-if (!postgresPassword && process.env.NODE_ENV === 'production') {
-  throw new Error(
-    'Missing required environment variable: POSTGRES_PASSWORD (or POSTGRES_PASSWORD_FILE)'
-  )
-}
-
-const connectionTimeoutMillis = positiveIntegerFromEnv('DB_CONNECTION_TIMEOUT_MS', 5_000)
-const query_timeout = positiveIntegerFromEnv('DB_QUERY_TIMEOUT_MS', 30_000)
 
 // One database per tenant. POSTGRES_DB is accepted as a legacy fallback for the
 // safetrust database so existing deployments keep working until they migrate.
@@ -41,15 +128,9 @@ export const SAFETRUST_DB = process.env.POSTGRES_SAFETRUST_DB ?? process.env.POS
 export const HOTEL_INDUSTRY_DB = process.env.POSTGRES_HOTEL_INDUSTRY_DB ?? 'hotel_industry'
 
 function createTenantPool(database: string): Pool {
-  return new Pool({
-    host:     process.env.POSTGRES_HOST     ?? 'localhost',
-    port:     parseInt(process.env.POSTGRES_PORT ?? '5432', 10),
-    database,
-    user:     process.env.POSTGRES_USER     ?? 'postgres',
-    password: postgresPassword ?? 'postgrespassword',
-    connectionTimeoutMillis,
-    query_timeout,
-  })
+  // resolveDbConfig still resolves POSTGRES_PASSWORD_FILE when it is set, so the
+  // production secret-file path applies to every tenant pool.
+  return new Pool({ ...resolveDbConfig(process.env), database })
 }
 
 /** Pool for the `safetrust` tenant database. */

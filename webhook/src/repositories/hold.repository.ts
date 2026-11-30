@@ -2,7 +2,11 @@ import type { PoolClient } from 'pg'
 import { query, withTransaction } from '../services/db'
 import { ConflictError, NotFoundError, ForbiddenError, ValidationError } from '../utils/errors'
 import { calculateQuote } from '../services/quote'
-import { hasSorobanReconciler, querySorobanEscrow } from '../lib/source-adapters/soroban.adapter'
+import { fetchEscrowsByContractIds } from '../lib/source-adapters/tw.adapter'
+import {
+  normalizeIndexerEscrow,
+  validateIndexerEscrow,
+} from '../lib/source-adapters/tw-indexer.normalize'
 import { logger } from '../middleware/logger'
 
 export const HOLD_DURATION_MS = 10 * 60 * 1000
@@ -230,42 +234,39 @@ export type EscrowFundingChecker = (
   target: EscrowFundingTarget
 ) => Promise<EscrowFundingState>
 
-const DEFAULT_STELLAR_NETWORK = 'testnet'
-
 /**
- * Default on-chain funding check, backed by the same soroban-reconciler native
- * addon the reconciliation service uses (`querySorobanEscrow`).
+ * Default on-chain funding check, backed by the Trustless Work indexer the
+ * reconciliation service uses (`fetchEscrowsByContractIds`, which asks the
+ * indexer to validate against the contract on chain).
  *
- * Returns `unknown` whenever the live state cannot be read (addon missing, RPC
- * or network error, malformed payload) so the caller treats it as unverifiable
- * and preserves the reservation instead of risking a funded deposit.
+ * Returns `unknown` whenever the live state cannot be read (indexer or network
+ * error, contract not found, malformed record, balance not reported) so the
+ * caller treats it as unverifiable and preserves the reservation instead of
+ * risking a funded deposit.
  */
-export const checkEscrowFundingOnChain: EscrowFundingChecker = async ({
-  contractId,
-  network,
-}) => {
+export const checkEscrowFundingOnChain: EscrowFundingChecker = async ({ contractId }) => {
   // No contract was ever linked, so there is nothing on-chain to protect.
   if (!contractId) return 'unfunded'
 
-  if (!hasSorobanReconciler()) {
-    logger.warn('hold.onchain_funding_check_unavailable', { contractId })
-    return 'unknown'
-  }
-
   try {
-    const raw = querySorobanEscrow(contractId, network || DEFAULT_STELLAR_NETWORK)
-    const onChain = JSON.parse(raw) as {
-      status?: string
-      balance?: number | string | null
+    const records = await fetchEscrowsByContractIds([contractId])
+    const raw = records.find((record) => record?.contractId === contractId)
+    if (!raw || validateIndexerEscrow(raw) !== null) {
+      logger.warn('hold.onchain_funding_check_unavailable', { contractId })
+      return 'unknown'
     }
-    const balance = Number(onChain?.balance ?? 0)
+
+    const onChain = normalizeIndexerEscrow(raw)
+    const balance = Number(raw.balance)
     if (
-      onChain?.status === 'funded' ||
-      onChain?.status === 'completed' ||
+      onChain.status === 'funded' ||
+      onChain.status === 'completed' ||
       (Number.isFinite(balance) && balance > 0)
     ) {
       return 'funded'
     }
+    // Without a reported balance an unfunded verdict is not proven.
+    if (raw.balance === undefined || raw.balance === null) return 'unknown'
     return 'unfunded'
   } catch (error) {
     logger.warn('hold.onchain_funding_check_failed', {

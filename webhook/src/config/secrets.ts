@@ -11,9 +11,15 @@ import { readFileSync } from 'node:fs'
  *
  * A `*_FILE` that is set but unreadable is a configuration error and throws —
  * silently falling back to the environment would hide a broken mount.
+ *
+ * `env` defaults to process.env; callers that resolve configuration from an
+ * explicit environment (e.g. `resolveDbConfig(env)`) pass that object instead.
  */
-export function readSecret(name: string): string | undefined {
-  const filePath = process.env[`${name}_FILE`]?.trim()
+export function readSecret(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  const filePath = env[`${name}_FILE`]?.trim()
 
   if (filePath) {
     let contents: string
@@ -30,6 +36,6 @@ export function readSecret(name: string): string | undefined {
     if (value.length > 0) return value
   }
 
-  const value = process.env[name]
+  const value = env[name]
   return value === undefined || value === '' ? undefined : value
 }

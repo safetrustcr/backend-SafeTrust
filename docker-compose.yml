@@ -88,8 +88,9 @@ services:
     restart: always
     environment:
       # The Hasura catalog lives in its own database, owned by a least-privilege role.
+      # sslmode mirrors POSTGRES_SSL_MODE so Hasura and the webhook agree on TLS.
       HASURA_GRAPHQL_METADATA_DATABASE_URL: >-
-        postgres://hasura_metadata:${HASURA_METADATA_DB_PASSWORD:?HASURA_METADATA_DB_PASSWORD is required}@postgres:5432/hasura_metadata
+        postgres://hasura_metadata:${HASURA_METADATA_DB_PASSWORD:?HASURA_METADATA_DB_PASSWORD is required}@postgres:5432/hasura_metadata?sslmode=${POSTGRES_SSL_MODE:-disable}
       # One database per tenant (see docs/architecture/multi-tenant.md).
       SAFETRUST_DATABASE_URL: >-
         postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/safetrust
@@ -97,7 +98,7 @@ services:
         postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/hotel_industry
       # Tenant data source: non-superuser role, scoped to the tenant schemas.
       PG_DATABASE_URL: >-
-        postgres://hasura:${HASURA_DB_PASSWORD:?HASURA_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-postgres}
+        postgres://hasura:${HASURA_DB_PASSWORD:?HASURA_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-postgres}?sslmode=${POSTGRES_SSL_MODE:-disable}
       HASURA_GRAPHQL_ENABLE_CONSOLE: ${HASURA_GRAPHQL_ENABLE_CONSOLE:-false}
       HASURA_GRAPHQL_DEV_MODE: ${HASURA_GRAPHQL_DEV_MODE:-false}
       HASURA_GRAPHQL_CORS_DOMAIN: ${CORS_ALLOWED_ORIGINS:-http://localhost:4321}
@@ -131,8 +132,7 @@ services:
 
   webhook:
     build:
-      # Repo root: the webhook image needs the root Cargo workspace (Cargo.toml,
-      # Cargo.lock, crates/) alongside webhook/, so it cannot build from ./webhook.
+      # Repo root: webhook/Dockerfile copies its sources with repo-root paths.
       context: .
       dockerfile: webhook/Dockerfile
       # Cross-platform layer cache — works on Linux, macOS Docker Desktop,
@@ -178,6 +178,11 @@ services:
       POSTGRES_PASSWORD_FILE: ${POSTGRES_PASSWORD_FILE:-}
       POSTGRES_SAFETRUST_DB: safetrust
       POSTGRES_HOTEL_INDUSTRY_DB: hotel_industry
+      # disable | require | verify-full. Defaults to disable on the local Compose
+      # network; production must use require or verify-full.
+      POSTGRES_SSL_MODE: ${POSTGRES_SSL_MODE:-disable}
+      POSTGRES_SSL_CA_FILE: ${POSTGRES_SSL_CA_FILE:-}
+      POSTGRES_SSL_ALLOW_DISABLE_HOSTS: ${POSTGRES_SSL_ALLOW_DISABLE_HOSTS:-}
       HASURA_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env or the environment}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
       FIREBASE_CLIENT_EMAIL: ${FIREBASE_CLIENT_EMAIL:-}
@@ -194,8 +199,6 @@ services:
       X402_FACILITATOR_URL: ${X402_FACILITATOR_URL:-}
       X402_FACILITATOR_API_KEY: ${X402_FACILITATOR_API_KEY:-}
       SAFETRUST_PLATFORM_WALLET: ${SAFETRUST_PLATFORM_WALLET:-G_YOUR_PLATFORM_WALLET_PUBLIC_KEY}
-      # The current Soroban reader fabricates state; keep drift validation off.
-      SOROBAN_VALIDATION_ENABLED: ${SOROBAN_VALIDATION_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy
