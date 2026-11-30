@@ -87,13 +87,6 @@ trap - EXIT
 
 metadata/setup-tenant.sh safetrust hotel_industry --endpoint "$ENDPOINT" --admin-secret "$ADMIN_SECRET"
 
-echo "[migrate-test] Tracking get_webhook_health_summary..."
-curl -sS -X POST "$ENDPOINT/v1/metadata" \
-  -H "X-Hasura-Admin-Secret: $ADMIN_SECRET" \
-  -H 'Content-Type: application/json' \
-  -d '{"type":"pg_track_function","args":{"source":"safetrust","function":{"schema":"safetrust","name":"get_webhook_health_summary"},"configuration":{"custom_name":"get_webhook_health_summary","exposed_as":"query","session_argument":"hasura_session"}}}' \
-  >&2 || true
-
 echo "[migrate-test] Reloading Hasura metadata cache..."
 curl -fsS -X POST "$ENDPOINT/v1/metadata" \
   -H "X-Hasura-Admin-Secret: $ADMIN_SECRET" \
