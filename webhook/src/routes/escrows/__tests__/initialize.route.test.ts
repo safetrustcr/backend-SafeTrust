@@ -4,7 +4,6 @@ import router, { setPaymentMiddleware } from '../initialize.route'
 import { setX402ResourceServer, buildX402ResourceServer } from '../../../config/x402'
 import { errorHandler } from '../../../middleware/error-handler'
 import { FacilitatorClient } from '@x402/core/server'
-import { errorHandler } from '../../../middleware/error-handler'
 
 jest.mock('../../../services/escrow.service', () => ({
   EscrowValidationError: class EscrowValidationError extends Error {

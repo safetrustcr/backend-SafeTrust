@@ -48,6 +48,7 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 ### 🚀 Infrastructure & Tooling
 | Document | Description |
 |---|---|
+| [Backups](infra/backups.md) | PostgreSQL backup scope, retention, encryption, and restore guidance |
 | [bin/start Guide](infra/bin-start.md) | Container startup orchestration, database health checks, and tenant initialization |
 
 ### 📜 Architecture Decision Records (ADRs)
