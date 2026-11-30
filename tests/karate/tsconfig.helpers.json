@@ -5,8 +5,7 @@
     "strict": true,
     "noEmitOnError": true,
     "types": [],
-    "alwaysStrict": false,
-    "ignoreDeprecations": "6.0"
+    "alwaysStrict": false
   },
   "files": [
     "src/test/resources/helpers/get-firebase-token.ts"
