@@ -453,7 +453,7 @@ export async function fundEscrow(
     ? {
         id: updated.id,
         contractId: updated.contract_id,
-        status: updated.status,
+        status: updated.status as EscrowStatus,
         balance: updated.balance,
       }
     : null
@@ -638,7 +638,7 @@ export async function releaseFundsInTransaction(
     ? {
         id: updated.id,
         contractId: updated.contract_id,
-        status: updated.status,
+        status: updated.status as EscrowStatus,
         balance: updated.balance,
       }
     : null
