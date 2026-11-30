@@ -190,7 +190,7 @@ services:
       PGHOST: postgres_test
       PGPORT: "5432"
       PGUSER: postgres
-      PGDATABASE: postgres
+      PGDATABASE: safetrust
       PGPASSWORD: ${TEST_POSTGRES_PASSWORD:-postgrespassword}
     volumes:
       - ./tests/db:/checks:ro
@@ -289,12 +289,19 @@ services:
       PGHOST: postgres_test
       PGPORT: "5432"
       PGUSER: postgres
-      PGDATABASE: postgres
+      PGDATABASE: safetrust
       # Bound the check so it cannot hang the pipeline.
       PGOPTIONS: "-c statement_timeout=30000"
     volumes:
       - ./scripts/sql/verify-function-hardening.sql:/verify-function-hardening.sql:ro
-    command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/verify-function-hardening.sql"]
+    command:
+      - bash
+      - -lc
+      - |
+        for database in safetrust hotel_industry; do
+          echo "Verifying function hardening in $$database..."
+          PGDATABASE="$$database" psql -v ON_ERROR_STOP=1 -f /verify-function-hardening.sql
+        done
     depends_on:
       postgres_test:
         condition: service_healthy
