@@ -138,7 +138,7 @@ failed or interrupted migration run still revokes it, and a stack that is only
 `docker compose up`-ed has no role that can create or drop objects.
 New tables inherit the webhook grants through `ALTER DEFAULT PRIVILEGES`; the
 tables moved out of `public` are covered by migration
-`1779400000000_grant_webhook_role`.
+`1779400000002_grant_webhook_role`.
 
 `bin/test` runs `tests/db/assert-webhook-role.sh` (compose service
 `db-privileges`) after migrations; it fails the suite if the webhook role can
