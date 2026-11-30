@@ -19,7 +19,7 @@ expect_denied() {
     if psql -X -q -v ON_ERROR_STOP=1 -c "SET ROLE webhook; ${sql}" >/dev/null 2>"$err_file"; then
         echo "❌ webhook role was able to ${description}"
         FAILED=1
-    elif grep -qiE "permission denied|must be superuser|not have permission" "$err_file"; then
+    elif grep -qiE "permission denied|must be superuser|must be owner|not have permission" "$err_file"; then
         echo "✅ webhook role cannot ${description}"
     else
         echo "❌ unexpected error while checking '${description}':"
