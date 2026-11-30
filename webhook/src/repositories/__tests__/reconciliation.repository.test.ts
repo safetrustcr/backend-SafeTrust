@@ -22,6 +22,26 @@ describe('reconciliation repository', () => {
     expect(db.query.mock.calls[0][1][9]).toBe(getPlatformTenantId())
   })
 
+  it('emits balanced SQL for unversioned upserts', async () => {
+    db.query.mockResolvedValueOnce({ rows: [{ contract_id: 'C1' }] })
+
+    await upsertEscrows([{ contractId: 'C1' }])
+
+    const sql = db.query.mock.calls[0][0]
+    const sqlWithoutCommentsOrStrings = sql
+      .replace(/--.*$/gm, '')
+      .replace(/'(?:[^']|'')*'/g, "''")
+    let parenthesisDepth = 0
+
+    for (const character of sqlWithoutCommentsOrStrings) {
+      if (character === '(') parenthesisDepth++
+      if (character === ')') parenthesisDepth--
+      expect(parenthesisDepth).toBeGreaterThanOrEqual(0)
+    }
+
+    expect(parenthesisDepth).toBe(0)
+  })
+
   it('passes the supplied tenant to the unversioned upsert', async () => {
     db.query.mockResolvedValueOnce({ rows: [{ contract_id: 'C1' }] })
 
