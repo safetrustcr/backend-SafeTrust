@@ -25,16 +25,22 @@ FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338
 
 WORKDIR /app/webhook
 
-# No extra binaries: the health check below uses Node's built-in fetch. The
-# base image ships curl, so remove it — nothing in the runtime needs it and it
-# is one more download tool an attacker could use.
-RUN if dpkg -s curl >/dev/null 2>&1; then \
-        apt-get purge -y curl \
-        && rm -rf /var/lib/apt/lists/* \
-    ; fi
+# The runtime needs only Node, not its package managers or download tools.
+# Apply current Debian security updates, then remove curl from the base image.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && if dpkg -s curl >/dev/null 2>&1; then apt-get purge -y curl; fi \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY webhook/package*.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --omit=dev --ignore-scripts \
+    && npm cache clean --force \
+    && rm -rf /root/.npm \
+        /usr/local/lib/node_modules/npm \
+        /usr/local/lib/node_modules/corepack \
+        /usr/local/bin/npm \
+        /usr/local/bin/npx \
+        /usr/local/bin/corepack
 
 COPY --from=builder /app/webhook/dist ./dist
 
