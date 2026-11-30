@@ -14,6 +14,25 @@ jest.mock('../../services/db', () => ({
   pool: { connect: jest.fn(), query: jest.fn() },
 }))
 
+function mockTransaction() {
+  ;(withTransaction as jest.Mock).mockImplementation(
+    async (callback: (transaction: PoolClient) => Promise<unknown>) => {
+      const transaction = await pool.connect()
+      await transaction.query('BEGIN')
+      try {
+        const result = await callback(transaction)
+        await transaction.query('COMMIT')
+        return result
+      } catch (error) {
+        await transaction.query('ROLLBACK')
+        throw error
+      } finally {
+        transaction.release()
+      }
+    }
+  )
+}
+
 describe('hold.repository', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -100,6 +119,7 @@ describe('hold.repository - convertHoldToReservation', () => {
     connectSpy.mockImplementation(() =>
       Promise.resolve(client as unknown as PoolClient)
     )
+    mockTransaction()
   })
 
   afterEach(() => {
@@ -245,7 +265,7 @@ describe('hold.repository - cancelUnfundedReservationsForExpiredHolds', () => {
   let client: { query: jest.Mock; release: jest.Mock }
 
   beforeEach(() => {
-    querySpy = jest.spyOn(pool, 'query') as unknown as jest.Mock
+    querySpy = query as jest.Mock
     querySpy.mockResolvedValue({ rowCount: 1, rows: [escrowCreatedCandidate] })
 
     client = { query: jest.fn(), release: jest.fn() }
@@ -253,6 +273,7 @@ describe('hold.repository - cancelUnfundedReservationsForExpiredHolds', () => {
     connectSpy.mockImplementation(() =>
       Promise.resolve(client as unknown as PoolClient)
     )
+    mockTransaction()
   })
 
   afterEach(() => {

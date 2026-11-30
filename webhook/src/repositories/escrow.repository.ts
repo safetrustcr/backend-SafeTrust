@@ -50,6 +50,7 @@ import {
   StaleStateError,
 } from '../lib/escrow-transitions'
 import { EscrowStatus, isEscrowStatus, EscrowEventType } from '../domain'
+import { logger } from '../middleware/logger'
 
 export { StateConflictError, StaleStateError }
 export type { EscrowStatus }
@@ -157,9 +158,7 @@ export async function getEscrowByContractId(
   }
 
   if (!isEscrowStatus(escrow.status)) {
-    console.warn(
-      `[escrow.repository] Unknown escrow status '${escrow.status}' from database for contractId '${contractId}'`
-    )
+    logger.warn('escrow.unknown_status', { contractId, status: escrow.status })
     return null
   }
 
