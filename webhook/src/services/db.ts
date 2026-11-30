@@ -81,10 +81,8 @@ export function resolveDbConfig(
   }
 
   if (nodeEnv === 'production') {
-    for (const key of ['POSTGRES_HOST', 'POSTGRES_USER']) {
-  // Fail fast - never use hardcoded credentials in production
-  const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_DB', 'POSTGRES_USER']
-  if (nodeEnv === 'production') {
+    // Fail fast - never use hardcoded credentials in production
+    const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_DB', 'POSTGRES_USER']
     for (const key of requiredEnvVars) {
       if (!env[key]) {
         throw new Error(`Missing required environment variable: ${key}`)
@@ -139,15 +137,6 @@ export const HOTEL_INDUSTRY_DB =
 
 function createTenantPool(database: string): Pool {
   return new Pool(resolveDbConfig(process.env, database))
-// One database per tenant. POSTGRES_DB is accepted as a legacy fallback for the
-// safetrust database so existing deployments keep working until they migrate.
-export const SAFETRUST_DB = process.env.POSTGRES_SAFETRUST_DB ?? process.env.POSTGRES_DB ?? 'safetrust'
-export const HOTEL_INDUSTRY_DB = process.env.POSTGRES_HOTEL_INDUSTRY_DB ?? 'hotel_industry'
-
-function createTenantPool(database: string): Pool {
-  // resolveDbConfig still resolves POSTGRES_PASSWORD_FILE when it is set, so the
-  // production secret-file path applies to every tenant pool.
-  return new Pool({ ...resolveDbConfig(process.env), database })
 }
 
 /** Pool for the `safetrust` tenant database. */

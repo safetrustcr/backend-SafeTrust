@@ -55,9 +55,6 @@ services:
       - "127.0.0.1:${TEST_HASURA_PORT:-8081}:8080"
     restart: always
     environment:
-      # NOTE: TEST_POSTGRES_PASSWORD must be URI-safe (no @, /, :, ?) — see .env.test.example
-      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgres://postgres:${TEST_POSTGRES_PASSWORD:-postgrespassword}@postgres_test:5432/postgres?sslmode=disable
-      PG_DATABASE_URL: postgres://postgres:${TEST_POSTGRES_PASSWORD:-postgrespassword}@postgres_test:5432/postgres?sslmode=disable
       # NOTE: the generated passwords must be URI-safe (no @, /, :, ?) — see .env.test.example
       HASURA_GRAPHQL_METADATA_DATABASE_URL: postgres://hasura_metadata:${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}@postgres_test:5432/hasura_metadata?sslmode=disable
       PG_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/postgres?sslmode=disable
