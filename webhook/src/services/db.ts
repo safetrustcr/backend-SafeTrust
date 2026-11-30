@@ -1,12 +1,8 @@
 'use strict'
 
-import { Pool, QueryResult, PoolClient, QueryResultRow } from 'pg'
-import { logger } from '../middleware/logger'
-
-function positiveIntegerFromEnv(name: string, defaultValue: number): number {
-  const value = process.env[name]
 import { readFileSync } from 'fs'
 import { Pool, QueryResult, PoolClient, QueryResultRow, PoolConfig } from 'pg'
+import { logger } from '../middleware/logger'
 
 function positiveIntegerFromEnv(
   name: string,
@@ -40,11 +36,6 @@ function parseSslMode(value: string | undefined, nodeEnv: string): DbSslMode {
     throw new Error(
       `POSTGRES_SSL_MODE must be one of ${SSL_MODES.join(', ')} (got "${value}")`
     )
-// Fail fast - never use hardcoded credentials in production
-const requiredEnvVars = ['POSTGRES_HOST', 'POSTGRES_USER', 'POSTGRES_PASSWORD']
-for (const key of requiredEnvVars) {
-  if (!process.env[key] && process.env.NODE_ENV === 'production') {
-    throw new Error(`Missing required environment variable: ${key}`)
   }
   return raw as DbSslMode
 }
@@ -59,16 +50,14 @@ function parseHostAllowlist(value: string | undefined): string[] {
 /**
  * Resolves the pg pool configuration from the environment.
  *
- * - `POSTGRES_PASSWORD` is required in every environment: there is no fallback
- *   password, so a deployment that forgets it fails fast instead of silently
- *   connecting with a well-known credential.
- * - `POSTGRES_SSL_MODE` selects the TLS behaviour (`disable` | `require` |
- *   `verify-full`). It defaults to `require` in production and `disable`
- *   elsewhere.
- * - In production, `disable` is refused unless the target host is listed in
- *   `POSTGRES_SSL_ALLOW_DISABLE_HOSTS` (comma-separated).
+ * A password is required in every environment. TLS defaults to `require` in
+ * production and `disable` elsewhere; production can disable TLS only for an
+ * explicitly allowlisted database host.
  */
-export function resolveDbConfig(env: NodeJS.ProcessEnv = process.env): PoolConfig {
+export function resolveDbConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  database: string = env.POSTGRES_DB ?? 'postgres'
+): PoolConfig {
   const nodeEnv = env.NODE_ENV ?? 'development'
 
   const password = env.POSTGRES_PASSWORD
@@ -77,6 +66,14 @@ export function resolveDbConfig(env: NodeJS.ProcessEnv = process.env): PoolConfi
       'POSTGRES_PASSWORD is required (no default password is provided). ' +
         'Set it in the environment or .env file.'
     )
+  }
+
+  if (nodeEnv === 'production') {
+    for (const key of ['POSTGRES_HOST', 'POSTGRES_USER']) {
+      if (!env[key]) {
+        throw new Error(`Missing required environment variable: ${key}`)
+      }
+    }
   }
 
   const host = env.POSTGRES_HOST ?? 'localhost'
@@ -109,7 +106,7 @@ export function resolveDbConfig(env: NodeJS.ProcessEnv = process.env): PoolConfi
   return {
     host,
     port: parseInt(env.POSTGRES_PORT ?? '5432', 10),
-    database: env.POSTGRES_DB ?? 'postgres',
+    database,
     user: env.POSTGRES_USER ?? 'postgres',
     password,
     ssl,
@@ -118,25 +115,14 @@ export function resolveDbConfig(env: NodeJS.ProcessEnv = process.env): PoolConfi
   }
 }
 
-export const pool = new Pool(resolveDbConfig())
-const connectionTimeoutMillis = positiveIntegerFromEnv('DB_CONNECTION_TIMEOUT_MS', 5_000)
-const query_timeout = positiveIntegerFromEnv('DB_QUERY_TIMEOUT_MS', 30_000)
-
-// One database per tenant. POSTGRES_DB is accepted as a legacy fallback for the
-// safetrust database so existing deployments keep working until they migrate.
-export const SAFETRUST_DB = process.env.POSTGRES_SAFETRUST_DB ?? process.env.POSTGRES_DB ?? 'safetrust'
-export const HOTEL_INDUSTRY_DB = process.env.POSTGRES_HOTEL_INDUSTRY_DB ?? 'hotel_industry'
+// Keep POSTGRES_DB as a legacy fallback for the safetrust database.
+export const SAFETRUST_DB =
+  process.env.POSTGRES_SAFETRUST_DB ?? process.env.POSTGRES_DB ?? 'safetrust'
+export const HOTEL_INDUSTRY_DB =
+  process.env.POSTGRES_HOTEL_INDUSTRY_DB ?? 'hotel_industry'
 
 function createTenantPool(database: string): Pool {
-  return new Pool({
-    host:     process.env.POSTGRES_HOST     ?? 'localhost',
-    port:     parseInt(process.env.POSTGRES_PORT ?? '5432', 10),
-    database,
-    user:     process.env.POSTGRES_USER     ?? 'postgres',
-    password: process.env.POSTGRES_PASSWORD ?? 'postgrespassword',
-    connectionTimeoutMillis,
-    query_timeout,
-  })
+  return new Pool(resolveDbConfig(process.env, database))
 }
 
 /** Pool for the `safetrust` tenant database. */
@@ -212,8 +198,7 @@ async function runInTransaction<T>(
       await client.query('ROLLBACK')
     } catch (rollbackError) {
       logger.error('db.transaction.rollback_failed', { error: rollbackError })
-      // Rollback failed: the connection may still be in an aborted transaction.
-      // Pass the error to release() so pg discards it instead of pooling it.
+      // Discard the connection rather than returning an aborted transaction to the pool.
       releaseError = rollbackError as Error
     }
     throw error
@@ -222,5 +207,4 @@ async function runInTransaction<T>(
   }
 }
 
-export default { query, connect, pool, withTransaction }
 export default { query, connect, pool, withTransaction, hotelPool, hotelQuery, withHotelTransaction }
