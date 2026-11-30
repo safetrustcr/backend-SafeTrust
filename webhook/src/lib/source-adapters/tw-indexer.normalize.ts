@@ -2,8 +2,7 @@
  * Maps a Trustless Work V1 indexer escrow onto the record the reconciliation
  * UPSERT writes (`safetrust.trustless_work_escrows`).
  *
- * Both sync paths (sequential TypeScript fetch and the parallel Rust
- * chunk-processor) return raw indexer JSON; this is the single mapping.
+ * The indexer fetch returns raw indexer JSON; this is the single mapping.
  *
  * ── Status derivation ───────────────────────────────────────────────────────
  * The V1 indexer has no `status` field. Escrow-level V1 flags use this exact
@@ -49,16 +48,9 @@
 
 import type { EscrowRecord } from '../reconciliation.types'
 import type { TwFlags, TwIndexerEscrow, TwMilestone } from './tw-indexer.types'
+import { EscrowStatus, isEscrowStatus } from '../../domain'
 
-export type DerivedEscrowStatus =
-  | 'created'
-  | 'pending_funding'
-  | 'funded'
-  | 'milestone_approved'
-  | 'disputed'
-  | 'completed'
-  | 'resolved'
-  | 'cancelled'
+export type DerivedEscrowStatus = EscrowStatus
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
