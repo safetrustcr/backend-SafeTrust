@@ -11,6 +11,7 @@ and the conventions contributors must follow.
 
 - [Why two schemas?](#why-two-schemas)
 - [Schema overview](#schema-overview)
+- [Row-level security decision](#row-level-security-decision)
 - [Three-layer escrow hierarchy](#three-layer-escrow-hierarchy)
 - [Deployment flow](#deployment-flow)
 - [YAML metadata file naming](#yaml-metadata-file-naming)
@@ -33,8 +34,64 @@ a `SELECT * FROM reservations` executed in the `safetrust` search path never
 touches `hotel_industry.reservations`. Row-level security policies in Hasura
 reinforce this via the `X-Hasura-Tenant-Id` claim on every JWT.
 
-Both sources point to the same `PG_DATABASE_URL`. There is no second database
-to operate or back up.
+Each tenant has its own PostgreSQL database on the same instance: `safetrust`
+and `hotel_industry`. Hasura sources read `SAFETRUST_DATABASE_URL` and
+`HOTEL_INDUSTRY_DATABASE_URL`; the webhook has one pool per tenant
+(`POSTGRES_SAFETRUST_DB` / `POSTGRES_HOTEL_INDUSTRY_DB`). The Hasura metadata
+stays in the default `postgres` database because it is shared by both sources.
+No SQL statement may name both schemas, since PostgreSQL cannot join across
+databases.
+
+### How the databases are created
+
+`docker/postgres-init/01-create-tenant-databases.sh` is mounted at
+`/docker-entrypoint-initdb.d` and creates both databases and their extensions
+(`uuid-ossp`, `postgis`) before any migration runs. It runs only on an empty
+volume, so development volumes need `bin/start --reset safetrust hotel_industry`.
+
+### Moving an existing deployment
+
+Existing data lives in the `postgres` database. Stop every service that writes
+to it (webhook, Hasura, any clients) before you start, and keep them stopped
+until the new databases are verified: a write made after a dump is not copied,
+and dropping the old schema would lose it.
+
+Create the databases with their extensions, then copy each schema across.
+Run the block in a fail-fast shell: `set -euo pipefail` makes the loop stop if
+`pg_dump` or `psql` fails (without `pipefail`, a failed dump feeds `psql` empty
+input and the pipeline reports success), and `ON_ERROR_STOP=1` stops `psql`
+itself on the first SQL error:
+
+```bash
+set -euo pipefail
+createdb -U postgres safetrust && createdb -U postgres hotel_industry
+for db in safetrust hotel_industry; do
+  psql -U postgres -v ON_ERROR_STOP=1 -d "$db" -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; CREATE EXTENSION IF NOT EXISTS postgis;'
+  pg_dump -U postgres -n "$db" postgres | psql -U postgres -v ON_ERROR_STOP=1 -d "$db"
+done
+```
+
+If a copy fails partway, the destination is partially restored. Before retrying,
+drop and recreate it (`dropdb -U postgres <tenant> && createdb -U postgres <tenant>`,
+then re-add the extensions), so a retry never runs on top of half-copied data.
+The old schemas in `postgres` are not touched by the copy.
+
+Hasura tracks applied migrations in its catalog state, which also lives in the
+`postgres` database. Because the schemas are copied rather than re-created,
+mark the existing migrations as applied so they are not replayed. The CLI talks
+to a running Hasura, so start an administrative instance first: bring up only
+Postgres and Hasura (not the webhook or any client) with the new
+`SAFETRUST_DATABASE_URL` / `HOTEL_INDUSTRY_DATABASE_URL`, keep it unreachable
+from application traffic (internal network, no published public port), and
+use the admin secret. Then run
+`hasura migrate apply --skip-execution --database-name <tenant> --version <version>`
+for each version, or `hasura migrate status --database-name <tenant>` to check.
+Stop that instance's exposure only once the state matches.
+
+Then set the new env vars and restart. `bin/start` registers each source with
+`replace_configuration: true`, so sources in existing Hasura metadata are repointed from
+`PG_DATABASE_URL` to the tenant URLs. Drop the old schemas from `postgres`
+once verified.
 
 ---
 
@@ -62,6 +119,51 @@ PostgreSQL (single instance)
     ├── escrow_transactions             ← hotel-specific escrow log
     └── escrow_transaction_users
 ```
+
+---
+
+## Row-level security decision
+
+**Decision: PostgreSQL row-level security (RLS) is not enabled for now — 0 of
+38 tables carry an RLS policy today.**
+
+Tenants are isolated by schema: `safetrust` and `hotel_industry` are separate
+schemas, each mapped to its own Hasura source, so a query on one schema's
+search path cannot reach the other. After issue #758 that isolation becomes
+physical — each tenant moves to its own database.
+
+Within a tenant, users are separated at the Hasura layer. Row-level rules are
+expressed as Hasura table permissions driven by JWT claims (for example
+`X-Hasura-User-Id`), and the webhook re-checks ownership on every write it
+handles. Every application request reaches Postgres through Hasura or the
+webhook, so those two layers are the enforcement point today; a direct SQL
+connection is not part of the request path.
+
+### Why not RLS yet
+
+- Schema separation (and, after #758, database separation) already gives hard
+  tenant isolation without per-row predicates.
+- The webhook connects with a single privileged role, so RLS policies would not
+  bind it; the webhook's own ownership checks are what constrain writes.
+- Enabling RLS adds policies, role plumbing, and ongoing maintenance that
+  currently buy little beyond the layers above.
+
+### What would have to change to revisit
+
+Reopen this decision if any of the following becomes true:
+
+- Tenant data is co-located in one schema — for example a shared `tenant_id`
+  column instead of separate schemas.
+- The webhook stops connecting as a privileged, RLS-bypassing role and instead
+  issues per-user database sessions.
+- A shared-schema model is adopted, where rows from different tenants live in
+  the same tables and are told apart only by a column.
+
+At that point every table would need RLS enabled, a policy per access role, and
+an operating role that does not bypass RLS.
+
+RLS is defense-in-depth: it can be layered on later without changing the
+schema-split architecture, so this decision is intentionally reversible.
 
 ---
 
@@ -148,7 +250,7 @@ flowchart LR
 |---|---|
 | Start containers | `docker compose up -d --build` starts `postgres`, `graphql-engine`, and `webhook` |
 | Health check | Polls `GET /healthz` up to 3 minutes before continuing |
-| Register sources | `pg_add_source` is called twice — once per tenant — both pointing at `PG_DATABASE_URL` |
+| Register sources | `pg_add_source` is called twice — once per tenant — each with its own `<TENANT>_DATABASE_URL` |
 | Apply migrations | `hasura migrate apply --database-name <tenant>` runs versioned SQL for each schema |
 | Deploy metadata | `metadata/setup-tenant.sh <tenant>` merges tenant YAML with base config and applies it to Hasura |
 | Apply seeds | Seed SQL files run inside PostgreSQL transactions; both tenants run concurrently |
