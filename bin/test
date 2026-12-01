@@ -25,6 +25,9 @@ dump_logs_and_exit() {
   echo "::group::migrate-test logs" >&2
   docker compose -p safetrust-test -f docker-compose-test.yml "${ENV_FILE_FLAGS[@]}" logs migrate-test >&2 || true
   echo "::endgroup::" >&2
+  echo "::group::database verification logs" >&2
+  docker compose -p safetrust-test -f docker-compose-test.yml "${ENV_FILE_FLAGS[@]}" logs verify-hardening db-privileges >&2 || true
+  echo "::endgroup::" >&2
   echo "::group::graphql-engine-test logs" >&2
   docker compose -p safetrust-test -f docker-compose-test.yml "${ENV_FILE_FLAGS[@]}" logs graphql-engine-test >&2 || true
   echo "::endgroup::" >&2

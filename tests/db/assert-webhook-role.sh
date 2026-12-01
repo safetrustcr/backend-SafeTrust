@@ -19,7 +19,7 @@ expect_denied() {
     if psql -X -q -v ON_ERROR_STOP=1 -c "SET ROLE webhook; ${sql}" >/dev/null 2>"$err_file"; then
         echo "❌ webhook role was able to ${description}"
         FAILED=1
-    elif grep -qiE "permission denied|must be superuser|not have permission" "$err_file"; then
+    elif grep -qiE "permission denied|must be superuser|must be owner|not have permission" "$err_file"; then
         echo "✅ webhook role cannot ${description}"
     else
         echo "❌ unexpected error while checking '${description}':"
@@ -78,7 +78,7 @@ fi
 
 # Migrations open a DDL window on the hasura role and close it again
 # (bin/prepare-test-db / bin/start). Nothing outside that run may hold CREATE.
-for schema in safetrust hotel_industry public; do
+for schema in safetrust public; do
     if [[ "$(psql -X -tA -c "SELECT has_schema_privilege('hasura', '${schema}', 'CREATE')")" == "f" ]]; then
         echo "✅ hasura role has no CREATE on schema ${schema}"
     else

@@ -12,6 +12,7 @@
 import { fetchEscrowsByContractIds } from '../lib/source-adapters/tw.adapter'
 import { normalizeIndexerEscrows } from '../lib/source-adapters/tw-indexer.normalize'
 import { logger } from '../middleware/logger'
+import { getPlatformTenantId } from '../config/tenant'
 import {
   fetchEscrowContractIds as loadEscrowContractIds,
   fetchEscrowTransitionStates,
@@ -196,7 +197,7 @@ export async function applyReconciliationTransitions(
   }
   const execute = options.executeTransition ?? executeEscrowLifecycleTransition
   const notify = options.notify ?? notifyHotelEscrowConversation
-  const tenantId = options.tenantId ?? 'safetrust'
+  const tenantId = options.tenantId ?? getPlatformTenantId()
 
   for (const transition of transitions) {
     try {
@@ -298,7 +299,7 @@ async function applyObservedStateChanges(
     return { summary: emptyTransitionSummary(), failedContractIds: [] }
   }
 
-  const tenantId = options.tenantId ?? 'safetrust'
+  const tenantId = options.tenantId ?? getPlatformTenantId()
   try {
     const localStates = await fetchEscrowTransitionStates(
       observedEscrows.map((record) => record.contractId),
@@ -363,7 +364,10 @@ async function writeIndexerEscrows(
     }
   }
 
-  const counts = await upsertEscrows(escrowsToUpsert)
+  const counts = await upsertEscrows(
+    escrowsToUpsert,
+    options.tenantId ?? getPlatformTenantId()
+  )
   return {
     ...counts,
     skipped: counts.skipped + invalid.length + withheld,
@@ -402,15 +406,21 @@ export async function syncAllChunks(
       unchanged += result.unchanged
       skipped += result.skipped
       mergeTransitionSummaries(transitions!, result.transitions)
-      console.log(
-        `[reconciliation]   chunk ${i + 1}/${chunks.length}` +
-          ` (${chunks[i].length} ids) — updated: ${result.updated}, unchanged: ${result.unchanged}, skipped: ${result.skipped}`
-      )
+      logger.info('reconciliation.chunk.completed', {
+        chunk: i + 1,
+        totalChunks: chunks.length,
+        contractIds: chunks[i].length,
+        updated: result.updated,
+        unchanged: result.unchanged,
+        skipped: result.skipped,
+      })
     } catch (chunkError) {
       const errMsg = (chunkError as Error).message || String(chunkError)
-      console.error(
-        `[reconciliation] ⚠️  Chunk ${i + 1}/${chunks.length} failed: ${errMsg}`
-      )
+      logger.error('reconciliation.chunk.failed', {
+        chunk: i + 1,
+        totalChunks: chunks.length,
+        error: chunkError,
+      })
       errors.push(`chunk_${i}: ${errMsg}`)
     }
   }
@@ -456,13 +466,13 @@ export interface ReconciliationResponse {
 // ─── Extracted Functions ──────────────────────────────────────────────────────
 
 /**
- * Step 1: Fetches all known contract IDs for a given tenant from safetrust.trustless_work_escrows.
+ * Step 1: Fetches all known contract IDs for a tenant.
  *
- * @param tenantId - Tenant identifier (defaults to 'safetrust')
+ * @param tenantId - Tenant identifier (defaults to the configured platform tenant)
  * @returns Array of contract IDs
  */
 export async function fetchEscrowContractIds(
-  tenantId: string = 'safetrust'
+  tenantId: string = getPlatformTenantId()
 ): Promise<string[]> {
   return loadEscrowContractIds(tenantId)
 }
@@ -507,14 +517,16 @@ export async function syncEscrowsWithIndexer(
  * @returns Array of stale contract IDs
  */
 export async function detectStaleEscrows(
-  staleDays: number = 7
+  staleDays: number = 7,
+  tenantId: string = getPlatformTenantId()
 ): Promise<string[]> {
-  const staleContractIds = (await findStaleEscrows(staleDays)) || []
+  const staleContractIds = (await findStaleEscrows(staleDays, tenantId)) || []
   if (staleContractIds.length > 0) {
-    console.warn(
-      `[reconciliation] ⚠️  ${staleContractIds.length} escrows not updated in ${staleDays}+ days:`,
-      staleContractIds.slice(0, 5)
-    )
+    logger.warn('reconciliation.stale_escrows.detected', {
+      count: staleContractIds.length,
+      staleDays,
+      contractIds: staleContractIds.slice(0, 5),
+    })
   }
   return staleContractIds
 }
