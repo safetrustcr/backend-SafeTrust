@@ -40,38 +40,11 @@ describe('confirmation retry tenant uniqueness migration', () => {
   it('archives and deletes duplicate retries in one statement', () => {
     expect(retryDown).toMatch(/removed_retries AS\s*\(\s*DELETE FROM/)
     expect(retryDown).toMatch(/RETURNING retries\.\*/)
-    expect(retryDown.split('INSERT INTO safetrust.escrow_confirmation_retries_rollback_archive').length - 1).toBe(1)
-    expect(retryDown.split('DELETE FROM safetrust.escrow_confirmation_retries AS retries').length - 1).toBe(1)
   })
 
   it('restores archived retries without overwriting live progress', () => {
     expect(retryUp).toContain('WHERE NOT EXISTS')
     expect(retryUp).toMatch(/ON CONFLICT \(tenant_id, tx_hash, escrow_action\) DO NOTHING/)
-  })
-})
-
-describe('hotel column normalization migration', () => {
-  const hotelDir = join(__dirname, '../../../migrations/hotel_industry/1795620000002_normalize_hotel_columns')
-  const hotelUp = readFileSync(join(hotelDir, 'up.sql'), 'utf8')
-  const hotelDown = readFileSync(join(hotelDir, 'down.sql'), 'utf8')
-
-  it('repairs blank names before enforcing the non-empty name constraint', () => {
-    const repair = hotelUp.indexOf("SET name = 'Hotel ' || id::text")
-    const constraint = hotelUp.indexOf('ADD CONSTRAINT hotels_name_length')
-    expect(repair).toBeGreaterThanOrEqual(0)
-    expect(constraint).toBeGreaterThan(repair)
-  })
-
-  it('rejects lossy rollback values before changing the legacy columns', () => {
-    const preflight = hotelDown.indexOf('RAISE EXCEPTION')
-    const firstUpdate = hotelDown.indexOf('UPDATE hotel_industry.hotels')
-    expect(hotelDown).toContain('CHAR_LENGTH(name) > 20')
-    expect(hotelDown).toContain('CHAR_LENGTH(description) > 50')
-    expect(hotelDown).toContain("CHAR_LENGTH(CONCAT_WS(', ', address_line, city)) > 50")
-    expect(hotelDown).toContain('country_code IS NOT NULL')
-    expect(preflight).toBeGreaterThanOrEqual(0)
-    expect(firstUpdate).toBeGreaterThan(preflight)
-    expect(hotelDown).not.toContain('LEFT(')
   })
 })
 

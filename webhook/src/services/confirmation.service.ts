@@ -9,10 +9,10 @@
 import { Networks, Transaction, FeeBumpTransaction, TransactionBuilder } from '@stellar/stellar-sdk'
 import db, { withTransaction } from './db'
 import { hasuraRequest } from './hasura'
-import { getPlatformTenantId } from '../config/tenant'
 import { getTransactionByHash } from '../clients/stellar.client'
 import { sendTransaction, updateIndexerFromTxHash } from '../clients/trustless-work.client'
 import { UpstreamError, UpstreamTimeoutError } from '../utils/upstream-errors'
+import { getPlatformTenantId } from '../config/tenant'
 import {
   upsertRetryRecord,
   updateRetryRecordStatus,

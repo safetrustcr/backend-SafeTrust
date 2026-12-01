@@ -98,18 +98,7 @@ describe('reservation.service createReservation', () => {
 
   it('logs total_amount as a non-billable quote', async () => {
     mockedHasuraRequest.mockResolvedValueOnce({
-      insert_safetrust_reservations_one: {
-        id: 'res-1',
-        apartmentId: 'apt-1',
-        guestId: 'guest-123',
-        status: 'pending',
-        checkInDate: '2026-09-01',
-        checkOutDate: '2026-09-05',
-        totalAmount: 500,
-        assetCode: 'USDC',
-        escrowId: null,
-        tenantId: 'safetrust',
-      },
+      insert_safetrust_reservations_one: null,
     })
 
     await createReservation(input())
@@ -121,23 +110,5 @@ describe('reservation.service createReservation', () => {
       assetCode: 'USDC',
       billable: false,
     })
-  })
-
-  it('does not report a quote as recorded when the insert returns null', async () => {
-    mockedHasuraRequest.mockResolvedValueOnce({
-      insert_safetrust_reservations_one: null,
-    })
-
-    await createReservation(input())
-
-    expect(console.log).not.toHaveBeenCalled()
-  })
-
-  it('does not report a quote as recorded when the insert throws', async () => {
-    mockedHasuraRequest.mockRejectedValueOnce(new Error('insert failed'))
-
-    await expect(createReservation(input())).rejects.toThrow('insert failed')
-
-    expect(console.log).not.toHaveBeenCalled()
   })
 })

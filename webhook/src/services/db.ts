@@ -150,7 +150,6 @@ pool.on('error', (err: Error) => {
 })
 
 hotelPool.on('error', (err: Error) => {
-  logger.error('db.idle_client.failed', { database: HOTEL_INDUSTRY_DB, error: err })
   logger.error('db.hotel_pool.idle_client.failed', { error: err })
 })
 
@@ -213,8 +212,6 @@ async function runInTransaction<T>(
       await client.query('ROLLBACK')
     } catch (rollbackError) {
       logger.error('db.transaction.rollback_failed', { error: rollbackError })
-      // Rollback failed: the connection may still be in an aborted transaction.
-      // Pass the error to release() so pg discards it instead of pooling it.
       // Discard the connection rather than returning an aborted transaction to the pool.
       releaseError = rollbackError as Error
     }

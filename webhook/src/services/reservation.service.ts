@@ -28,16 +28,13 @@ export async function createReservation(
     throw new TenantMismatchError()
   }
 
-  const reservation = await createReservationRecord(input)
-  if (reservation) {
-    logger.info('reservation.quote.recorded', {
-      guestId: input.guestId,
-      apartmentId: input.apartmentId,
-      amount: input.totalAmount,
-      assetCode: input.assetCode,
-      billable: false,
-    })
-  }
+  logger.info('reservation.quote.recorded', {
+    guestId: input.guestId,
+    apartmentId: input.apartmentId,
+    amount: input.totalAmount,
+    assetCode: input.assetCode,
+    billable: false,
+  })
 
-  return reservation
+  return createReservationRecord(input)
 }

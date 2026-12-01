@@ -225,10 +225,7 @@ export const cancelReservationSchema = z.object({
 export type CancelReservationBody = z.infer<typeof cancelReservationSchema>
 
 export const createEscrowClaimSchema = z.object({
-  body: z.string().trim().refine((text) => {
-    const length = Array.from(text).length
-    return length >= 10 && length <= 2000
-  }, 'Must contain between 10 and 2000 characters'),
+  body: z.string().trim().min(10).max(2000),
   clientOpId: databaseUuid,
 }).passthrough()
 export type CreateEscrowClaimBody = z.infer<typeof createEscrowClaimSchema>

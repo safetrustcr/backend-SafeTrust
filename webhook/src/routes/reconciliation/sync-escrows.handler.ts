@@ -28,7 +28,6 @@ export type SyncEscrowsResult = ReconciliationResponse
 export { SyncSummary, ReconciliationResponse }
 
 const STALE_ESCROW_DAYS = 7
-
 /**
  * Handles the POST /reconciliation/sync-escrows trigger from Hasura cron job.
  * Synchronizes database escrow states against the TrustlessWork indexer.

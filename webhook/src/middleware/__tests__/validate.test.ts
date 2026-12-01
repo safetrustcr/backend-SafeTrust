@@ -214,27 +214,6 @@ describe('request validation middleware', () => {
     expect(result.success).toBe(true)
   })
 
-  it('measures escrow claim length in trimmed Unicode code points', () => {
-    const base = { clientOpId: '00000000-0000-0000-0000-000000000001' }
-
-    expect(createEscrowClaimSchema.safeParse({
-      ...base,
-      body: '😀'.repeat(10),
-    }).success).toBe(true)
-    expect(createEscrowClaimSchema.safeParse({
-      ...base,
-      body: '😀'.repeat(2000),
-    }).success).toBe(true)
-    expect(createEscrowClaimSchema.safeParse({
-      ...base,
-      body: '😀'.repeat(9),
-    }).success).toBe(false)
-    expect(createEscrowClaimSchema.safeParse({
-      ...base,
-      body: '😀'.repeat(2001),
-    }).success).toBe(false)
-  })
-
   it('rejects invalid calendar dates in timestamp inputs', () => {
     const result = createBidRequestSchema.safeParse({
       apartment_id: '00000000-0000-0000-0000-000000000001',

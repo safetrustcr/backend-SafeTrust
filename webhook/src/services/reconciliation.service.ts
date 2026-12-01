@@ -342,7 +342,6 @@ async function writeIndexerEscrows(
   raw: unknown[],
   options: ReconcileChunkOptions = {}
 ): Promise<UpsertResult> {
-  const tenantId = options.tenantId ?? getPlatformTenantId()
   const { escrows, invalid } = normalizeIndexerEscrows(raw)
   for (const record of invalid) {
     logger.warn('reconciliation.invalid_indexer_escrow', {
@@ -350,12 +349,13 @@ async function writeIndexerEscrows(
       reason: record.reason,
     })
   }
+
   let transitions: ReconciliationTransitionSummary | undefined
   let escrowsToUpsert = escrows
   let withheld = 0
 
   if (options.applyTransitions) {
-    const result = await applyObservedStateChanges(escrows, { ...options, tenantId })
+    const result = await applyObservedStateChanges(escrows, options)
     transitions = result.summary
     if (result.failedContractIds.length > 0) {
       const failed = new Set(result.failedContractIds)
@@ -364,7 +364,10 @@ async function writeIndexerEscrows(
     }
   }
 
-  const counts = await upsertEscrows(escrowsToUpsert, tenantId)
+  const counts = await upsertEscrows(
+    escrowsToUpsert,
+    options.tenantId ?? getPlatformTenantId()
+  )
   return {
     ...counts,
     skipped: counts.skipped + invalid.length + withheld,
@@ -389,9 +392,6 @@ export async function syncAllChunks(
   options: ReconcileChunkOptions = {}
 ): Promise<SyncAllResult> {
   const chunks = chunkArray(contractIds, CHUNK_SIZE)
-  if (chunks.length === 0) {
-    return { chunks: 0, updated: 0, unchanged: 0, skipped: 0, errors: [] }
-  }
 
   let updated = 0
   let unchanged = 0
@@ -408,9 +408,6 @@ export async function syncAllChunks(
       mergeTransitionSummaries(transitions!, result.transitions)
       logger.info('reconciliation.chunk.completed', {
         chunk: i + 1,
-        chunks: chunks.length,
-        contractCount: chunks[i].length,
-        ...result,
         totalChunks: chunks.length,
         contractIds: chunks[i].length,
         updated: result.updated,
@@ -421,7 +418,6 @@ export async function syncAllChunks(
       const errMsg = (chunkError as Error).message || String(chunkError)
       logger.error('reconciliation.chunk.failed', {
         chunk: i + 1,
-        chunks: chunks.length,
         totalChunks: chunks.length,
         error: chunkError,
       })
@@ -502,10 +498,7 @@ export async function syncEscrowsWithIndexer(
     }
   }
 
-  const result = await syncAllChunks(contractIds, {
-    ...options,
-    tenantId: options.tenantId ?? getPlatformTenantId(),
-  })
+  const result = await syncAllChunks(contractIds, options)
   return {
     totalEscrows: contractIds.length,
     chunks: result.chunks,
@@ -542,7 +535,7 @@ export async function detectStaleEscrows(
  * Step 4: Background sweep that processes durable confirmation retries.
  */
 export async function reconcileConfirmationRetries(): Promise<ProcessRetriesSummary> {
-  return processPendingConfirmationRetries(getPlatformTenantId())
+  return processPendingConfirmationRetries()
 }
 
 /**
