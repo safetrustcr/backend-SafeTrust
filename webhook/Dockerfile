@@ -25,19 +25,22 @@ FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80c
 
 WORKDIR /app/webhook
 
-# The health check uses Node's built-in fetch. Upgrade the pinned base image's
-# Debian packages before removing the package manager and download tools; the
-# app needs only Node at runtime.
+# The runtime needs only Node, not its package managers or download tools.
+# Apply current Debian security updates, then remove curl from the base image.
 RUN apt-get update \
-    && apt-get upgrade -y --no-install-recommends \
+    && apt-get upgrade -y \
     && if dpkg -s curl >/dev/null 2>&1; then apt-get purge -y curl; fi \
-    && rm -rf /var/lib/apt/lists/* \
-        /usr/local/lib/node_modules/npm \
-        /usr/local/bin/npm \
-        /usr/local/bin/npx
+    && rm -rf /var/lib/apt/lists/*
 
 COPY webhook/package*.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --omit=dev --ignore-scripts \
+    && npm cache clean --force \
+    && rm -rf /root/.npm \
+        /usr/local/lib/node_modules/npm \
+        /usr/local/lib/node_modules/corepack \
+        /usr/local/bin/npm \
+        /usr/local/bin/npx \
+        /usr/local/bin/corepack
 
 COPY --from=builder /app/webhook/dist ./dist
 
