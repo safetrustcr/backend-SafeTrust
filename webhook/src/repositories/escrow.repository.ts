@@ -35,6 +35,7 @@
 import { hasuraRequest } from '../services/hasura'
 import { hasuraTenantRequest } from '../services/tenant-scoped-hasura'
 import { getPlatformTenantId } from '../config/tenant'
+import { logger } from '../middleware/logger'
 import { PoolClient } from 'pg'
 import { query, connect, withTransaction, type Queryable } from '../services/db'
 import {
@@ -158,7 +159,7 @@ export async function getEscrowByContractId(
   }
 
   if (!isEscrowStatus(escrow.status)) {
-    logger.warn('escrow.unknown_status', { contractId, status: escrow.status })
+    logger.warn('escrow.repository.unknown_status', { status: escrow.status, contractId })
     return null
   }
 
@@ -453,6 +454,42 @@ export async function fundEscrow(
         id: updated.id,
         contractId: updated.contract_id,
         status: updated.status as EscrowStatus,
+        balance: updated.balance,
+      }
+    : null
+}
+
+export async function fundEscrowInTransaction(
+  client: PoolClient,
+  contractId: string,
+  amount: number,
+  validStates: string[],
+  tenantId: string = getPlatformTenantId()
+): Promise<TrustlessWorkEscrow | null> {
+  const result = await client.query<{
+    id: string
+    contract_id: string
+    status: string
+    balance: number
+  }>(
+    `UPDATE safetrust.trustless_work_escrows
+     SET status = 'funded', balance = $1, updated_at = NOW()
+     WHERE contract_id = $2
+       AND tenant_id = $4
+       AND status = ANY($3::varchar[])
+     RETURNING id, contract_id, status, balance`,
+    [amount, contractId, validStates, tenantId]
+       AND status = ANY($3::varchar[])
+     RETURNING id, contract_id, status, balance`,
+    [amount, contractId, validStates, tenantId]
+  )
+
+  const updated = result.rows[0]
+  return updated
+    ? {
+        id: updated.id,
+        contractId: updated.contract_id,
+        status: 'funded',
         balance: updated.balance,
       }
     : null

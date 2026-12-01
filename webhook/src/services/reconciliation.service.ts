@@ -365,6 +365,10 @@ async function writeIndexerEscrows(
   }
 
   const counts = await upsertEscrows(escrowsToUpsert, tenantId)
+  const counts = await upsertEscrows(
+    escrowsToUpsert,
+    options.tenantId ?? getPlatformTenantId()
+  )
   return {
     ...counts,
     skipped: counts.skipped + invalid.length + withheld,
@@ -411,12 +415,18 @@ export async function syncAllChunks(
         chunks: chunks.length,
         contractCount: chunks[i].length,
         ...result,
+        totalChunks: chunks.length,
+        contractIds: chunks[i].length,
+        updated: result.updated,
+        unchanged: result.unchanged,
+        skipped: result.skipped,
       })
     } catch (chunkError) {
       const errMsg = (chunkError as Error).message || String(chunkError)
       logger.error('reconciliation.chunk.failed', {
         chunk: i + 1,
         chunks: chunks.length,
+        totalChunks: chunks.length,
         error: chunkError,
       })
       errors.push(`chunk_${i}: ${errMsg}`)
@@ -464,9 +474,9 @@ export interface ReconciliationResponse {
 // ─── Extracted Functions ──────────────────────────────────────────────────────
 
 /**
- * Step 1: Fetches all known contract IDs for a given tenant from safetrust.trustless_work_escrows.
+ * Step 1: Fetches all known contract IDs for a tenant.
  *
- * @param tenantId - Tenant identifier
+ * @param tenantId - Tenant identifier (defaults to the configured platform tenant)
  * @returns Array of contract IDs
  */
 export async function fetchEscrowContractIds(

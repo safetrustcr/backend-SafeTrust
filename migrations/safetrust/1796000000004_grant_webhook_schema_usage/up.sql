@@ -7,6 +7,7 @@ BEGIN
         EXECUTE 'GRANT USAGE ON SCHEMA safetrust TO webhook'; -- security-reviewed: permit resolving SafeTrust tables without CREATE
     ELSE
         RAISE NOTICE 'role webhook does not exist — skipping schema grant';
+        RAISE NOTICE 'role webhook does not exist — skipping schema permission';
     END IF;
 END;
 $migration$;

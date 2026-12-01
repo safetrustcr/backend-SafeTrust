@@ -29,14 +29,25 @@ jest.mock('../../lib/source-adapters/tw.adapter', () => ({
 }))
 
 describe('reconciliation.service', () => {
+  const originalPlatformTenantId = process.env.PLATFORM_TENANT_ID
+
   beforeEach(() => {
     jest.restoreAllMocks()
     jest.clearAllMocks()
+    process.env.PLATFORM_TENANT_ID = 'tenant-test'
+  })
+
+  afterEach(() => {
+    if (originalPlatformTenantId === undefined) {
+      delete process.env.PLATFORM_TENANT_ID
+    } else {
+      process.env.PLATFORM_TENANT_ID = originalPlatformTenantId
+    }
   })
 
   // ─── 1. fetchEscrowContractIds ─────────────────────────────────────────────
   describe('fetchEscrowContractIds', () => {
-    it('fetches contract IDs for default tenant "safetrust"', async () => {
+    it('fetches contract IDs for the configured platform tenant', async () => {
       ;(db.query as jest.Mock).mockResolvedValueOnce({
         rows: [{ contract_id: 'contract_1' }, { contract_id: 'contract_2' }],
       })
@@ -45,7 +56,7 @@ describe('reconciliation.service', () => {
 
       expect(db.query).toHaveBeenCalledWith(
         expect.stringContaining('WHERE tenant_id = $1'),
-        ['safetrust']
+        ['tenant-test']
       )
       expect(result).toEqual(['contract_1', 'contract_2'])
     })
@@ -127,6 +138,16 @@ describe('reconciliation.service', () => {
       expect(upsertEscrows).toHaveBeenCalledWith([
         expect.objectContaining({ contractId: 'c1', status: 'created', escrowType: 'single_release' }),
       ], 'safetrust')
+      expect(upsertEscrows).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            contractId: 'c1',
+            status: 'created',
+            escrowType: 'single_release',
+          }),
+        ],
+        'tenant-test'
+      )
 
       expect(result).toEqual({
         totalEscrows: 3,
@@ -238,7 +259,7 @@ describe('reconciliation.service', () => {
 
       const result = await detectStaleEscrows()
 
-      expect(reconciliationRepository.findStaleEscrows).toHaveBeenCalledWith(7, 'safetrust')
+      expect(reconciliationRepository.findStaleEscrows).toHaveBeenCalledWith(7, 'tenant-test')
 
       expect(result).toEqual(['stale_1', 'stale_2'])
     })
@@ -253,7 +274,7 @@ describe('reconciliation.service', () => {
 
       const result = await detectStaleEscrows(30)
 
-      expect(reconciliationRepository.findStaleEscrows).toHaveBeenCalledWith(30, 'safetrust')
+      expect(reconciliationRepository.findStaleEscrows).toHaveBeenCalledWith(30, 'tenant-test')
 
       expect(result).toEqual(['stale_old'])
     })

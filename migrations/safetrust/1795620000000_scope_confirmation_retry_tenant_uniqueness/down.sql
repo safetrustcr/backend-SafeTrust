@@ -39,6 +39,17 @@ BEGIN
         USING ranked_retries
         WHERE retries.id = ranked_retries.id
           AND ranked_retries.retry_rank > 1;
+        ),
+        removed_retries AS (
+            DELETE FROM safetrust.escrow_confirmation_retries AS retries
+            USING ranked_retries
+            WHERE retries.id = ranked_retries.id
+              AND ranked_retries.retry_rank > 1
+            RETURNING retries.*
+        )
+        INSERT INTO safetrust.escrow_confirmation_retries_rollback_archive
+        SELECT removed_retries.*, NOW()
+        FROM removed_retries;
     END IF;
 END
 $$;

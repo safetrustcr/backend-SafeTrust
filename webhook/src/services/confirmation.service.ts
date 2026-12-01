@@ -13,6 +13,7 @@ import { getPlatformTenantId } from '../config/tenant'
 import { getTransactionByHash } from '../clients/stellar.client'
 import { sendTransaction, updateIndexerFromTxHash } from '../clients/trustless-work.client'
 import { UpstreamError, UpstreamTimeoutError } from '../utils/upstream-errors'
+import { getPlatformTenantId } from '../config/tenant'
 import {
   upsertRetryRecord,
   updateRetryRecordStatus,
@@ -481,6 +482,7 @@ export async function processHelperSubmission(params: {
       status: 'retrying',
       attemptCount: 1,
       lastError: errorMsg,
+      tenantId,
     })
     return {
       success: false,

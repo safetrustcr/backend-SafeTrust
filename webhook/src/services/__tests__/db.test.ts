@@ -29,6 +29,11 @@ describe('resolveDbConfig', () => {
     expect(config.ssl).toBe(false)
   })
 
+  it('uses the requested tenant database', () => {
+    const config = resolveDbConfig(baseEnv(), 'hotel_industry')
+    expect(config.database).toBe('hotel_industry')
+  })
+
   it('defaults to TLS (require) in production', () => {
     const config = resolveDbConfig({ ...baseEnv(), NODE_ENV: 'production' })
     expect(config.ssl).toEqual({ rejectUnauthorized: false })

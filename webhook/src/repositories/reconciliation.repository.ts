@@ -44,7 +44,7 @@ const UPSERT_ESCROW_SQL = `
      OR EXISTS (
        SELECT 1 FROM safetrust.trustless_work_escrows existing
         WHERE existing.contract_id = $1::text
-         AND existing.tenant_id = $10::text
+          AND existing.tenant_id = $10::text
      )
   ON CONFLICT (contract_id)
   DO UPDATE SET
@@ -60,8 +60,9 @@ const UPSERT_ESCROW_SQL = `
     releaser   = COALESCE(NULLIF(EXCLUDED.releaser, ''), safetrust.trustless_work_escrows.releaser),
     network    = COALESCE(NULLIF(TRIM(safetrust.trustless_work_escrows.network), ''), NULLIF(TRIM(EXCLUDED.network), '')),
     updated_at = NOW()
-  WHERE safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
-    AND (
+  WHERE (
+    safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
+    AND
     safetrust.trustless_work_escrows.status IN ('created', 'pending_funding')
     AND (
       safetrust.trustless_work_escrows.status = EXCLUDED.status
@@ -120,8 +121,10 @@ const UPSERT_ESCROW_WITH_SEQ_SQL = `
     ledger_seq = EXCLUDED.ledger_seq,
     network    = COALESCE(NULLIF(TRIM(safetrust.trustless_work_escrows.network), ''), NULLIF(TRIM(EXCLUDED.network), '')),
     updated_at = NOW()
-  WHERE safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
-    AND (
+  WHERE (
+    safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
+    AND
+    (
       safetrust.trustless_work_escrows.status NOT IN ('completed', 'resolved', 'cancelled')
       OR (
         EXCLUDED.ledger_seq = safetrust.trustless_work_escrows.ledger_seq
