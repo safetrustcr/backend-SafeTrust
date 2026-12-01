@@ -135,9 +135,6 @@ describe('reconciliation.service', () => {
       expect(fetchEscrowsByContractIds).toHaveBeenCalledWith(contractIds)
 
       // Raw indexer rows are normalized before the write (tw-indexer.normalize.ts).
-      expect(upsertEscrows).toHaveBeenCalledWith([
-        expect.objectContaining({ contractId: 'c1', status: 'created', escrowType: 'single_release' }),
-      ], 'safetrust')
       expect(upsertEscrows).toHaveBeenCalledWith(
         [
           expect.objectContaining({

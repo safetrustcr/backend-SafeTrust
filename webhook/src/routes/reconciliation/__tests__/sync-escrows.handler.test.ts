@@ -91,10 +91,6 @@ describe('syncEscrowsHandler', () => {
 
     await runHandler(syncEscrowsHandler, req, res)
 
-    expect(reconciliationService.syncEscrowsWithIndexer).toHaveBeenCalledWith(['mock_1'], {
-      applyTransitions: true,
-      tenantId: 'safetrust',
-    })
     expect(reconciliationService.fetchEscrowContractIds).toHaveBeenCalledWith('tenant-test')
     expect(reconciliationService.syncEscrowsWithIndexer).toHaveBeenCalledWith(['mock_1'], {
       applyTransitions: true,
