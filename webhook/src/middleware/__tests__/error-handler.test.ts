@@ -97,9 +97,30 @@ describe('errorHandler', () => {
 
   it('logs and delegates to Express once headers are sent', async () => {
     // Express ends the half-written response by closing the connection.
-    await expect(request(makeApp(() => new Error('unused'))).get('/streamed')).rejects.toThrow()
+    const server = makeApp(() => new Error('unused')).listen(0)
+    try {
+      await expect(request(server).get('/streamed')).rejects.toThrow()
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 1000
+      const waitForAccessLog = (): void => {
+        if (lines(warnSpy).some((line) => line.event === 'http.request')) {
+          resolve()
+        } else if (Date.now() >= deadline) {
+          reject(new Error('request close access log was not emitted'))
+        } else {
+          setTimeout(waitForAccessLog, 10)
+        }
+      }
+      waitForAccessLog()
+    })
 
     expect(lines(errorSpy).find((line) => line.event === 'http.error_after_headers_sent'))
       .toMatchObject({ path: '/streamed', error: { message: 'after headers' } })
+    expect(lines(warnSpy).find((line) => line.event === 'http.request'))
+      .toMatchObject({ path: '/streamed', aborted: true })
   })
 })

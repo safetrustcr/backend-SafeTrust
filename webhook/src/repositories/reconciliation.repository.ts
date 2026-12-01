@@ -1,31 +1,8 @@
 import db from '../services/db'
-import {
-  assertBulkUpsertAvailable,
-  bulkUpsertWithRust,
-  buildConnectionString,
-  isRustBulkUpsertEnabled,
-} from '../lib/native-adapters/rust-upsert.adapter'
 import { CANONICAL_TRANSITIONS, balancesEqual } from '../lib/escrow-freshness'
-import type {
-  BulkUpsertResult,
-  EscrowRecord,
-  ReconciliationEscrowRow,
-  UpsertResult,
-} from '../lib/reconciliation.types'
-
-interface BulkUpsertRow {
-  contract_id: string
-  status: string
-  amount: string
-  balance: string
-  marker: string
-  approver: string
-  releaser: string
-  escrow_type: string
-  ledger_seq: string | null
-  network: string | null
-  tenant_id: string
-}
+import { getPlatformTenantId } from '../config/tenant'
+import { logger } from '../middleware/logger'
+import type { EscrowRecord, UpsertResult } from '../lib/reconciliation.types'
 
 const SQL_TRANSITION_RULES = Object.entries(CANONICAL_TRANSITIONS)
   .filter(([, targets]) => targets.length > 0)
@@ -37,8 +14,8 @@ const SQL_TRANSITION_RULES = Object.entries(CANONICAL_TRANSITIONS)
   )
   .join(' OR\n        ')
 
-// Unversioned snapshot (no ledger_seq). Admission matches pg-bulk-upsert's
-// evaluate_observation: a snapshot with a confirmed status may not CREATE a
+// Unversioned snapshot (no ledger_seq). Admission matches evaluateFreshness
+// (lib/escrow-freshness.ts): a snapshot with a confirmed status may not CREATE a
 // row, but when the row exists it always reaches ON CONFLICT, where the stored
 // status (created / pending_funding only), transition, network and balance
 // guards decide. Filtering on the incoming status alone would drop a `funded`
@@ -67,6 +44,7 @@ const UPSERT_ESCROW_SQL = `
      OR EXISTS (
        SELECT 1 FROM safetrust.trustless_work_escrows existing
         WHERE existing.contract_id = $1::text
+          AND existing.tenant_id = $10::text
      )
   ON CONFLICT (contract_id)
   DO UPDATE SET
@@ -84,7 +62,8 @@ const UPSERT_ESCROW_SQL = `
     updated_at = NOW()
   WHERE (
     safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
-    AND safetrust.trustless_work_escrows.status IN ('created', 'pending_funding')
+    AND
+    safetrust.trustless_work_escrows.status IN ('created', 'pending_funding')
     AND (
       safetrust.trustless_work_escrows.status = EXCLUDED.status
       OR (${SQL_TRANSITION_RULES})
@@ -130,7 +109,7 @@ const UPSERT_ESCROW_WITH_SEQ_SQL = `
     network,
     updated_at,
     tenant_id
-  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), $11::text)
+  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), $11)
   ON CONFLICT (contract_id)
   DO UPDATE SET
     status     = EXCLUDED.status,
@@ -144,7 +123,8 @@ const UPSERT_ESCROW_WITH_SEQ_SQL = `
     updated_at = NOW()
   WHERE (
     safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
-    AND (
+    AND
+    (
       safetrust.trustless_work_escrows.status NOT IN ('completed', 'resolved', 'cancelled')
       OR (
         EXCLUDED.ledger_seq = safetrust.trustless_work_escrows.ledger_seq
@@ -194,7 +174,7 @@ const UPSERT_ESCROW_WITH_SEQ_SQL = `
   RETURNING contract_id, (xmax = 0) AS inserted
 `
 export async function fetchEscrowContractIds(
-  tenantId = 'safetrust'
+  tenantId: string = getPlatformTenantId()
 ): Promise<string[]> {
   const { rows } = await db.query<{ contract_id: string }>(
     `SELECT contract_id
@@ -220,18 +200,6 @@ export async function fetchTenantIds(): Promise<string[]> {
   return rows.map((row) => row.tenant_id)
 }
 
-export async function fetchSorobanEscrowRows(
-  tenantId = 'safetrust'
-): Promise<ReconciliationEscrowRow[]> {
-  const { rows } = await db.query<ReconciliationEscrowRow>(
-    `SELECT contract_id, id, status, balance, marker, approver
-       FROM safetrust.trustless_work_escrows
-      WHERE tenant_id = $1`,
-    [tenantId]
-  )
-  return rows
-}
-
 export interface ReconciliationTransitionStateRow {
   contract_id: string
   id: string
@@ -241,7 +209,7 @@ export interface ReconciliationTransitionStateRow {
 
 export async function fetchEscrowTransitionStates(
   contractIds: string[],
-  tenantId = 'safetrust'
+  tenantId: string = getPlatformTenantId()
 ): Promise<ReconciliationTransitionStateRow[]> {
   if (contractIds.length === 0) return []
   const result = await db.query<ReconciliationTransitionStateRow>(
@@ -254,14 +222,20 @@ export async function fetchEscrowTransitionStates(
   return result?.rows ?? []
 }
 
-export async function upsertEscrows(escrows: EscrowRecord[], tenantId = 'safetrust'): Promise<UpsertResult> {
+export async function upsertEscrows(
+  escrows: EscrowRecord[],
+  tenantId: string = getPlatformTenantId()
+): Promise<UpsertResult> {
   let updated = 0
   let unchanged = 0
   let skipped = 0
 
   for (const escrow of escrows) {
     if (!escrow?.contractId) {
-      console.warn('[reconciliation] ⚠️  Skipping escrow without contractId:', escrow)
+      logger.warn('reconciliation.escrow.skipped', {
+        reason: 'missing_contract_id',
+        escrow,
+      })
       skipped++
       continue
     }
@@ -303,8 +277,8 @@ export async function upsertEscrows(escrows: EscrowRecord[], tenantId = 'safetru
           }>(
             `SELECT ledger_seq::text, status, balance::text
                FROM safetrust.trustless_work_escrows
-              WHERE contract_id = $1`,
-            [escrow.contractId]
+              WHERE contract_id = $1 AND tenant_id = $2`,
+            [escrow.contractId, tenantId]
           )
           const stored = storedRows[0]
           if (
@@ -314,18 +288,19 @@ export async function upsertEscrows(escrows: EscrowRecord[], tenantId = 'safetru
             (stored.status !== (escrow.status ?? 'created') ||
               !balancesEqual(stored.balance, escrow.balance))
           ) {
-            console.warn(
-              `[reconciliation] Equal-sequence conflict on contract "${escrow.contractId}" at seq ${seq}`
-            )
+            logger.warn('reconciliation.escrow.equal_sequence_conflict', {
+              contractId: escrow.contractId,
+              sequence: String(seq),
+            })
           }
         }
         unchanged++
       }
     } catch (rowError) {
-      console.error(
-        `[reconciliation] ⚠️  Row error for contract_id "${escrow.contractId}":`,
-        (rowError as Error).message
-      )
+      logger.error('reconciliation.escrow.upsert_failed', {
+        contractId: escrow.contractId,
+        error: rowError,
+      })
       skipped++
     }
   }
@@ -333,71 +308,9 @@ export async function upsertEscrows(escrows: EscrowRecord[], tenantId = 'safetru
   return { updated, unchanged, skipped }
 }
 
-export async function upsertEscrowsBulk(escrows: EscrowRecord[], tenantId = 'safetrust'): Promise<UpsertResult> {
-  assertBulkUpsertAvailable()
-
-  let skipped = 0
-  const valid: EscrowRecord[] = []
-  for (const escrow of escrows) {
-    if (!escrow?.contractId) {
-      console.warn('[reconciliation] ⚠️  Skipping escrow without contractId:', escrow)
-      skipped++
-      continue
-    }
-    valid.push(escrow)
-  }
-
-  if (valid.length === 0) {
-    return { updated: 0, unchanged: 0, skipped }
-  }
-
-  const updates: BulkUpsertRow[] = valid.map((escrow) => {
-    const seq = escrow.ledgerSeq ?? escrow.ledger_seq
-    return {
-      contract_id: escrow.contractId,
-      status: escrow.status ?? 'created',
-      amount: String(escrow.amount ?? 0),
-      balance: String(escrow.balance ?? 0),
-      marker: escrow.roles?.marker ?? '',
-      approver: escrow.roles?.approver ?? '',
-      releaser: escrow.roles?.releaser ?? '',
-      escrow_type: escrow.escrowType ?? 'single_release',
-      ledger_seq: seq == null ? null : typeof seq === 'bigint' ? seq.toString() : String(seq),
-      network: escrow.network ?? null,
-      tenant_id: tenantId,
-    }
-  })
-
-  const resultJson = await bulkUpsertWithRust(
-    JSON.stringify(updates),
-    buildConnectionString()
-  )
-  const result: BulkUpsertResult = JSON.parse(resultJson)
-
-  return {
-    updated: result.rows_affected,
-    unchanged: result.unchanged,
-    skipped,
-  }
-}
-
-export async function upsertEscrowBatch(escrows: EscrowRecord[], tenantId = 'safetrust'): Promise<UpsertResult> {
-  if (!isRustBulkUpsertEnabled() || escrows.length === 0) {
-    return upsertEscrows(escrows, tenantId)
-  }
-  try {
-    return await upsertEscrowsBulk(escrows, tenantId)
-  } catch (err) {
-    console.error(
-      `[reconciliation] ⚠️  Bulk upsert failed, using row-by-row: ${(err as Error).message}`
-    )
-    return upsertEscrows(escrows, tenantId)
-  }
-}
-
 export async function findStaleEscrows(
   staleDays = 7,
-  tenantId = 'safetrust'
+  tenantId: string = getPlatformTenantId()
 ): Promise<string[]> {
   if (!Number.isFinite(staleDays) || staleDays < 1) {
     throw new RangeError('findStaleEscrows: staleDays must be a positive number')
@@ -406,11 +319,11 @@ export async function findStaleEscrows(
   const { rows } = await db.query<{ contract_id: string }>(
     `SELECT contract_id
        FROM safetrust.trustless_work_escrows
-      WHERE tenant_id = $1
+      WHERE tenant_id = $2
         AND status NOT IN ('completed', 'resolved', 'cancelled')
         AND updated_at < NOW() - ($2 * INTERVAL '1 day')
       ORDER BY updated_at ASC`,
-    [tenantId, staleDays]
+    [staleDays, tenantId]
   )
 
   return rows.map((r) => r.contract_id)

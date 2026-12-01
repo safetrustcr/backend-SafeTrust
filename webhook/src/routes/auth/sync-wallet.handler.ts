@@ -7,30 +7,10 @@ import type {
 } from '../../domain'
 import { logger } from '../../middleware/logger'
 import { syncWallet } from '../../repositories/wallet.repository'
+import { isStellarAccountAddress as isStellarAddress } from '../../lib/stellar-wallet'
 import { AuthError, ConflictError, ValidationError } from '../../utils/errors'
 
 const VALID_CHAIN_TYPES: readonly ChainType[] = ['ETH', 'STELLAR', 'BSC']
-
-interface StellarUtils {
-  validateStellarAddress(address: string): boolean
-}
-
-let nativeStellarUtils: StellarUtils | null = null
-try {
-  nativeStellarUtils = require('../../../../crates/stellar-utils') as StellarUtils
-} catch (error: unknown) {
-  const message = error instanceof Error ? error.message : String(error)
-  logger.warn('auth.sync_wallet.native_addon_unavailable', {
-    fallback: 'js-validation',
-    error: message,
-  })
-}
-
-function isStellarAddress(address: unknown): boolean {
-  if (typeof address !== 'string') return false
-  if (nativeStellarUtils) return nativeStellarUtils.validateStellarAddress(address)
-  return /^G[A-Z2-7]{55}$/.test(address)
-}
 
 export async function syncWalletHandler(
   req: AuthenticatedRequest & { body: Partial<SyncWalletPayload> },
@@ -55,9 +35,8 @@ export async function syncWalletHandler(
     throw new ValidationError('is_primary must be a boolean')
   }
   if (
-    chain_type === 'STELLAR' ||
-    isStellarAddress(wallet_address) ||
-    /^C[A-Z2-7]{55}$/.test(wallet_address)
+    chain_type === 'STELLAR' &&
+    (isStellarAddress(wallet_address) || /^C[A-Z2-7]{55}$/.test(wallet_address))
   ) {
     throw new ValidationError('WALLET_CHALLENGE_REQUIRED', {
       code: 'wallet_challenge_required',

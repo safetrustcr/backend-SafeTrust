@@ -3,7 +3,7 @@
 /**
  * @file src/routes/reconciliation/sync-escrows.handler.ts
  * @description POST /reconciliation/sync-escrows — Hasura cron trigger target.
- * Orchestrates escrow synchronization across DB, TrustlessWork indexer, and Soroban.
+ * Orchestrates escrow synchronization between the DB and the TrustlessWork indexer.
  */
 
 import { Request, Response } from 'express'
@@ -12,15 +12,13 @@ import {
   fetchEscrowContractIds,
   listReconciliationTenants,
   syncEscrowsWithIndexer,
-  validateSorobanDrift,
   detectStaleEscrows,
   formatReconciliationSummary,
   SyncSummary,
-  DriftSummary,
   ReconciliationResponse,
-  runSorobanValidation,
 } from '../../services/reconciliation.service'
 import { logger } from '../../middleware/logger'
+import { getPlatformTenantId } from '../../config/tenant'
 
 export interface SyncEscrowsPayload {
   [key: string]: unknown
@@ -28,19 +26,12 @@ export interface SyncEscrowsPayload {
 
 export type SyncEscrowsResult = ReconciliationResponse
 
-export {
-  runSorobanValidation,
-  SyncSummary,
-  DriftSummary,
-  ReconciliationResponse,
-}
+export { SyncSummary, ReconciliationResponse }
 
 const STALE_ESCROW_DAYS = 7
-const NETWORK = process.env.STELLAR_NETWORK ?? 'testnet'
-
 /**
  * Handles the POST /reconciliation/sync-escrows trigger from Hasura cron job.
- * Synchronizes database escrow states against TrustlessWork indexer and optional Soroban RPC.
+ * Synchronizes database escrow states against the TrustlessWork indexer.
  *
  * The trigger is one platform-wide cron job, but the sync itself runs once
  * per tenant that owns escrow rows (discovered from the escrow table), so
@@ -56,6 +47,7 @@ export const syncEscrowsHandler = async (
   res: Response
 ): Promise<Response> => {
   const startTime = Date.now()
+  const tenantId = getPlatformTenantId()
   logger.info('reconciliation.sync.started')
 
   const tenantIds = await listReconciliationTenants()
@@ -66,13 +58,6 @@ export const syncEscrowsHandler = async (
     updated: 0,
     unchanged: 0,
     skipped: 0,
-    errors: [],
-  }
-  const driftTotals: DriftSummary = {
-    enabled: false,
-    drift: 0,
-    corrected: 0,
-    unresolved: 0,
     errors: [],
   }
   const transitionsTotals: NonNullable<SyncSummary['transitions']> = {
@@ -92,11 +77,7 @@ export const syncEscrowsHandler = async (
         applyTransitions: true,
         tenantId,
       })
-      const drift = await validateSorobanDrift(contractIds, NETWORK, {
-        skipStatusCorrectionFor: sync.transitions?.failedContractIds,
-        tenantId,
-      })
-      const stale = await detectStaleEscrows(STALE_ESCROW_DAYS, tenantId)
+        const stale = await detectStaleEscrows(STALE_ESCROW_DAYS, tenantId)
 
       syncTotals.totalEscrows += sync.totalEscrows
       syncTotals.chunks += sync.chunks
@@ -104,12 +85,6 @@ export const syncEscrowsHandler = async (
       syncTotals.unchanged += sync.unchanged
       syncTotals.skipped += sync.skipped
       syncTotals.errors.push(...sync.errors)
-      driftTotals.enabled = driftTotals.enabled || drift.enabled
-      driftTotals.drift += drift.drift
-      driftTotals.corrected += drift.corrected
-      driftTotals.unresolved =
-        (driftTotals.unresolved ?? 0) + (drift.unresolved ?? 0)
-      driftTotals.errors.push(...drift.errors)
       staleIds.push(...stale)
       if (sync.transitions) {
         transitionsTotals.detected += sync.transitions.detected
@@ -132,13 +107,11 @@ export const syncEscrowsHandler = async (
 
   const summary = formatReconciliationSummary(
     syncTotals,
-    driftTotals,
     staleIds,
     Date.now() - startTime,
     undefined,
     transitionsTotals
   )
-
   const level = summary.errors > 0 ? 'warn' : 'info'
   logger[level]('reconciliation.sync.completed', {
     durationMs: summary.durationMs,
@@ -148,8 +121,6 @@ export const syncEscrowsHandler = async (
     unchanged: summary.unchanged,
     skipped: summary.skipped,
     stale: summary.staleCount,
-    sorobanDrift: summary.sorobanDrift,
-    sorobanCorrected: summary.sorobanCorrected,
     errors: summary.errors,
     ...(summary.transitions ? { transitions: summary.transitions } : {}),
   })

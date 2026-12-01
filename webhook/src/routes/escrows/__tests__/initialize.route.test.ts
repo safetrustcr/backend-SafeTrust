@@ -110,6 +110,7 @@ describe('initialize.route with official x402 payment gate', () => {
         .send({})
 
       expect(res.status).toBe(503)
+      expect(res.body.success).toBe(false)
       expect(res.body.error).toBe('Service unavailable')
       expect(res.body.code).toBe('feature_unavailable')
     })
@@ -121,6 +122,7 @@ describe('initialize.route with official x402 payment gate', () => {
         .send({})
 
       expect(res.status).toBe(503)
+      expect(res.body.success).toBe(false)
       expect(res.body.error).toBe('Service unavailable')
       expect(res.body.code).toBe('feature_unavailable')
     })
