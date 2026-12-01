@@ -30,7 +30,8 @@ const router = Router()
 // ─── Shared-secret guard for Hasura cron trigger ───────────────────────────
 /**
  * Validates the `x-hasura-event-secret` header when HASURA_EVENT_SECRET is
- * set. Returns 401 if the secret does not match.
+ * set. Throws an AuthError if the secret does not match — the global error
+ * handler turns it into a 401 response.
  */
 export function hasuraSecretGuard(req: Request, res: Response, next: NextFunction): void {
   const secret = process.env.HASURA_EVENT_SECRET
