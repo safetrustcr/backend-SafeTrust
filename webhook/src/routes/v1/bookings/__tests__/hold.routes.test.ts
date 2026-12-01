@@ -2,7 +2,7 @@ import express from 'express'
 import request from 'supertest'
 
 const mockQuery = jest.fn()
-jest.mock('../../../../services/db', () => ({
+jest.mock('../../../../db/pool', () => ({
   query: (...a: unknown[]) => mockQuery(...a),
   withTransaction: jest.fn(),
 }))

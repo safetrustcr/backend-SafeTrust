@@ -1,6 +1,6 @@
 'use strict'
 
-import { withHotelTransaction } from './db'
+import { withHotelTransaction } from '../db/pool'
 import {
   HotelMessage,
   insertHotelMessage,

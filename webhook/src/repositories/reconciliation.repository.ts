@@ -1,4 +1,4 @@
-import db from '../services/db'
+import db from '../db/pool'
 import { CANONICAL_TRANSITIONS, balancesEqual } from '../lib/escrow-freshness'
 import { getPlatformTenantId } from '../config/tenant'
 import { logger } from '../middleware/logger'

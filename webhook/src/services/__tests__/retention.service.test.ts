@@ -1,7 +1,7 @@
-import { query } from '../db'
+import { query } from '../../db/pool'
 import { pruneOperationalData } from '../retention.service'
 
-jest.mock('../db', () => ({ query: jest.fn() }))
+jest.mock('../../db/pool', () => ({ query: jest.fn() }))
 jest.mock('../../middleware/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))

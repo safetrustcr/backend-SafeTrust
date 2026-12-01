@@ -1,5 +1,5 @@
 import { PoolClient } from 'pg'
-import db, { query } from './db'
+import db, { query } from '../db/pool'
 import { NotFoundError, ValidationError } from '../utils/errors'
 
 export interface QuoteInput {

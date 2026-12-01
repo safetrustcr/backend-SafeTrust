@@ -4,7 +4,7 @@ import {
   type CreateReservationRecordInput,
 } from '../repositories/reservation.repository'
 import { logger } from '../middleware/logger'
-import { TenantMismatchError } from './tenant-scoped-hasura'
+import { TenantMismatchError } from '../utils/errors'
 
 export { TenantMismatchError }
 

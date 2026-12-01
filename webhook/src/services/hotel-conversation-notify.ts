@@ -1,6 +1,6 @@
 'use strict'
 
-import { hotelQuery } from './db'
+import { hotelQuery } from '../db/pool'
 import { sendHotelConversationMessage } from './hotel-conversation.service'
 import { logger } from '../middleware/logger'
 

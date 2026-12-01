@@ -1,5 +1,5 @@
 import { PoolClient } from 'pg'
-import { pool } from '../../services/db'
+import { pool } from '../../db/pool'
 import {
   cancelUnfundedReservationsForExpiredHolds,
   convertHoldToReservation,

@@ -1,7 +1,7 @@
 'use strict'
 
 import crypto from 'crypto'
-import db, { Queryable } from './db'
+import db, { Queryable } from '../db/pool'
 import { logger } from '../middleware/logger'
 import {
   getX402Engine,

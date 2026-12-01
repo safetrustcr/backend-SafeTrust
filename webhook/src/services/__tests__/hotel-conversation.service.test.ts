@@ -3,12 +3,12 @@ import {
   insertHotelMessage,
   upsertHotelConversation,
 } from '../../repositories/hotel-conversation.repository'
-import { withHotelTransaction } from '../db'
+import { withTransaction } from '../../db/pool'
 
 const mockClient = { query: jest.fn() }
 
-jest.mock('../db', () => ({
-  withHotelTransaction: jest.fn(async (fn: (client: unknown) => Promise<unknown>) => fn(mockClient)),
+jest.mock('../../db/pool', () => ({
+  withTransaction: jest.fn(async (fn: (client: unknown) => Promise<unknown>) => fn(mockClient)),
 }))
 
 jest.mock('../../repositories/hotel-conversation.repository', () => ({
@@ -16,15 +16,9 @@ jest.mock('../../repositories/hotel-conversation.repository', () => ({
   insertHotelMessage: jest.fn(),
 }))
 
-jest.mock('../hasura', () => ({
-  hasuraRequest: jest.fn(() => {
-    throw new Error('the conversation service must not use the admin Hasura client')
-  }),
-}))
-
 const mockedUpsert = upsertHotelConversation as jest.MockedFunction<typeof upsertHotelConversation>
 const mockedInsert = insertHotelMessage as jest.MockedFunction<typeof insertHotelMessage>
-const mockedWithTransaction = withHotelTransaction as jest.MockedFunction<typeof withHotelTransaction>
+const mockedWithTransaction = withTransaction as jest.MockedFunction<typeof withTransaction>
 
 const input = {
   reservationId: 'res-1',

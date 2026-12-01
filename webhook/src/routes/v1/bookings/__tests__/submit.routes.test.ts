@@ -4,7 +4,7 @@ import request from 'supertest'
 const mockQuery = jest.fn()
 const mockProcessHelperSubmission = jest.fn()
 
-jest.mock('../../../../services/db', () => ({
+jest.mock('../../../../db/pool', () => ({
   __esModule: true,
   default: {
     query: (...args: unknown[]) => mockQuery(...args),
