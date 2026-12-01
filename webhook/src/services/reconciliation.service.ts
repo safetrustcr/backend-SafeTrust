@@ -365,10 +365,6 @@ async function writeIndexerEscrows(
   }
 
   const counts = await upsertEscrows(escrowsToUpsert, tenantId)
-  const counts = await upsertEscrows(
-    escrowsToUpsert,
-    options.tenantId ?? getPlatformTenantId()
-  )
   return {
     ...counts,
     skipped: counts.skipped + invalid.length + withheld,

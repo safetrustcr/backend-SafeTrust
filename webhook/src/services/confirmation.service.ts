@@ -13,7 +13,6 @@ import { getPlatformTenantId } from '../config/tenant'
 import { getTransactionByHash } from '../clients/stellar.client'
 import { sendTransaction, updateIndexerFromTxHash } from '../clients/trustless-work.client'
 import { UpstreamError, UpstreamTimeoutError } from '../utils/upstream-errors'
-import { getPlatformTenantId } from '../config/tenant'
 import {
   upsertRetryRecord,
   updateRetryRecordStatus,

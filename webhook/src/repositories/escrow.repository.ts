@@ -51,7 +51,6 @@ import {
   StaleStateError,
 } from '../lib/escrow-transitions'
 import { EscrowStatus, isEscrowStatus, EscrowEventType } from '../domain'
-import { logger } from '../middleware/logger'
 
 export { StateConflictError, StaleStateError }
 export type { EscrowStatus }
@@ -454,42 +453,6 @@ export async function fundEscrow(
         id: updated.id,
         contractId: updated.contract_id,
         status: updated.status as EscrowStatus,
-        balance: updated.balance,
-      }
-    : null
-}
-
-export async function fundEscrowInTransaction(
-  client: PoolClient,
-  contractId: string,
-  amount: number,
-  validStates: string[],
-  tenantId: string = getPlatformTenantId()
-): Promise<TrustlessWorkEscrow | null> {
-  const result = await client.query<{
-    id: string
-    contract_id: string
-    status: string
-    balance: number
-  }>(
-    `UPDATE safetrust.trustless_work_escrows
-     SET status = 'funded', balance = $1, updated_at = NOW()
-     WHERE contract_id = $2
-       AND tenant_id = $4
-       AND status = ANY($3::varchar[])
-     RETURNING id, contract_id, status, balance`,
-    [amount, contractId, validStates, tenantId]
-       AND status = ANY($3::varchar[])
-     RETURNING id, contract_id, status, balance`,
-    [amount, contractId, validStates, tenantId]
-  )
-
-  const updated = result.rows[0]
-  return updated
-    ? {
-        id: updated.id,
-        contractId: updated.contract_id,
-        status: 'funded',
         balance: updated.balance,
       }
     : null
