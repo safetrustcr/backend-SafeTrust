@@ -1,11 +1,11 @@
 import 'dotenv/config'
 import { initializeFirebaseAdmin } from './config/firebase-admin'
-import { validateStellarConfig } from './config/stellar'
+import { logger } from './middleware/logger'
 
 try {
   initializeFirebaseAdmin()
 } catch (error) {
-  console.error(`❌ ${error instanceof Error ? error.message : String(error)}`)
+  logger.error('server.firebase_admin.initialization_failed', { error })
   process.exit(1)
 }
 

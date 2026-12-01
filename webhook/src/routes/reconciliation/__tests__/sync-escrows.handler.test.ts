@@ -13,9 +13,11 @@ jest.mock('../../../services/reconciliation.service', () => ({
 
 describe('syncEscrowsHandler', () => {
   let syncEscrowsHandler: (req: Request, res: Response) => Promise<Response>
+  const originalPlatformTenantId = process.env.PLATFORM_TENANT_ID
 
   beforeEach(async () => {
     jest.clearAllMocks()
+    process.env.PLATFORM_TENANT_ID = 'tenant-test'
     ;(reconciliationService.fetchEscrowContractIds as jest.Mock).mockResolvedValue([])
     ;(reconciliationService.syncEscrowsWithIndexer as jest.Mock).mockResolvedValue({
       totalEscrows: 0,
@@ -28,6 +30,14 @@ describe('syncEscrowsHandler', () => {
     ;(reconciliationService.detectStaleEscrows as jest.Mock).mockResolvedValue([])
     const module = await import('../sync-escrows.handler')
     syncEscrowsHandler = module.syncEscrowsHandler
+  })
+
+  afterEach(() => {
+    if (originalPlatformTenantId === undefined) {
+      delete process.env.PLATFORM_TENANT_ID
+    } else {
+      process.env.PLATFORM_TENANT_ID = originalPlatformTenantId
+    }
   })
 
   it('returns 200 with zero counts when no escrows are found', async () => {
@@ -81,10 +91,12 @@ describe('syncEscrowsHandler', () => {
 
     await runHandler(syncEscrowsHandler, req, res)
 
+    expect(reconciliationService.fetchEscrowContractIds).toHaveBeenCalledWith('tenant-test')
     expect(reconciliationService.syncEscrowsWithIndexer).toHaveBeenCalledWith(['mock_1'], {
       applyTransitions: true,
-      tenantId: 'safetrust',
+      tenantId: 'tenant-test',
     })
+    expect(reconciliationService.detectStaleEscrows).toHaveBeenCalledWith(7, 'tenant-test')
 
     expect(res.status).toHaveBeenCalledWith(200)
     expect(res.json).toHaveBeenCalledWith(
