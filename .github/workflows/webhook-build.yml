@@ -198,15 +198,6 @@ jobs:
           tests/karate/src/test/resources/karate-config.js
           tests/karate/src/test/resources/helpers/get-firebase-token.js
 
-      - name: Build native addons used by the Jest suite
-        run: |
-          cargo build --release --manifest-path crates/Cargo.toml \
-            -p webhook-verifier -p escrow-state-machine \
-            -p stellar-utils -p soroban-reconciler
-          for addon in webhook-verifier escrow-state-machine stellar-utils soroban-reconciler; do
-            node crates/scripts/copy-native.js --crate="$addon"
-          done
-
       - name: Type-check
         run: npm --prefix webhook run type-check
 

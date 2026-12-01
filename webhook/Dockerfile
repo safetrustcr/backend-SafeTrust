@@ -28,13 +28,15 @@ WORKDIR /app/webhook
 # No extra binaries: the health check below uses Node's built-in fetch. The
 # base image ships curl, so remove it — nothing in the runtime needs it and it
 # is one more download tool an attacker could use.
-RUN if dpkg -s curl >/dev/null 2>&1; then \
-        apt-get purge -y curl \
-        && rm -rf /var/lib/apt/lists/* \
-    ; fi
+RUN apt-get update \
+    && apt-get upgrade -y --with-new-pkgs --no-install-recommends \
+    && if dpkg -s curl >/dev/null 2>&1; then apt-get purge -y curl; fi \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY webhook/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts
+# npm is only needed during image construction, not in the production runtime.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 COPY --from=builder /app/webhook/dist ./dist
 
