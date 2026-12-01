@@ -1,3 +1,22 @@
+LOCK TABLE hotel_industry.hotels IN ACCESS EXCLUSIVE MODE;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM hotel_industry.hotels
+        WHERE CHAR_LENGTH(name) > 20
+           OR (description IS NOT NULL AND CHAR_LENGTH(description) > 50)
+           OR CHAR_LENGTH(CONCAT_WS(', ', address_line, city)) > 50
+           OR (neighborhood IS NOT NULL AND CHAR_LENGTH(neighborhood) > 20)
+           OR country_code IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION
+            'Cannot roll back hotel column normalization: values exceed legacy limits or country_code contains data';
+    END IF;
+END
+$$;
+
 DROP FUNCTION IF EXISTS hotel_industry.find_nearby_hotels(
     POINT,
     DOUBLE PRECISION,
@@ -12,16 +31,16 @@ ALTER TABLE hotel_industry.hotels
     ADD COLUMN address VARCHAR(50);
 
 UPDATE hotel_industry.hotels
-SET address = LEFT(CONCAT_WS(', ', address_line, city), 50);
+SET address = CONCAT_WS(', ', address_line, city);
 
 ALTER TABLE hotel_industry.hotels
     ALTER COLUMN name TYPE VARCHAR(20)
-        USING LEFT(name, 20)::VARCHAR(20),
+        USING name::VARCHAR(20),
     ALTER COLUMN description TYPE VARCHAR(50)
-        USING LEFT(description, 50)::VARCHAR(50),
+        USING description::VARCHAR(50),
     ALTER COLUMN address SET NOT NULL,
     ALTER COLUMN neighborhood TYPE VARCHAR(20)
-        USING LEFT(neighborhood, 20)::VARCHAR(20),
+        USING neighborhood::VARCHAR(20),
     DROP COLUMN address_line,
     DROP COLUMN city,
     DROP COLUMN country_code;

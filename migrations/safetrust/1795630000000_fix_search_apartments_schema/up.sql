@@ -33,7 +33,11 @@ AS $$
     AND (min_price IS NULL OR price >= min_price)
     AND (max_price IS NULL OR price <= max_price)
     AND (bedrooms_filter IS NULL OR bedrooms = bedrooms_filter)
-    AND (capacity_filter IS NULL OR max_guests >= capacity_filter)
+    AND (
+      capacity_filter IS NULL
+      OR max_guests IS NULL
+      OR max_guests >= capacity_filter
+    )
     AND (pet_filter IS NULL OR pet_friendly = pet_filter)
     AND (furnished_filter IS NULL OR furnished = furnished_filter)
   ORDER BY is_available DESC, created_at DESC, id DESC

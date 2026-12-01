@@ -60,7 +60,7 @@ describe('property.repository', () => {
     const [sql, params] = (query as jest.Mock).mock.calls[0]
     expect(sql).toContain("r.status <> 'cancelled'")
     expect(sql).toContain("h.status IN ('pending_payment', 'active')")
-    expect(sql).toContain('a.max_guests >= $4')
+    expect(sql).toContain('a.max_guests IS NULL OR a.max_guests >= $4')
     expect(params).toEqual(['property-1', '2099-12-15', '2099-12-20', 4])
   })
 })

@@ -59,7 +59,7 @@ function getPropertyPaymentMiddleware(
 
 export function x402UnlessAuthenticated(
   price: number,
-  routeKey = 'GET /api/v1/properties/search'
+  routeKey = 'GET /search'
 ): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (hasVerifiedSession(req)) {

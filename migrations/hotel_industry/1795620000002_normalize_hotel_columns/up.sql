@@ -27,6 +27,11 @@ SET address_line = CASE
     END,
     neighborhood = location_area;
 
+-- Legacy empty names have no display value; use a stable label based on the row ID.
+UPDATE hotel_industry.hotels
+SET name = 'Hotel ' || id::text
+WHERE BTRIM(name) = '';
+
 ALTER TABLE hotel_industry.hotels
     ALTER COLUMN address_line SET NOT NULL,
     DROP COLUMN address,

@@ -9,7 +9,7 @@ The read-only property discovery API is mounted at `/api/v1/properties` before t
 | `GET` | `/api/v1/properties/search` | `check_in`, `check_out`, `guests`, `location`, `min_bedrooms`, `max_price`, `page`, `limit` |
 | `GET` | `/api/v1/properties/:id/availability` | `check_in`, `check_out`, `guests` |
 
-Dates use `YYYY-MM-DD` and must be future dates with check-out after check-in. `guests` must be at least one, and search `limit` is capped at 50. Invalid query parameters or property IDs return `400` before authentication or payment is attempted.
+Dates use `YYYY-MM-DD` and must be future dates with check-out after check-in. `guests` must be a positive 32-bit integer; search `min_bedrooms` must also fit the positive 32-bit integer range, and `limit` is capped at 50. Invalid query parameters or property IDs return `400` before authentication or payment is attempted.
 
 ## Session and payment
 

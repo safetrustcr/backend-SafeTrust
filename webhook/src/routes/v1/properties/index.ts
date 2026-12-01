@@ -21,7 +21,7 @@ router.get(
   validate(propertySearchQuerySchema, 'query'),
   x402UnlessAuthenticated(
     PROPERTY_SEARCH_PRICE_USDC,
-    'GET /api/v1/properties/search'
+    'GET /search'
   ),
   searchProperties
 )
@@ -31,7 +31,7 @@ router.get(
   validate(propertyAvailabilityQuerySchema, 'query'),
   x402UnlessAuthenticated(
     PROPERTY_SEARCH_PRICE_USDC,
-    'GET /api/v1/properties/:id/availability'
+    'GET /:id/availability'
   ),
   getPropertyAvailability
 )

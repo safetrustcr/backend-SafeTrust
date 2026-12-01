@@ -62,11 +62,15 @@ const futureDateQuery = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) =
   return validCalendarDate && value > new Date().toISOString().slice(0, 10)
 }, 'Must be a valid future date')
 
+const MAX_DATABASE_INTEGER = 2_147_483_647
+const isDatabaseInteger = (value: number): boolean =>
+  Number.isSafeInteger(value) && value <= MAX_DATABASE_INTEGER
+
 const positiveIntegerQuery = z.union([
   z.string().regex(/^[1-9]\d*$/).transform(Number),
   z.number().int().positive(),
 ])
-  .refine(Number.isSafeInteger, 'Must be a safe integer')
+  .refine(isDatabaseInteger, 'Must be a 32-bit integer')
 
 function validatePropertyDateRange(
   checkIn: string,
@@ -88,7 +92,7 @@ export const propertySearchQuerySchema = z.object({
   min_bedrooms: z.union([
     z.string().regex(/^[1-9]\d*$/).transform(Number),
     z.number().int().positive(),
-  ]).refine(Number.isSafeInteger, 'Must be a safe integer').optional(),
+  ]).refine(isDatabaseInteger, 'Must be a 32-bit integer').optional(),
   max_price: z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/).optional(),
   page: positiveIntegerQuery.default(1),
   limit: positiveIntegerQuery.refine((value) => value <= 50, 'Must be 50 or less').default(20),
@@ -221,7 +225,10 @@ export const cancelReservationSchema = z.object({
 export type CancelReservationBody = z.infer<typeof cancelReservationSchema>
 
 export const createEscrowClaimSchema = z.object({
-  body: z.string().trim().min(10).max(2000),
+  body: z.string().trim().refine((text) => {
+    const length = Array.from(text).length
+    return length >= 10 && length <= 2000
+  }, 'Must contain between 10 and 2000 characters'),
   clientOpId: databaseUuid,
 }).passthrough()
 export type CreateEscrowClaimBody = z.infer<typeof createEscrowClaimSchema>

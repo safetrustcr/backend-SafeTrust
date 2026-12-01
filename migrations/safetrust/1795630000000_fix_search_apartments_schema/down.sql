@@ -15,7 +15,7 @@ LANGUAGE sql
 STABLE
 AS $$
   SELECT *
-  FROM public.apartments
+  FROM safetrust.apartments
   WHERE
     deleted_at IS NULL
     AND is_available = true
