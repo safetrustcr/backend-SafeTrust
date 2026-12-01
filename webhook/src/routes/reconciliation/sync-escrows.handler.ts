@@ -3,7 +3,7 @@
 /**
  * @file src/routes/reconciliation/sync-escrows.handler.ts
  * @description POST /reconciliation/sync-escrows — Hasura cron trigger target.
- * Orchestrates escrow synchronization across DB, TrustlessWork indexer, and Soroban.
+ * Orchestrates escrow synchronization between the DB and the TrustlessWork indexer.
  */
 
 import { Request, Response } from 'express'
@@ -11,15 +11,13 @@ import { ok } from '../../utils/response'
 import {
   fetchEscrowContractIds,
   syncEscrowsWithIndexer,
-  validateSorobanDrift,
   detectStaleEscrows,
   formatReconciliationSummary,
   SyncSummary,
-  DriftSummary,
   ReconciliationResponse,
-  runSorobanValidation,
 } from '../../services/reconciliation.service'
 import { logger } from '../../middleware/logger'
+import { getPlatformTenantId } from '../../config/tenant'
 
 export interface SyncEscrowsPayload {
   [key: string]: unknown
@@ -27,20 +25,12 @@ export interface SyncEscrowsPayload {
 
 export type SyncEscrowsResult = ReconciliationResponse
 
-export {
-  runSorobanValidation,
-  SyncSummary,
-  DriftSummary,
-  ReconciliationResponse,
-}
+export { SyncSummary, ReconciliationResponse }
 
 const STALE_ESCROW_DAYS = 7
-const NETWORK = process.env.STELLAR_NETWORK ?? 'testnet'
-const TENANT_ID = 'safetrust'
-
 /**
  * Handles the POST /reconciliation/sync-escrows trigger from Hasura cron job.
- * Synchronizes database escrow states against TrustlessWork indexer and optional Soroban RPC.
+ * Synchronizes database escrow states against the TrustlessWork indexer.
  *
  * @param req - Express request
  * @param res - Express response
@@ -51,21 +41,17 @@ export const syncEscrowsHandler = async (
   res: Response
 ): Promise<Response> => {
   const startTime = Date.now()
+  const tenantId = getPlatformTenantId()
   logger.info('reconciliation.sync.started')
 
-  const contractIds = await fetchEscrowContractIds(TENANT_ID)
+  const contractIds = await fetchEscrowContractIds(tenantId)
   const sync = await syncEscrowsWithIndexer(contractIds, {
     applyTransitions: true,
-    tenantId: TENANT_ID,
+    tenantId,
   })
-  const drift = await validateSorobanDrift(contractIds, NETWORK, {
-    tenantId: TENANT_ID,
-    skipStatusCorrectionFor: sync.transitions?.failedContractIds,
-  })
-  const stale = await detectStaleEscrows(STALE_ESCROW_DAYS)
+  const stale = await detectStaleEscrows(STALE_ESCROW_DAYS, tenantId)
   const summary = formatReconciliationSummary(
     sync,
-    drift,
     stale,
     Date.now() - startTime,
     undefined,
@@ -81,8 +67,6 @@ export const syncEscrowsHandler = async (
     unchanged: summary.unchanged,
     skipped: summary.skipped,
     stale: summary.staleCount,
-    sorobanDrift: summary.sorobanDrift,
-    sorobanCorrected: summary.sorobanCorrected,
     errors: summary.errors,
     ...(summary.transitions ? { transitions: summary.transitions } : {}),
   })

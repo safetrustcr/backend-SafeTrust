@@ -3,13 +3,13 @@ import { createReservationHandler } from './create.handler'
 import { listReservationsHandler } from './list.handler'
 import { getReservationHandler } from './get.handler'
 import { cancelReservationHandler } from './cancel.handler'
-import { requireRole } from '../../middleware/require-role'
 import { validate } from '../../middleware/validate'
 import {
   cancelReservationSchema,
   createReservationSchema,
   reservationListQuerySchema,
 } from '../../validation'
+import { requireRole } from '../../middleware/require-role'
 
 const router: Router = Router()
 

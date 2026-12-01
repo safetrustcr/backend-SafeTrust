@@ -48,7 +48,10 @@ const apartmentListQuerySchema = z.object({
   minPrice: z.string().regex(/^\d+(\.\d+)?$/).optional(),
   maxPrice: z.string().regex(/^\d+(\.\d+)?$/).optional(),
   bedrooms: z.string().regex(/^\d+$/).optional(),
-  petFriendly: z.enum(['true', 'false', '1', '0', 'yes', 'no']).optional(),
+  petFriendly: z.preprocess(
+    (value) => typeof value === 'string' ? value.toLowerCase() : value,
+    z.enum(['true', 'false', '1', '0', 'yes', 'no'])
+  ).optional(),
   category: z.string().optional(),
   checkIn: z.string().optional(),
   checkOut: z.string().optional(),
@@ -125,7 +128,7 @@ export type CreateListingReportBody = z.infer<typeof createListingReportSchema>
 const calendarDate = z.string().refine((value) => {
   const parsed = new Date(value)
   if (!value.trim() || Number.isNaN(parsed.getTime())) return false
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/)
   if (!match) return true
   const year = Number(match[1])
   const month = Number(match[2])
@@ -218,7 +221,7 @@ export type CancelReservationBody = z.infer<typeof cancelReservationSchema>
 
 export const createEscrowClaimSchema = z.object({
   body: z.string().trim().min(10).max(2000),
-  clientOpId: uuid,
+  clientOpId: databaseUuid,
 }).passthrough()
 export type CreateEscrowClaimBody = z.infer<typeof createEscrowClaimSchema>
 
@@ -234,6 +237,7 @@ const initializeEscrowBaseSchema = z.object({
   escrow_type: z.enum(['single_release', 'multi_release']),
   asset_code: z.string().optional(),
   asset_issuer: z.string().nullable().optional(),
+  reservation_id: z.string().nullable().optional(),
   booking_id: z.string().nullable().optional(),
   room_id: z.string().nullable().optional(),
   hotel_id: z.string().nullable().optional(),

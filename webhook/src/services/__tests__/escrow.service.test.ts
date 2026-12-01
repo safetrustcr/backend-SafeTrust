@@ -139,6 +139,15 @@ describe('parseEscrowInitializationPayload', () => {
     ).toThrow(EscrowValidationError);
   });
 
+  it('accepts string and null reservation IDs, and rejects other types', () => {
+    expect(parseEscrowInitializationPayload(validBody({ reservation_id: 'res-1' })).reservation_id)
+      .toBe('res-1');
+    expect(parseEscrowInitializationPayload(validBody({ reservation_id: null })).reservation_id)
+      .toBeNull();
+    expect(() => parseEscrowInitializationPayload(validBody({ reservation_id: 123 })))
+      .toThrow(EscrowValidationError);
+  });
+
   it('accepts both valid escrow_type values', () => {
     expect(() =>
       parseEscrowInitializationPayload(validBody({ escrow_type: 'multi_release' }))
@@ -175,6 +184,14 @@ describe('initializeEscrow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedMarkWebhookEventProcessed.mockResolvedValue(undefined);
+  });
+
+  it('rejects a malformed reservation ID before logging the webhook event', async () => {
+    await expect(
+      initializeEscrow(validBody({ reservation_id: 123 }), 'safetrust')
+    ).rejects.toBeInstanceOf(EscrowValidationError);
+
+    expect(mockedLogAndCheckWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('returns duplicate without persisting the escrow', async () => {

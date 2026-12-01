@@ -1,8 +1,8 @@
 import { Router } from 'express'
 import { createReservationHandler } from './create.handler'
-import { requireRole } from '../../middleware/require-role'
 import { validate } from '../../middleware/validate'
 import { createReservationSchema } from '../../validation'
+import { requireRole } from '../../middleware/require-role'
 
 const router: Router = Router()
 

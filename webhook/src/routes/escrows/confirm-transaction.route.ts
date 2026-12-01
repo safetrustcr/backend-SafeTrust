@@ -3,9 +3,9 @@
 import { RequestHandler, Router } from 'express'
 import { confirmTransactionHandler } from './confirm-transaction.handler'
 import { authMiddleware } from '../../middleware/auth.middleware'
-import { requireRole } from '../../middleware/require-role'
 import { validate } from '../../middleware/validate'
 import { confirmTransactionSchema } from '../../validation'
+import { requireRole } from '../../middleware/require-role'
 
 const router = Router()
 

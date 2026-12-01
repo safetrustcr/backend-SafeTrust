@@ -2,8 +2,11 @@
 
 /**
  * @file src/services/reconciliation.service.ts
- * @description Core reconciliation service functions for escrow synchronization,
- *              Soroban drift validation, and stale detection.
+ * @description Core reconciliation service functions for escrow synchronization
+ *              and stale detection.
+ *
+ * Reconciliation reads at most `CHUNK_SIZE` escrows per indexer request, once
+ * every 15 minutes, so each chunk is fetched in turn and written row by row.
  */
 
 import { fetchEscrowsByContractIds } from '../lib/source-adapters/tw.adapter'
@@ -11,24 +14,11 @@ import { normalizeIndexerEscrows } from '../lib/source-adapters/tw-indexer.norma
 import { logger } from '../middleware/logger'
 import { getPlatformTenantId } from '../config/tenant'
 import {
-  isRustChunkProcessingEnabled,
-  processChunksWithRust,
-} from '../lib/native-adapters/rust-chunk.adapter'
-import {
-  hasSorobanReconciler,
-  querySorobanEscrow,
-  reconcileSorobanState,
-  setSorobanReconcilerAddon,
-} from '../lib/source-adapters/soroban.adapter'
-import {
   fetchEscrowContractIds as loadEscrowContractIds,
   fetchEscrowTransitionStates,
-  fetchSorobanEscrowRows,
   findStaleEscrows,
-  upsertEscrowBatch,
+  upsertEscrows,
 } from '../repositories/reconciliation.repository'
-import { hasuraRequest } from './hasura'
-import { isRustBulkUpsertEnabled } from '../lib/native-adapters/rust-upsert.adapter'
 import { processPendingConfirmationRetries } from './confirmation.service'
 import type { ProcessRetriesSummary } from './confirmation.service'
 import { CANONICAL_TRANSITIONS, canTransitionStatus } from '../lib/escrow-freshness'
@@ -37,16 +27,11 @@ import { executeEscrowLifecycleTransition } from './escrow.service'
 import type { EscrowLifecycleParams } from './escrow.service'
 import { notifyHotelEscrowConversation } from './hotel-conversation-notify'
 import type {
-  ChunkResult,
-  ChunkSyncResult,
   EscrowRecord,
-  ReconciliationEscrowRow,
   ReconciliationTransitionSummary,
   SyncAllResult,
   UpsertResult,
 } from '../lib/reconciliation.types'
-
-export { isRustBulkUpsertEnabled, setSorobanReconcilerAddon }
 
 export const CHUNK_SIZE = 50
 
@@ -364,6 +349,7 @@ async function writeIndexerEscrows(
       reason: record.reason,
     })
   }
+
   let transitions: ReconciliationTransitionSummary | undefined
   let escrowsToUpsert = escrows
   let withheld = 0
@@ -378,7 +364,7 @@ async function writeIndexerEscrows(
     }
   }
 
-  const counts = await upsertEscrowBatch(
+  const counts = await upsertEscrows(
     escrowsToUpsert,
     options.tenantId ?? getPlatformTenantId()
   )
@@ -397,67 +383,15 @@ export async function syncChunk(
   return writeIndexerEscrows(escrows, options)
 }
 
-export async function syncChunksParallel(
-  chunks: string[][],
-  options: ReconcileChunkOptions = {}
-): Promise<ChunkSyncResult> {
-  const resultsJson = await processChunksWithRust(chunks)
-  const chunkResults: ChunkResult[] = JSON.parse(resultsJson)
-
-  let updated = 0
-  let unchanged = 0
-  let skipped = 0
-  const errors: string[] = []
-  const transitions = options.applyTransitions ? emptyTransitionSummary() : undefined
-
-  for (const result of chunkResults) {
-    if (result.error) {
-      errors.push(`chunk_${result.chunk_index}: ${result.error}`)
-      continue
-    }
-    const counts = await writeIndexerEscrows(result.escrows || [], options)
-    updated += counts.updated
-    unchanged += counts.unchanged
-    skipped += counts.skipped
-    mergeTransitionSummaries(transitions!, counts.transitions)
-    logger.info('reconciliation.chunk.completed', {
-      chunk: result.chunk_index + 1,
-      chunks: chunks.length,
-      contractCount: chunks[result.chunk_index]?.length ?? 0,
-      durationMs: result.duration_ms,
-      ...counts,
-    })
-  }
-
-  return {
-    updated,
-    unchanged,
-    skipped,
-    errors,
-    ...(transitions ? { transitions } : {}),
-  }
-}
-
+/**
+ * Fetch and write every chunk in turn. A failing chunk is recorded in
+ * `errors` and never stops the chunks after it.
+ */
 export async function syncAllChunks(
   contractIds: string[],
   options: ReconcileChunkOptions = {}
 ): Promise<SyncAllResult> {
   const chunks = chunkArray(contractIds, CHUNK_SIZE)
-  if (chunks.length === 0) {
-    return { chunks: 0, updated: 0, unchanged: 0, skipped: 0, errors: [] }
-  }
-
-  if (isRustChunkProcessingEnabled()) {
-    try {
-      const result = await syncChunksParallel(chunks, options)
-      return { chunks: chunks.length, ...result }
-    } catch (err) {
-      logger.error('reconciliation.parallel_chunks.failed', {
-        fallback: 'sequential',
-        error: err,
-      })
-    }
-  }
 
   let updated = 0
   let unchanged = 0
@@ -474,15 +408,17 @@ export async function syncAllChunks(
       mergeTransitionSummaries(transitions!, result.transitions)
       logger.info('reconciliation.chunk.completed', {
         chunk: i + 1,
-        chunks: chunks.length,
-        contractCount: chunks[i].length,
-        ...result,
+        totalChunks: chunks.length,
+        contractIds: chunks[i].length,
+        updated: result.updated,
+        unchanged: result.unchanged,
+        skipped: result.skipped,
       })
     } catch (chunkError) {
       const errMsg = (chunkError as Error).message || String(chunkError)
       logger.error('reconciliation.chunk.failed', {
         chunk: i + 1,
-        chunks: chunks.length,
+        totalChunks: chunks.length,
         error: chunkError,
       })
       errors.push(`chunk_${i}: ${errMsg}`)
@@ -511,19 +447,6 @@ export interface SyncSummary {
   transitions?: ReconciliationTransitionSummary
 }
 
-export interface SorobanValidationOptions {
-  skipStatusCorrectionFor?: Set<string> | string[]
-  tenantId?: string
-}
-
-export interface DriftSummary {
-  enabled: boolean
-  drift: number
-  corrected: number
-  unresolved?: number
-  errors: string[]
-}
-
 export interface ReconciliationResponse {
   success: boolean
   message?: string
@@ -535,48 +458,17 @@ export interface ReconciliationResponse {
   staleCount: number
   staleContractIds: string[]
   errors: number
-  sorobanEnabled: boolean
-  sorobanDrift: number
-  sorobanCorrected: number
-  sorobanUnresolved?: number
   durationMs: number
   confirmationRetries?: ProcessRetriesSummary
   transitions?: ReconciliationTransitionSummary
 }
 
-
-export interface EscrowDbRow {
-  contract_id: string
-  id?: string
-  status?: string
-  balance?: string
-  marker?: string
-  approver?: string
-}
-
-export interface SorobanOnChainState {
-  status: string
-  balance: number
-}
-
-export interface Discrepancy {
-  field: string
-  severity: string
-  in_database: string
-  on_chain: string
-}
-
-export interface ReconciliationReport {
-  in_sync: boolean
-  discrepancies: Discrepancy[]
-}
-
 // ─── Extracted Functions ──────────────────────────────────────────────────────
 
 /**
- * Step 1: Fetches all known contract IDs for a given tenant from safetrust.trustless_work_escrows.
+ * Step 1: Fetches all known contract IDs for a tenant.
  *
- * @param tenantId - Tenant identifier
+ * @param tenantId - Tenant identifier (defaults to the configured platform tenant)
  * @returns Array of contract IDs
  */
 export async function fetchEscrowContractIds(
@@ -619,213 +511,7 @@ export async function syncEscrowsWithIndexer(
 }
 
 /**
- * Validates a chunk of escrow contracts against on-chain Soroban state via native Rust addon.
- * Detects discrepancies and reports critical drift without modifying Hasura state.
- *
- * @param chunk - Batch of contract IDs to reconcile
- * @param dbStateMap - Map of database escrow states indexed by contract ID
- * @param network - Stellar network name (e.g. 'testnet')
- * @returns Counts of drifted and corrected contracts (corrections remain disabled).
- */
-export async function runSorobanValidation(
-  chunk: string[],
-  dbStateMap: Record<string, EscrowDbRow>,
-  network: string,
-  options: SorobanValidationOptions = {}
-): Promise<{ drifted: number; corrected: number; unresolved: number }> {
-  const skipStatusCorrectionFor = options.skipStatusCorrectionFor instanceof Set
-    ? options.skipStatusCorrectionFor
-    : new Set(options.skipStatusCorrectionFor ?? [])
-  let drifted = 0
-  let corrected = 0
-  let unresolved = 0
-
-  if (!hasSorobanReconciler()) {
-    throw new Error('soroban-reconciler native addon is not available')
-  }
-
-  // Automatic corrections that depended on fabricated values are disabled.
-  // In production, automatic overwrite is disabled by default (SOROBAN_AUTO_CORRECT_ENABLED=false)
-  // to enforce the "preserve last confirmed" rule and prevent data corruption (Security finding F1).
-  const autoCorrectEnabled = process.env.SOROBAN_AUTO_CORRECT_ENABLED === 'true'
-
-  for (const contractId of chunk) {
-    try {
-      // Query validated Soroban / TW adapter via Rust crate
-      const onChainJson = querySorobanEscrow(contractId, network)
-      const onChain: SorobanOnChainState = JSON.parse(onChainJson)
-
-      const dbState = dbStateMap[contractId]
-      if (!dbState) continue
-
-      // Compare via Rust diff engine with exact amounts
-      const reportJson = reconcileSorobanState(
-        JSON.stringify(onChain),
-        JSON.stringify({
-          id: dbState.id ?? '',
-          contractId: dbState.contract_id,
-          status: dbState.status,
-          balance: parseFloat(dbState.balance ?? '0'),
-          marker: dbState.marker ?? '',
-          approver: dbState.approver ?? '',
-        })
-      )
-      const report: ReconciliationReport = JSON.parse(reportJson)
-
-      if (!report.in_sync) {
-        drifted++
-
-        const criticalDiscrepancies = report.discrepancies.filter(
-          (d) => d.severity === 'critical'
-        )
-
-        if (criticalDiscrepancies.length > 0) {
-          logger.warn('reconciliation.soroban.drift_detected', {
-            contractId,
-            discrepancies: criticalDiscrepancies,
-          })
-
-          const skipStatus = skipStatusCorrectionFor.has(contractId)
-          const hasNonStatusCorrection = criticalDiscrepancies.some(
-            (discrepancy) => discrepancy.field !== 'status'
-          )
-
-          // Auto-correction runs ONLY if explicitly enabled by the operator and state is validated
-          if (autoCorrectEnabled && (!skipStatus || hasNonStatusCorrection)) {
-            const setClause = skipStatus
-              ? `balance:   $balance
-                     updatedAt: "now()"`
-              : `status:    $status
-                     balance:   $balance
-                     updatedAt: "now()"`
-            const variables = skipStatus
-              ? {
-                  contractId,
-                  tenantId: options.tenantId ?? getPlatformTenantId(),
-                  balance: onChain.balance / 10_000_000,
-                }
-              : {
-                  contractId,
-                  tenantId: options.tenantId ?? getPlatformTenantId(),
-                  status: onChain.status,
-                  balance: onChain.balance / 10_000_000,
-                }
-            const statusVariable = skipStatus ? '' : '$status: String!\n                 '
-
-            await hasuraRequest(
-              `mutation CorrectDriftFromSoroban(
-                 $contractId: String!
-                 $tenantId: String!
-                 ${statusVariable}$balance: numeric!
-               ) {
-                 update_trustless_work_escrows(
-                   where: {
-                     contractId: { _eq: $contractId }
-                     tenantId: { _eq: $tenantId }
-                   }
-                   _set: {
-                     ${setClause}
-                   }
-                 ) { affected_rows }
-               }`,
-              variables
-            )
-            corrected++
-          }
-        }
-      }
-    } catch (err) {
-      const e = err as Error
-      unresolved++
-      // "Preserve last confirmed" rule: when authoritative state cannot be established,
-      // the last DB-confirmed value is kept as-is and flagged as unresolved — never invented.
-      logger.warn('reconciliation.soroban.validation_unresolved', {
-        contractId,
-        error: e,
-      })
-    }
-  }
-
-  return { drifted, corrected, unresolved }
-}
-
-/**
- * Step 3: Validates database escrow states against on-chain Soroban RPC state.
- *
- * @param contractIds - Array of contract IDs to validate
- * @param network - Stellar network name (e.g. 'testnet')
- * @returns Summary of detected drift; no automatic database corrections are performed
- */
-export async function validateSorobanDrift(
-  contractIds: string[],
-  network: string,
-  options: SorobanValidationOptions = {}
-): Promise<DriftSummary> {
-  const sorobanValidationEnabled = process.env.SOROBAN_VALIDATION_ENABLED === 'true'
-
-  if (!sorobanValidationEnabled || contractIds.length === 0) {
-    return {
-      enabled: sorobanValidationEnabled,
-      drift: 0,
-      corrected: 0,
-      unresolved: 0,
-      errors: [],
-    }
-  }
-
-  const tenantId = options.tenantId ?? getPlatformTenantId()
-  const currentRows = await fetchSorobanEscrowRows(tenantId)
-  const dbStateMap = Object.fromEntries(
-    currentRows.map((r) => [r.contract_id, r])
-  )
-
-  let totalSorobanDrift = 0
-  let totalSorobanCorrected = 0
-  let totalSorobanUnresolved = 0
-  const errors: string[] = []
-
-  const chunks: string[][] = chunkArray(contractIds, CHUNK_SIZE)
-  for (let i = 0; i < chunks.length; i++) {
-    try {
-      const { drifted, corrected, unresolved } = await runSorobanValidation(
-        chunks[i],
-        dbStateMap,
-        network,
-        options
-      )
-      totalSorobanDrift += drifted
-      totalSorobanCorrected += corrected
-      totalSorobanUnresolved += unresolved
-
-      if (drifted > 0) {
-        logger.warn('reconciliation.soroban.chunk_drift', {
-          chunk: i + 1,
-          drifted,
-          corrected,
-          unresolved,
-        })
-      }
-    } catch (sorobanError) {
-      const sErr = sorobanError as Error
-      logger.error('reconciliation.soroban.chunk_failed', {
-        chunk: i + 1,
-        error: sErr,
-      })
-      errors.push(`soroban_chunk_${i + 1}: ${sErr.message}`)
-    }
-  }
-
-  return {
-    enabled: true,
-    drift: totalSorobanDrift,
-    corrected: totalSorobanCorrected,
-    unresolved: totalSorobanUnresolved,
-    errors,
-  }
-}
-
-/**
- * Step 4: Detects escrows that haven't been updated in `staleDays` days.
+ * Step 3: Detects escrows that haven't been updated in `staleDays` days.
  *
  * @param staleDays - Threshold in days for considering an escrow stale (default 7)
  * @returns Array of stale contract IDs
@@ -846,17 +532,16 @@ export async function detectStaleEscrows(
 }
 
 /**
- * Step 5: Background sweep that processes durable confirmation retries.
+ * Step 4: Background sweep that processes durable confirmation retries.
  */
 export async function reconcileConfirmationRetries(): Promise<ProcessRetriesSummary> {
   return processPendingConfirmationRetries()
 }
 
 /**
- * Step 6: Pure function that formats reconciliation summary results into standard response shape.
+ * Step 5: Pure function that formats reconciliation summary results into standard response shape.
  *
  * @param sync - Results from syncing with the indexer
- * @param drift - Results from Soroban on-chain drift validation
  * @param stale - Array of stale contract IDs
  * @param elapsed - Duration in milliseconds
  * @param retries - Summary of processed confirmation retries (optional)
@@ -864,7 +549,6 @@ export async function reconcileConfirmationRetries(): Promise<ProcessRetriesSumm
  */
 export function formatReconciliationSummary(
   sync: SyncSummary,
-  drift: DriftSummary,
   stale: string[],
   elapsed: number,
   retries?: ProcessRetriesSummary,
@@ -873,10 +557,8 @@ export function formatReconciliationSummary(
   const effectiveTransitions = transitions ?? sync.transitions
   const totalErrors =
     (sync.errors?.length ?? 0) +
-    (drift.errors?.length ?? 0) +
     (retries?.errors?.length ?? 0) +
     (effectiveTransitions?.errors?.length ?? 0)
-  const isNoEscrows = sync.totalEscrows === 0
 
   const response: ReconciliationResponse = {
     success: true,
@@ -888,19 +570,14 @@ export function formatReconciliationSummary(
     staleCount: stale.length,
     staleContractIds: stale.slice(0, 10),
     errors: totalErrors,
-    sorobanEnabled: drift.enabled,
-    sorobanDrift: drift.drift,
-    sorobanCorrected: drift.corrected,
-    sorobanUnresolved: drift.unresolved ?? 0,
     durationMs: elapsed,
     ...(retries ? { confirmationRetries: retries } : {}),
-    ...(effectiveTransitions ? { transitions: effectiveTransitions } : {}),
+    ...(transitions ? { transitions } : {}),
   }
 
-  if (isNoEscrows) {
+  if (sync.totalEscrows === 0) {
     response.message = 'No escrows to sync'
   }
-
 
   return response
 }

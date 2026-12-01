@@ -110,6 +110,7 @@ describe('initialize.route with official x402 payment gate', () => {
         .send({})
 
       expect(res.status).toBe(503)
+      expect(res.body.success).toBe(false)
       expect(res.body.error).toBe('Service unavailable')
       expect(res.body.code).toBe('feature_unavailable')
     })
@@ -121,6 +122,7 @@ describe('initialize.route with official x402 payment gate', () => {
         .send({})
 
       expect(res.status).toBe(503)
+      expect(res.body.success).toBe(false)
       expect(res.body.error).toBe('Service unavailable')
       expect(res.body.code).toBe('feature_unavailable')
     })
@@ -144,7 +146,7 @@ describe('initialize.route with official x402 payment gate', () => {
     it('enforces 402 payment when payment header is missing', async () => {
       const res = await request(app)
         .post('/api/escrows/initialize')
-        .send({ contract_id: 'test-123' })
+        .send(validEscrowBody)
 
       expect(res.status).toBe(402)
       expect(res.headers['payment-required']).toBeDefined()
@@ -164,8 +166,23 @@ describe('initialize.route with official x402 payment gate', () => {
       )
     })
 
+    it.each([
+      ['missing approver', { ...validEscrowBody, approver: undefined }, 'approver'],
+      ['non-string reservation_id', { ...validEscrowBody, reservation_id: 123 }, 'reservation_id'],
+    ])('returns field-level validation errors for %s before payment', async (_case, body, field) => {
+      const res = await request(app)
+        .post('/api/escrows/initialize')
+        .send(body)
+
+      expect(res.status).toBe(400)
+      expect(res.body.error).toBe('validation_failed')
+      expect(res.body.fields[field]).toBeDefined()
+      expect(mockClient.verify).not.toHaveBeenCalled()
+      expect(mockClient.settle).not.toHaveBeenCalled()
+    })
+
     it('verifies and settles valid payment, then invokes handler and attaches PAYMENT-RESPONSE', async () => {
-      const unpaidRes = await request(app).post('/api/escrows/initialize').send({})
+      const unpaidRes = await request(app).post('/api/escrows/initialize').send(validEscrowBody)
       const paymentRequired = JSON.parse(
         Buffer.from(unpaidRes.headers['payment-required'], 'base64').toString('utf8')
       )
@@ -217,7 +234,7 @@ describe('initialize.route with official x402 payment gate', () => {
       await server.initialize()
       setX402ResourceServer(server)
 
-      const unpaidRes = await request(app).post('/api/escrows/initialize').send({})
+      const unpaidRes = await request(app).post('/api/escrows/initialize').send(validEscrowBody)
       const paymentRequired = JSON.parse(
         Buffer.from(unpaidRes.headers['payment-required'], 'base64').toString('utf8')
       )
@@ -252,7 +269,7 @@ describe('initialize.route with official x402 payment gate', () => {
       await server.initialize()
       setX402ResourceServer(server)
 
-      const unpaidRes = await request(app).post('/api/escrows/initialize').send({})
+      const unpaidRes = await request(app).post('/api/escrows/initialize').send(validEscrowBody)
       const paymentRequired = JSON.parse(
         Buffer.from(unpaidRes.headers['payment-required'], 'base64').toString('utf8')
       )

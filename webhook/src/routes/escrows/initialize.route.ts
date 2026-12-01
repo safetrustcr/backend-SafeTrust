@@ -6,7 +6,9 @@ import {
   getX402Config,
   getActiveX402ResourceServer,
 } from '../../config/x402'
+import { validate } from '../../middleware/validate'
 import { ServiceUnavailableError } from '../../utils/errors'
+import { escrowInitializationSchema } from '../../validation'
 
 const router = Router()
 
@@ -92,6 +94,10 @@ router.post(
       return
     }
 
+    next()
+  },
+  validate(escrowInitializationSchema),
+  (req: Request, res: Response, next: NextFunction) => {
     // The paid path trusts only PAYMENT-SIGNATURE (x402 v2).
     // Discard legacy x-payment so it cannot satisfy the payment gate.
     delete req.headers['x-payment']

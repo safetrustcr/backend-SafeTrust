@@ -26,6 +26,7 @@ describe('reservation.service createReservation', () => {
   beforeEach(() => {
     process.env.LOG_LEVEL = 'info'
     jest.clearAllMocks()
+    process.env.LOG_LEVEL = 'info'
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
   })
 

@@ -17,6 +17,17 @@ jest.mock('../../../services/confirmation.service', () => ({
   processExternalSubmission: jest.fn(),
 }))
 
+jest.mock('../../../middleware/auth.middleware', () => ({
+  authMiddleware: (
+    req: import('express').Request,
+    _res: import('express').Response,
+    next: import('express').NextFunction
+  ) => {
+    req.context = { uid: 'user-1', tenantId: 'tenant-test', roles: [] }
+    next()
+  },
+}))
+
 jest.mock('../../../services/escrow.service', () => ({
   ...jest.requireActual('../../../services/escrow.service'),
   isEscrowParty: jest.fn(),

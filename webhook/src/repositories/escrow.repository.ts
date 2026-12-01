@@ -32,11 +32,10 @@
  *    number or numeric status ranking.
  */
 
-import { logger } from '../middleware/logger'
-
 import { hasuraRequest } from '../services/hasura'
 import { hasuraTenantRequest } from '../services/tenant-scoped-hasura'
 import { getPlatformTenantId } from '../config/tenant'
+import { logger } from '../middleware/logger'
 import { PoolClient } from 'pg'
 import { query, connect, withTransaction, type Queryable } from '../services/db'
 import {
@@ -159,10 +158,7 @@ export async function getEscrowByContractId(
   }
 
   if (!isEscrowStatus(escrow.status)) {
-    logger.warn('escrow.status.unknown', {
-      contractId,
-      status: String(escrow.status),
-    })
+    logger.warn('escrow.repository.unknown_status', { status: escrow.status, contractId })
     return null
   }
 
@@ -362,30 +358,38 @@ export async function approveEscrowStatus(
 export async function fundEscrow(
   contractId: string,
   amount: number,
-  validStates: string[]
+  validStates: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow | null>
 export async function fundEscrow(
   db: Queryable,
   contractId: string,
   amount: number,
-  validStates: string[]
+  validStates: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow | null>
 export async function fundEscrow(
   dbOrContractId: Queryable | string,
   contractIdOrAmount: string | number,
   amountOrValidStates: number | string[],
-  maybeValidStates?: string[]
+  validStatesOrTenantId?: string[] | string,
+  maybeTenantId?: string
 ): Promise<TrustlessWorkEscrow | null> {
   if (typeof dbOrContractId === 'string') {
     const contractId = dbOrContractId
     const amount = contractIdOrAmount as number
     const validStates = amountOrValidStates as string[]
+    const tenantId =
+      typeof validStatesOrTenantId === 'string'
+        ? validStatesOrTenantId
+        : getPlatformTenantId()
 
     const mutation = `
-    mutation FundEscrow($contractId: String!, $amount: numeric!, $validStates: [String!]!) {
+    mutation FundEscrow($contractId: String!, $amount: numeric!, $validStates: [String!]!, $tenantId: String!) {
       update_trustless_work_escrows(
         where: {
           contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
           status: { _in: $validStates }
         }
         _set: {
@@ -407,7 +411,7 @@ export async function fundEscrow(
       update_trustless_work_escrows?: {
         returning: Array<{ id: string; contractId: string; status: string; balance: number }>
       }
-    }>(mutation, { contractId, amount, validStates })
+    }>(mutation, { contractId, amount, validStates, tenantId })
 
     const updated = data?.update_trustless_work_escrows?.returning?.[0]
     if (!updated) {
@@ -425,9 +429,9 @@ export async function fundEscrow(
   const db = dbOrContractId as Queryable
   const contractId = contractIdOrAmount as string
   const amount = amountOrValidStates as number
-  const validStates = maybeValidStates as string[]
+  const validStates = validStatesOrTenantId as string[]
+  const tenantId = maybeTenantId ?? getPlatformTenantId()
 
-  const tenantId = getPlatformTenantId()
   const result = await db.query<{
     id: string
     contract_id: string
@@ -448,15 +452,12 @@ export async function fundEscrow(
     ? {
         id: updated.id,
         contractId: updated.contract_id,
-        status: updated.status as TrustlessWorkEscrow['status'],
+        status: 'funded',
         balance: updated.balance,
       }
     : null
 }
 
-/**
- * Updates an escrow status to funded with a prior-state guard within an existing PostgreSQL transaction.
- */
 export async function fundEscrowInTransaction(
   client: PoolClient,
   contractId: string,
@@ -496,31 +497,40 @@ export async function fundEscrowInTransaction(
  */
 export async function releaseFunds(
   contractId: string,
-  validStates?: string[]
+  validStates?: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow>
 export async function releaseFunds(
   db: Queryable,
   contractId: string,
-  validStates?: string[]
+  validStates?: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow>
 export async function releaseFunds(
   dbOrContractId: Queryable | string,
   contractIdOrValidStates?: string | string[],
-  maybeValidStates?: string[]
+  validStatesOrTenantId?: string[] | string,
+  maybeTenantId?: string
 ): Promise<TrustlessWorkEscrow> {
   const isQueryable = typeof dbOrContractId !== 'string'
 
   let db: Queryable | undefined
   let contractId: string
   let validStates: string[] | undefined
+  let tenantId: string
 
   if (isQueryable) {
     db = dbOrContractId as Queryable
     contractId = contractIdOrValidStates as string
-    validStates = maybeValidStates
+    validStates = validStatesOrTenantId as string[] | undefined
+    tenantId = maybeTenantId ?? getPlatformTenantId()
   } else {
     contractId = dbOrContractId as string
     validStates = contractIdOrValidStates as string[] | undefined
+    tenantId =
+      typeof validStatesOrTenantId === 'string'
+        ? validStatesOrTenantId
+        : getPlatformTenantId()
   }
 
   const canonicalPriorStates = getValidPriorStates(
@@ -534,10 +544,11 @@ export async function releaseFunds(
 
   if (!isQueryable || !db) {
     const mutation = `
-    mutation ReleaseFunds($contractId: String!, $validStates: [String!]!) {
+    mutation ReleaseFunds($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
       update_trustless_work_escrows(
         where: {
           contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
           status: { _in: $validStates }
         }
         _set: {
@@ -554,7 +565,7 @@ export async function releaseFunds(
       update_trustless_work_escrows?: {
         returning: Array<{ id: string; contractId: string; status: string; balance: number }>
       }
-    }>(mutation, { contractId, validStates: allowedPriorStates })
+    }>(mutation, { contractId, validStates: allowedPriorStates, tenantId })
 
     const updated = data?.update_trustless_work_escrows?.returning?.[0]
     if (!updated) {
@@ -583,7 +594,7 @@ export async function releaseFunds(
        AND tenant_id = $3
        AND status = ANY($2::varchar[])
      RETURNING id, contract_id, status, balance`,
-    [contractId, allowedPriorStates, getPlatformTenantId()]
+    [contractId, allowedPriorStates, tenantId]
   )
 
   const updated = result.rows[0]
@@ -600,9 +611,6 @@ export async function releaseFunds(
   }
 }
 
-/**
- * Releases funds and transitions an escrow to completed with a prior-state guard in a transaction.
- */
 export async function releaseFundsInTransaction(
   client: PoolClient,
   contractId: string,
@@ -623,12 +631,13 @@ export async function releaseFundsInTransaction(
      RETURNING id, contract_id, status, balance`,
     [contractId, validStates, tenantId]
   )
+
   const updated = result.rows[0]
   return updated
     ? {
         id: updated.id,
         contractId: updated.contract_id,
-        status: updated.status as TrustlessWorkEscrow['status'],
+        status: 'completed',
         balance: updated.balance,
       }
     : null

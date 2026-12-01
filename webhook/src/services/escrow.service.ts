@@ -16,6 +16,8 @@ import {
 } from '../repositories/webhook-event.repository';
 import { logger } from '../middleware/logger';
 import { escrowInitializationSchema } from '../validation';
+import { amountToStroops } from '../lib/stellar-amounts';
+import { getValidPriorStates } from '../lib/escrow-transitions';
 
 export { TenantMismatchError };
 
@@ -443,7 +445,7 @@ export interface EscrowLifecycleParams {
   rawPayload: Record<string, unknown>;
   amount?: number;
   validPriorStates?: string[];
-  tenantId: string;
+  tenantId?: string;
   observedLedgerSeq?: string | number | bigint | null;
 }
 
@@ -468,7 +470,7 @@ export async function executeEscrowLifecycleTransition(
     rawPayload,
     amount,
     validPriorStates,
-    tenantId,
+    tenantId = getPlatformTenantId(),
     observedLedgerSeq,
   } = params;
   const eventIdentity = getWebhookEventIdentity(
@@ -567,13 +569,8 @@ export async function executeEscrowLifecycleTransition(
     }
 
     // 6 — Prior-state guard: verify current state is legal for this transition
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { getValidPriorStates } = require('../../../crates/escrow-state-machine') as {
-      getValidPriorStates: (to: string, event: string) => string;
-    };
     const allowedStates: string[] =
-      validPriorStates ??
-      JSON.parse(getValidPriorStates(targetStatus, eventType) as string);
+      validPriorStates ?? getValidPriorStates(targetStatus, eventType);
 
     if (!allowedStates.includes(currentStatus)) {
       throw new EscrowStateConflictError(
@@ -594,8 +591,7 @@ export async function executeEscrowLifecycleTransition(
       updates.push(`ledger_seq = $${paramIndex++}`);
       values.push(observedSeq.toString());
     }
-    values.push(escrowId);
-    values.push(tenantId);
+    values.push(escrowId, tenantId);
     await client.query(
       `UPDATE safetrust.trustless_work_escrows
        SET ${updates.join(',\n           ')}
@@ -635,13 +631,7 @@ export async function fundEscrowTransactional(
   rawPayload: Record<string, unknown>,
   tenantId: string
 ): Promise<EscrowLifecycleResult> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { getValidPriorStates } = require('../../../crates/escrow-state-machine') as {
-    getValidPriorStates: (to: string, event: string) => string;
-  };
-  const validStates: string[] = JSON.parse(
-    getValidPriorStates(EscrowStatus.Funded, EscrowEventType.Funded) as string
-  );
+  const validStates = getValidPriorStates(EscrowStatus.Funded, EscrowEventType.Funded);
 
   return executeEscrowLifecycleTransition({
     contractId,
@@ -664,12 +654,9 @@ export async function releaseFundsTransactional(
   rawPayload: Record<string, unknown>,
   tenantId: string
 ): Promise<EscrowLifecycleResult> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { getValidPriorStates } = require('../../../crates/escrow-state-machine') as {
-    getValidPriorStates: (to: string, event: string) => string;
-  };
-  const validStates: string[] = JSON.parse(
-    getValidPriorStates(EscrowStatus.Completed, EscrowEventType.FundsReleased) as string
+  const validStates = getValidPriorStates(
+    EscrowStatus.Completed,
+    EscrowEventType.FundsReleased
   );
 
   return executeEscrowLifecycleTransition({

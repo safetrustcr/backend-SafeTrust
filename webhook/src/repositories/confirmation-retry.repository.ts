@@ -52,6 +52,7 @@ export async function upsertRetryRecord(
   const status = params.status ?? 'retrying'
   const attemptCount = params.attemptCount ?? 0
   const nextRetryMs = status === 'retrying' ? calculateBackoffMs(attemptCount) : 0
+  const tenantId = params.tenantId ?? getPlatformTenantId()
 
   const { rows } = await db.query<ConfirmationRetryRecord>(
     `
@@ -74,14 +75,13 @@ export async function upsertRetryRecord(
       NOW() + ($9 * INTERVAL '1 millisecond'),
       $10, $11, $12, NOW()
     )
-    ON CONFLICT (tx_hash, escrow_action)
+    ON CONFLICT (tenant_id, tx_hash, escrow_action)
     DO UPDATE SET
       status = EXCLUDED.status,
       last_error = EXCLUDED.last_error,
       attempt_count = EXCLUDED.attempt_count,
       next_retry_at = EXCLUDED.next_retry_at,
       updated_at = NOW()
-    WHERE safetrust.escrow_confirmation_retries.tenant_id = EXCLUDED.tenant_id
     RETURNING
       id,
       tx_hash AS "txHash",
@@ -110,13 +110,10 @@ export async function upsertRetryRecord(
       nextRetryMs,
       params.lastError ?? null,
       JSON.stringify(params.metadata ?? {}),
-      params.tenantId ?? getPlatformTenantId(),
+      tenantId,
     ]
   )
 
-  if (!rows[0]) {
-    throw new Error('Confirmation retry record conflicts with a different tenant')
-  }
   return rows[0]
 }
 
@@ -128,10 +125,12 @@ export async function updateRetryRecordStatus(
   status: RetryStatus,
   attemptCount: number,
   lastError: string | null,
-  tenantId: string = getPlatformTenantId(),
-  db: Queryable = defaultDb
+  dbOrTenantId: Queryable | string = defaultDb,
+  database?: Queryable
 ): Promise<void> {
   const nextRetryMs = status === 'retrying' ? calculateBackoffMs(attemptCount) : 0
+  const db = typeof dbOrTenantId === 'string' ? database ?? defaultDb : dbOrTenantId
+  const tenantId = typeof dbOrTenantId === 'string' ? dbOrTenantId : getPlatformTenantId()
 
   await db.query(
     `
@@ -154,9 +153,11 @@ export async function updateRetryRecordStatus(
  */
 export async function fetchPendingRetries(
   limit = 50,
-  tenantId: string = getPlatformTenantId(),
-  db: Queryable = defaultDb
+  dbOrTenantId: Queryable | string = defaultDb,
+  database?: Queryable
 ): Promise<ConfirmationRetryRecord[]> {
+  const db = typeof dbOrTenantId === 'string' ? database ?? defaultDb : dbOrTenantId
+  const tenantId = typeof dbOrTenantId === 'string' ? dbOrTenantId : getPlatformTenantId()
   const { rows } = await db.query<ConfirmationRetryRecord>(
     `
     SELECT

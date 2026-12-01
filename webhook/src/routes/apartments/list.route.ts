@@ -1,8 +1,8 @@
 import { Router, RequestHandler } from 'express'
 import { listApartments, createApartment, getApartmentById } from './list.handler'
-import { requireRole } from '../../middleware/require-role'
 import { validate } from '../../middleware/validate'
 import { apartmentListQuerySchema, createApartmentSchema } from '../../validation'
+import { requireRole } from '../../middleware/require-role'
 
 const router: Router = Router()
 

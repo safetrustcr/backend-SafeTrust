@@ -1,32 +1,8 @@
 import db from '../services/db'
-import {
-  assertBulkUpsertAvailable,
-  bulkUpsertWithRust,
-  buildConnectionString,
-  isRustBulkUpsertEnabled,
-} from '../lib/native-adapters/rust-upsert.adapter'
 import { CANONICAL_TRANSITIONS, balancesEqual } from '../lib/escrow-freshness'
 import { getPlatformTenantId } from '../config/tenant'
 import { logger } from '../middleware/logger'
-import type {
-  BulkUpsertResult,
-  EscrowRecord,
-  ReconciliationEscrowRow,
-  UpsertResult,
-} from '../lib/reconciliation.types'
-
-interface BulkUpsertRow {
-  contract_id: string
-  status: string
-  amount: string
-  balance: string
-  marker: string
-  approver: string
-  releaser: string
-  escrow_type: string
-  ledger_seq: string | null
-  network: string | null
-}
+import type { EscrowRecord, UpsertResult } from '../lib/reconciliation.types'
 
 const SQL_TRANSITION_RULES = Object.entries(CANONICAL_TRANSITIONS)
   .filter(([, targets]) => targets.length > 0)
@@ -38,8 +14,8 @@ const SQL_TRANSITION_RULES = Object.entries(CANONICAL_TRANSITIONS)
   )
   .join(' OR\n        ')
 
-// Unversioned snapshot (no ledger_seq). Admission matches pg-bulk-upsert's
-// evaluate_observation: a snapshot with a confirmed status may not CREATE a
+// Unversioned snapshot (no ledger_seq). Admission matches evaluateFreshness
+// (lib/escrow-freshness.ts): a snapshot with a confirmed status may not CREATE a
 // row, but when the row exists it always reaches ON CONFLICT, where the stored
 // status (created / pending_funding only), transition, network and balance
 // guards decide. Filtering on the incoming status alone would drop a `funded`
@@ -68,7 +44,7 @@ const UPSERT_ESCROW_SQL = `
      OR EXISTS (
        SELECT 1 FROM safetrust.trustless_work_escrows existing
         WHERE existing.contract_id = $1::text
-         AND existing.tenant_id = $10::text
+          AND existing.tenant_id = $10::text
      )
   ON CONFLICT (contract_id)
   DO UPDATE SET
@@ -84,8 +60,9 @@ const UPSERT_ESCROW_SQL = `
     releaser   = COALESCE(NULLIF(EXCLUDED.releaser, ''), safetrust.trustless_work_escrows.releaser),
     network    = COALESCE(NULLIF(TRIM(safetrust.trustless_work_escrows.network), ''), NULLIF(TRIM(EXCLUDED.network), '')),
     updated_at = NOW()
-  WHERE safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
-    AND (
+  WHERE (
+    safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
+    AND
     safetrust.trustless_work_escrows.status IN ('created', 'pending_funding')
     AND (
       safetrust.trustless_work_escrows.status = EXCLUDED.status
@@ -146,7 +123,8 @@ const UPSERT_ESCROW_WITH_SEQ_SQL = `
     updated_at = NOW()
   WHERE (
     safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
-    AND (
+    AND
+    (
       safetrust.trustless_work_escrows.status NOT IN ('completed', 'resolved', 'cancelled')
       OR (
         EXCLUDED.ledger_seq = safetrust.trustless_work_escrows.ledger_seq
@@ -205,18 +183,6 @@ export async function fetchEscrowContractIds(
     [tenantId]
   )
   return rows.map((row) => row.contract_id)
-}
-
-export async function fetchSorobanEscrowRows(
-  tenantId: string = getPlatformTenantId()
-): Promise<ReconciliationEscrowRow[]> {
-  const { rows } = await db.query<ReconciliationEscrowRow>(
-    `SELECT contract_id, id, status, balance, marker, approver
-       FROM safetrust.trustless_work_escrows
-      WHERE tenant_id = $1`,
-    [tenantId]
-  )
-  return rows
 }
 
 export interface ReconciliationTransitionStateRow {
@@ -325,77 +291,6 @@ export async function upsertEscrows(
   }
 
   return { updated, unchanged, skipped }
-}
-
-export async function upsertEscrowsBulk(
-  escrows: EscrowRecord[],
-  tenantId: string = getPlatformTenantId()
-): Promise<UpsertResult> {
-  assertBulkUpsertAvailable()
-  let skipped = 0
-  const valid: EscrowRecord[] = []
-  for (const escrow of escrows) {
-    if (!escrow?.contractId) {
-      logger.warn('reconciliation.escrow.skipped', {
-        reason: 'missing_contract_id',
-        escrow,
-      })
-      skipped++
-      continue
-    }
-    valid.push(escrow)
-  }
-
-  if (valid.length === 0) {
-    return { updated: 0, unchanged: 0, skipped }
-  }
-
-  const updates: BulkUpsertRow[] = valid.map((escrow) => {
-    const seq = escrow.ledgerSeq ?? escrow.ledger_seq
-    return {
-      contract_id: escrow.contractId,
-      status: escrow.status ?? 'created',
-      amount: String(escrow.amount ?? 0),
-      balance: String(escrow.balance ?? 0),
-      marker: escrow.roles?.marker ?? '',
-      approver: escrow.roles?.approver ?? '',
-      releaser: escrow.roles?.releaser ?? '',
-      escrow_type: escrow.escrowType ?? 'single_release',
-      ledger_seq: seq == null ? null : typeof seq === 'bigint' ? seq.toString() : String(seq),
-      network: escrow.network ?? null,
-    }
-  })
-
-  const resultJson = await bulkUpsertWithRust(
-    JSON.stringify(updates),
-    buildConnectionString(),
-    tenantId
-  )
-  const result: BulkUpsertResult = JSON.parse(resultJson)
-
-  return {
-    updated: result.rows_affected,
-    unchanged: result.unchanged,
-    skipped,
-  }
-}
-
-export async function upsertEscrowBatch(
-  escrows: EscrowRecord[],
-  tenantId: string = getPlatformTenantId()
-): Promise<UpsertResult> {
-  if (!isRustBulkUpsertEnabled() || escrows.length === 0) {
-    return upsertEscrows(escrows, tenantId)
-  }
-  try {
-    return await upsertEscrowsBulk(escrows, tenantId)
-  } catch (err) {
-    logger.error('reconciliation.bulk_upsert.failed', {
-      fallback: 'row_by_row',
-      error: err,
-    })
-    return upsertEscrows(escrows, tenantId)
-  }
 }
 
 export async function findStaleEscrows(
