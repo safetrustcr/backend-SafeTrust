@@ -16,6 +16,7 @@ import {
 
 import routes from './routes'
 import reconciliationRoutes from './routes/reconciliation/sync-escrows.route'
+import claimsWebhookRoutes from './routes/webhooks/sync-claims.route'
 
 const app: Application = express()
 
@@ -76,6 +77,7 @@ app.use(bindRequestContext)
 // ── Routes ────────────────────────────────────────────────────────────────────
 app.use('/', routes)
 app.use('/reconciliation', reconciliationRoutes)
+app.use('/webhooks', claimsWebhookRoutes)
 
 // Liveness is intentionally independent of external dependencies.
 app.get('/health/live', (_req: Request, res: Response) => {

@@ -1,5 +1,5 @@
 import { query } from '../../services/db'
-import { syncUser } from '../user.repository'
+import { findFirebaseUidById, syncUser } from '../user.repository'
 
 jest.mock('../../services/db', () => ({ query: jest.fn() }))
 
@@ -41,5 +41,25 @@ describe('syncUser repository', () => {
       expect.stringContaining('WHERE id = $1 OR firebase_uid = $1'),
       ['firebase-user']
     )
+  })
+})
+
+describe('findFirebaseUidById', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  it('looks up the Firebase UID by the database id', async () => {
+    ;(query as jest.Mock).mockResolvedValueOnce({ rows: [{ firebase_uid: 'firebase-user' }] })
+
+    await expect(findFirebaseUidById('legacy-id')).resolves.toBe('firebase-user')
+    expect(query).toHaveBeenCalledWith(
+      'SELECT firebase_uid FROM safetrust.users WHERE id = $1 LIMIT 1',
+      ['legacy-id']
+    )
+  })
+
+  it('returns null when the id has no user row', async () => {
+    ;(query as jest.Mock).mockResolvedValueOnce({ rows: [] })
+
+    await expect(findFirebaseUidById('missing-id')).resolves.toBeNull()
   })
 })

@@ -10,6 +10,8 @@ describe('rate limits', () => {
     authIpMax: process.env.AUTH_IP_RATE_LIMIT_MAX,
     publicWindow: process.env.PUBLIC_RATE_LIMIT_WINDOW_MS,
     publicMax: process.env.PUBLIC_RATE_LIMIT_MAX,
+    webhookWindow: process.env.WEBHOOK_RATE_LIMIT_WINDOW_MS,
+    webhookMax: process.env.WEBHOOK_RATE_LIMIT_MAX,
   }
 
   afterAll(() => {
@@ -27,6 +29,10 @@ describe('rate limits', () => {
     else process.env.PUBLIC_RATE_LIMIT_WINDOW_MS = previousEnv.publicWindow
     if (previousEnv.publicMax === undefined) delete process.env.PUBLIC_RATE_LIMIT_MAX
     else process.env.PUBLIC_RATE_LIMIT_MAX = previousEnv.publicMax
+    if (previousEnv.webhookWindow === undefined) delete process.env.WEBHOOK_RATE_LIMIT_WINDOW_MS
+    else process.env.WEBHOOK_RATE_LIMIT_WINDOW_MS = previousEnv.webhookWindow
+    if (previousEnv.webhookMax === undefined) delete process.env.WEBHOOK_RATE_LIMIT_MAX
+    else process.env.WEBHOOK_RATE_LIMIT_MAX = previousEnv.webhookMax
   })
 
   beforeEach(() => {
@@ -34,6 +40,8 @@ describe('rate limits', () => {
     process.env.API_RATE_LIMIT_MAX = '1'
     process.env.PUBLIC_RATE_LIMIT_WINDOW_MS = '60000'
     process.env.PUBLIC_RATE_LIMIT_MAX = '1'
+    process.env.WEBHOOK_RATE_LIMIT_WINDOW_MS = '60000'
+    process.env.WEBHOOK_RATE_LIMIT_MAX = '5'
     process.env.AUTH_RATE_LIMIT_WINDOW_MS = '60000'
     process.env.AUTH_RATE_LIMIT_MAX = '1'
     process.env.AUTH_IP_RATE_LIMIT_MAX = '10'
@@ -69,6 +77,21 @@ describe('rate limits', () => {
     const limited = await request(app).get('/')
     expect(limited.status).toBe(429)
     expect(limited.headers['retry-after']).toMatch(/^\d+$/)
+  })
+
+  it('gives Hasura deliveries a dedicated quota independent of public traffic', async () => {
+    const { publicRateLimit, claimsWebhookRateLimit } = require('../rate-limit')
+    const publicApp = express().use(publicRateLimit).get('/', (_req, res) => res.sendStatus(200))
+    await request(publicApp).get('/').expect(200)
+    await request(publicApp).get('/').expect(429)
+
+    const webhookApp = express()
+      .use(claimsWebhookRateLimit)
+      .get('/', (_req, res) => res.sendStatus(200))
+    for (let index = 0; index < 5; index += 1) {
+      await request(webhookApp).get('/').expect(200)
+    }
+    await request(webhookApp).get('/').expect(429)
   })
 
   it('gives each authenticated user an independent auth quota behind a shared IP', async () => {

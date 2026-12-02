@@ -79,6 +79,12 @@ export const publicRateLimit = createLimiter(
   60
 )
 
+export const claimsWebhookRateLimit = createLimiter(
+  'WEBHOOK_RATE_LIMIT_WINDOW_MS',
+  'WEBHOOK_RATE_LIMIT_MAX',
+  6_000
+)
+
 export const healthRateLimit = createLimiter(
   'HEALTH_RATE_LIMIT_WINDOW_MS',
   'HEALTH_RATE_LIMIT_MAX',
