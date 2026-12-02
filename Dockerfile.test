@@ -3,7 +3,7 @@
 # Base images are pinned by digest; the tag stays in the reference so Dependabot
 # can track it. Never add a trailing `# …` comment to a FROM line: the Dockerfile
 # parser reads it as extra FROM arguments and fails the build.
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS karate-config
+FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS karate-config
 WORKDIR /app
 COPY package.json ./package.json
 COPY webhook/package*.json ./webhook/
