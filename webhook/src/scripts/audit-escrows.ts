@@ -11,6 +11,7 @@
 import { Pool } from 'pg'
 import { verifyEscrowForReservation } from '../services/escrow-verification'
 import { getStellarConfig } from '../config/stellar'
+import { logger } from '../middleware/logger'
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/safetrust',
@@ -51,7 +52,7 @@ export async function runEscrowAudit(): Promise<AuditReport> {
 
   try {
     const config = getStellarConfig()
-    console.log(`[audit-escrows] Starting audit on network: ${config.network}`)
+    logger.info('audit.escrows.started', { network: config.network })
 
     const escrowsRes = await client.query<{
       id: string
@@ -109,7 +110,7 @@ export async function runEscrowAudit(): Promise<AuditReport> {
     `)
 
     report.totalAudited = escrowsRes.rows.length
-    console.log(`[audit-escrows] Found ${report.totalAudited} escrows to audit.`)
+    logger.info('audit.escrows.found', { count: report.totalAudited })
 
     for (const row of escrowsRes.rows) {
       if (!row.reservation_id) {
@@ -197,18 +198,17 @@ export async function runEscrowAudit(): Promise<AuditReport> {
           if (!isMissingAuditTableError(error)) {
             throw error
           }
-          console.warn(
-            '[audit-escrows] Audit event table is not initialized; mismatch event was not recorded.'
-          )
+          logger.warn('audit.escrow_event.record_skipped', { reason: 'table_not_initialized' })
         }
       }
     }
 
-    console.log('[audit-escrows] Audit Complete Summary:')
-    console.log(`  Total: ${report.totalAudited}`)
-    console.log(`  Valid: ${report.valid}`)
-    console.log(`  Mismatched: ${report.mismatched}`)
-    console.log(`  Unlinked: ${report.unlinked}`)
+    logger.info('audit.escrows.completed', {
+      total: report.totalAudited,
+      valid: report.valid,
+      mismatched: report.mismatched,
+      unlinked: report.unlinked,
+    })
 
     return report
   } finally {
@@ -220,7 +220,7 @@ if (require.main === module) {
   runEscrowAudit()
     .then(() => process.exit(0))
     .catch((err) => {
-      console.error('[audit-escrows] Fatal error:', err)
+      logger.error('audit.escrows.failed', { error: err })
       process.exit(1)
     })
 }
