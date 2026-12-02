@@ -16,6 +16,7 @@ import { getPlatformTenantId } from '../config/tenant'
 import {
   fetchEscrowContractIds as loadEscrowContractIds,
   fetchEscrowTransitionStates,
+  fetchTenantIds,
   findStaleEscrows,
   upsertEscrows,
 } from '../repositories/reconciliation.repository'
@@ -478,6 +479,15 @@ export async function fetchEscrowContractIds(
 }
 
 /**
+ * Lists the tenants that own escrow rows, so the scheduled sync can cover
+ * every tenant instead of only the platform tenant. Tenants are discovered
+ * from the escrow table itself, so no tenant list needs to be configured.
+ */
+export async function listReconciliationTenants(): Promise<string[]> {
+  return fetchTenantIds()
+}
+
+/**
  * Step 2: Synchronizes escrows against TrustlessWork indexer in chunks.
  *
  * @param contractIds - Array of contract IDs to synchronize
@@ -514,6 +524,7 @@ export async function syncEscrowsWithIndexer(
  * Step 3: Detects escrows that haven't been updated in `staleDays` days.
  *
  * @param staleDays - Threshold in days for considering an escrow stale (default 7)
+ * @param tenantId - Tenant whose escrows to check (defaults to 'safetrust')
  * @returns Array of stale contract IDs
  */
 export async function detectStaleEscrows(

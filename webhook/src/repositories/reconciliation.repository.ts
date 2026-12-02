@@ -185,6 +185,21 @@ export async function fetchEscrowContractIds(
   return rows.map((row) => row.contract_id)
 }
 
+/**
+ * Lists every tenant that owns escrow rows, so the scheduled sync can cover
+ * tenants other than the platform tenant. Tenants are discovered from the
+ * escrow table itself, so no tenant list needs to be configured anywhere.
+ */
+export async function fetchTenantIds(): Promise<string[]> {
+  const { rows } = await db.query<{ tenant_id: string }>(
+    `SELECT DISTINCT tenant_id
+       FROM safetrust.trustless_work_escrows
+      WHERE tenant_id IS NOT NULL
+      ORDER BY tenant_id`
+  )
+  return rows.map((row) => row.tenant_id)
+}
+
 export interface ReconciliationTransitionStateRow {
   contract_id: string
   id: string
@@ -306,7 +321,7 @@ export async function findStaleEscrows(
        FROM safetrust.trustless_work_escrows
       WHERE tenant_id = $2
         AND status NOT IN ('completed', 'resolved', 'cancelled')
-        AND updated_at < NOW() - ($1 * INTERVAL '1 day')
+        AND updated_at < NOW() - ($2 * INTERVAL '1 day')
       ORDER BY updated_at ASC`,
     [staleDays, tenantId]
   )

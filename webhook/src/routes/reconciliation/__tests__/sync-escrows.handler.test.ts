@@ -9,6 +9,7 @@ jest.mock('../../../services/reconciliation.service', () => ({
   fetchEscrowContractIds: jest.fn(),
   syncEscrowsWithIndexer: jest.fn(),
   detectStaleEscrows: jest.fn(),
+    listReconciliationTenants: jest.fn(),
 }))
 
 describe('syncEscrowsHandler', () => {
@@ -28,6 +29,7 @@ describe('syncEscrowsHandler', () => {
       errors: [],
     })
     ;(reconciliationService.detectStaleEscrows as jest.Mock).mockResolvedValue([])
+    ;(reconciliationService.listReconciliationTenants as jest.Mock).mockResolvedValue(['tenant-test'])
     const module = await import('../sync-escrows.handler')
     syncEscrowsHandler = module.syncEscrowsHandler
   })
@@ -111,7 +113,10 @@ describe('syncEscrowsHandler', () => {
   })
 
   it('handles fatal database error with 500 status', async () => {
-    ;(reconciliationService.fetchEscrowContractIds as jest.Mock).mockRejectedValueOnce(
+  // Tenant discovery failure is fatal (500): a per-tenant failure is
+  // recorded in the summary instead, so the rejection must come from
+  // listReconciliationTenants, not from a single tenant sync.
+  ;(reconciliationService.listReconciliationTenants as jest.Mock).mockRejectedValueOnce(
       new Error('DB connection failed')
     )
 
@@ -125,5 +130,102 @@ describe('syncEscrowsHandler', () => {
 
     expect(res.status).toHaveBeenCalledWith(500)
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: 'Internal server error' }))
+  })
+  it('syncs escrows for every tenant, including a non-default tenant', async () => {
+    ;(reconciliationService.listReconciliationTenants as jest.Mock).mockResolvedValue([
+      'safetrust',
+      'hotel_industry',
+    ])
+    ;(reconciliationService.fetchEscrowContractIds as jest.Mock).mockImplementation(
+      async (tenantId: string) =>
+        tenantId === 'hotel_industry' ? ['hotel_1'] : ['mock_1']
+    )
+    ;(reconciliationService.syncEscrowsWithIndexer as jest.Mock)
+      .mockResolvedValueOnce({
+        totalEscrows: 1,
+        chunks: 1,
+        updated: 1,
+        unchanged: 0,
+        skipped: 0,
+        errors: [],
+      })
+      .mockResolvedValueOnce({
+        totalEscrows: 1,
+        chunks: 1,
+        updated: 1,
+        unchanged: 0,
+        skipped: 0,
+        errors: [],
+      })
+
+    const req = {} as Request
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    } as unknown as Response
+
+    await syncEscrowsHandler(req, res)
+
+    expect(reconciliationService.fetchEscrowContractIds).toHaveBeenCalledWith(
+      'hotel_industry'
+    )
+    expect(reconciliationService.syncEscrowsWithIndexer).toHaveBeenCalledWith(
+      ['hotel_1'],
+      {
+        applyTransitions: true,
+        tenantId: 'hotel_industry',
+      }
+    )
+    expect(reconciliationService.detectStaleEscrows).toHaveBeenCalledWith(
+      7,
+      'hotel_industry'
+    )
+    expect(res.status).toHaveBeenCalledWith(200)
+    expect(res.json).toHaveBeenCalledWith(
+      {
+        success: true,
+        data: expect.objectContaining({
+          totalEscrows: 2,
+          updated: 2,
+        }),
+      }
+    )
+  })
+
+  it('records a per-tenant failure and still syncs the next tenant', async () => {
+    ;(reconciliationService.listReconciliationTenants as jest.Mock).mockResolvedValue([
+      'safetrust',
+      'hotel_industry',
+    ])
+    ;(reconciliationService.syncEscrowsWithIndexer as jest.Mock)
+      .mockRejectedValueOnce(new Error('indexer unavailable'))
+      .mockResolvedValueOnce({
+        totalEscrows: 1,
+        chunks: 1,
+        updated: 1,
+        unchanged: 0,
+        skipped: 0,
+        errors: [],
+      })
+
+    const req = {} as Request
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    } as unknown as Response
+
+    await syncEscrowsHandler(req, res)
+
+    expect(res.status).toHaveBeenCalledWith(200)
+    expect(res.json).toHaveBeenCalledWith(
+      {
+        success: true,
+        data: expect.objectContaining({
+          totalEscrows: 1,
+          updated: 1,
+          errors: 1,
+        }),
+      }
+    )
   })
 })
