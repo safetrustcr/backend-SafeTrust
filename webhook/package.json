@@ -77,5 +77,10 @@
     "firebase-admin": "^14.5.1",
     "helmet": "^8.3.0",
     "pg": "^8.23.1"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.0",
+    "websocket-driver": "^0.8.1",
+    "ws": "^8.23.1"
   }
 }
