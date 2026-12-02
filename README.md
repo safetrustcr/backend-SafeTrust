@@ -65,7 +65,14 @@ cp .env.example .env
 Fill in `.env` before running anything:
 
 ```dotenv
+# Required — no defaults; the stack fails fast without them
 POSTGRES_PASSWORD=your_postgres_password
+
+# Least-privilege runtime roles, created on the first start (see
+# docs/infra/bin-start.md). Use URL-safe passwords: they end up in connection URLs.
+HASURA_DB_PASSWORD=your_hasura_password
+HASURA_METADATA_DB_PASSWORD=your_metadata_password
+WEBHOOK_DB_PASSWORD=your_webhook_password
 
 # Required. Generate a strong random value; never commit a real secret.
 HASURA_ADMIN_SECRET=
@@ -89,9 +96,9 @@ HASURA_EVENT_SECRET=your_event_secret
 The webhook exposes `/health/live` for process liveness and `/health/ready`
 for Firebase and PostgreSQL readiness. PostgreSQL connection acquisition and
 query timeouts are configurable with `DB_CONNECTION_TIMEOUT_MS` (default
-`5000`) and `DB_QUERY_TIMEOUT_MS` (default `30000`). Native Rust modules are
-loaded only when their corresponding operations run; they do not gate liveness
-or readiness.
+`5000`) and `DB_QUERY_TIMEOUT_MS` (default `30000`). The one native module,
+the opt-in `x402-processor` addon, is loaded only when an x402 payment is
+validated; it does not gate liveness or readiness.
 
 ### 2. 🔮 Start everything
 
@@ -322,6 +329,9 @@ Reports are generated at:
 - `Dockerfile.test`
 
 > 📍`bin/test` uses an isolated `safetrust-test` Compose project and excludes the `@timing` benchmark, which requires a separate `bin/start safetrust` timing report. It runs `docker compose -p safetrust-test -f docker-compose-test.yml run --rm --build karate` internally.
+> The test database applies migrations and then seeds both `safetrust` and
+> `hotel_industry` before Karate starts, so integration tests run against the
+> same seeded data that CI validates.
 
 ## TypeScript sources and builds
 
@@ -335,14 +345,17 @@ npm --prefix webhook test
 npm --prefix webhook run build
 ```
 
-Native-addon helpers, fallback loaders, benchmarks, and examples use TypeScript
-sources under `crates/`. Run `npm --prefix webhook run build:tooling` before invoking
-their JavaScript entry points directly. `build:rust` and `test` do this automatically.
-The adjacent `.js` files are generated compatibility outputs; edit the `.ts` sources.
+The native-addon build helper (`crates/scripts/copy-native.ts`) is TypeScript.
+Run `npm --prefix webhook run build:tooling` before invoking its JavaScript entry
+point directly; `build:rust` and `test` do this automatically. The adjacent `.js`
+file is generated compatibility output; edit the `.ts` source. Only
+`x402-processor.test.ts` needs the Rust toolchain (`npm --prefix webhook run build:rust`).
 
 Karate configuration and token helpers are also authored in TypeScript. The test
 image compiles them automatically. For a local Java runner, first run
-`npm --prefix webhook run build:karate` to generate Karate's required `.js` files.
+`npm --prefix webhook ci` to install webhook dependencies, then run
+`npm run build:karate` from the repository root to generate Karate's required `.js`
+files.
 Karate expects a function expression, so its compiler configuration omits a leading
 strict-mode directive while retaining strict TypeScript checks. Runtime payload
 validation and native-verifier fail-closed checks remain necessary.

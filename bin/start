@@ -4,7 +4,8 @@
 #
 # Phases:
 #   containers → Hasura health → database sources → migrations →
-#   metadata (all tenants in parallel) → metadata reload → seeds → health checks
+#   metadata (all tenants in parallel) → metadata reload → cron triggers →
+#   seeds → health checks
 #
 # Ends with one DEPLOYMENT SUMMARY covering every tenant (per-phase timings,
 # status, Hasura/Postgres/webhook health) and writes:
@@ -39,6 +40,7 @@ readonly REPORT_FILE="$RESULTS_DIR/bin-start-report.json"
 readonly LEGACY_TIMINGS_FILE="$RESULTS_DIR/dc-prep-timings.json"
 readonly KEEP_RUN_LOGS=10
 readonly HASURA_MAX_WAIT_SECONDS=120
+readonly POSTGRES_MAX_WAIT_SECONDS=120
 readonly WEBHOOK_MAX_WAIT_SECONDS=20
 readonly REQUIRED_COMMANDS=(docker curl jq yq hasura)
 readonly TENANT_PHASES=(migrations metadata seeds)
@@ -199,6 +201,10 @@ load_env() {
   HASURA_PORT="${HASURA_PORT:-8080}"
   POSTGRES_PORT="${POSTGRES_PORT:-5433}"
   WEBHOOK_PORT="${WEBHOOK_PORT:-3000}"
+  # Address Hasura calls for the reconciliation cron trigger. Hasura runs
+  # inside the Compose network, so this must be the in-network webhook
+  # address (same default as docker-compose.yml), not localhost.
+  WEBHOOK_URL="${WEBHOOK_URL:-http://safetrust-webhook:${WEBHOOK_PORT}}"
   HASURA_ENDPOINT="http://localhost:${HASURA_PORT}"
 }
 
@@ -218,6 +224,26 @@ validate_environment() {
     echo "   Set it in .env or export it before running bin/start." >&2
     exit 1
   fi
+
+  # The reconciliation cron trigger sends this as x-hasura-event-secret. A
+  # trigger created while Hasura cannot resolve the secret could never
+  # authenticate, so fail before any container starts.
+  if [[ -z "${HASURA_EVENT_SECRET:-}" ]]; then
+    echo "❌ Error: HASURA_EVENT_SECRET is required." >&2
+    echo "   Set it in .env (see .env.example) or export it before running bin/start." >&2
+    exit 1
+  fi
+  # Role passwords have no defaults: fail here, before Compose, with a pointer to
+  # the file that documents them. POSTGRES_PASSWORD is the admin/migration role;
+  # hasura, hasura_metadata and webhook are the least-privilege runtime roles.
+  local password_var
+  for password_var in POSTGRES_PASSWORD HASURA_DB_PASSWORD HASURA_METADATA_DB_PASSWORD WEBHOOK_DB_PASSWORD; do
+    if [[ -z "${!password_var:-}" ]]; then
+      echo "❌ Error: ${password_var} is required." >&2
+      echo "   Copy .env.example to .env and set it." >&2
+      exit 1
+    fi
+  done
 
   local tenant available
   for tenant in "${TENANTS[@]}"; do
@@ -254,9 +280,66 @@ start_containers() {
     docker compose down
   fi
 
+  # Postgres first. The entrypoint creates the least-privilege roles only when
+  # the data directory is empty, so an existing volume (including a --restart run
+  # over a database initialised before this change) has none of them; Hasura and
+  # the webhook would then start with credentials for roles that do not exist.
+  echo "📦 Starting Postgres..."
+  docker compose up -d --build postgres
+
+  # Wait for the *real* server: the initdb bootstrap server listens on the Unix
+  # socket only, so a TCP probe cannot race the entrypoint's init scripts.
+  local start_ts=$SECONDS
+  until docker compose exec -T postgres \
+      pg_isready -h 127.0.0.1 -p 5432 \
+        -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" >/dev/null 2>&1; do
+    if (( SECONDS - start_ts >= POSTGRES_MAX_WAIT_SECONDS )); then
+      echo "❌ Postgres did not accept connections within ${POSTGRES_MAX_WAIT_SECONDS}s"
+      docker compose logs --tail 50 postgres 2>&1 | sed 's/^/   │ /' || true
+      return 1
+    fi
+    sleep 1
+  done
+
+  # Idempotent (IF NOT EXISTS / ALTER ROLE / GRANT), so this also serves as the
+  # repair step for an existing volume. Passwords stay in sync with .env.
+  echo "🔐 Ensuring database roles (hasura, hasura_metadata, webhook)..."
+  docker compose exec -T postgres bash /docker-entrypoint-initdb.d/01-init-roles.sh
+
   echo "📦 Starting containers..."
   docker compose up -d --build
   end_phase containers
+}
+
+# Migrations run through the Hasura data source, whose role has DML only. This is
+# the single place that opens and closes its DDL window: CREATE on the tenant
+# schemas — and on `public`, where legacy migrations stage tables before moving
+# them — exists only while apply_migrations runs.
+set_migration_ddl() {
+  local action="$1" preposition
+  case "$action" in
+    GRANT) preposition="TO" ;;
+    REVOKE) preposition="FROM" ;;
+    *)
+      echo "❌ Unknown privilege change: ${action}" >&2
+      exit 1
+      ;;
+  esac
+  if ! docker compose exec -T postgres \
+      psql -v ON_ERROR_STOP=1 -q -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" \
+      -c "${action} CREATE ON SCHEMA safetrust, hotel_industry, public ${preposition} hasura" >/dev/null; then
+    echo "❌ Could not set migration DDL privileges (${action}) on the hasura role" >&2
+    exit 1
+  fi
+}
+
+# The window is closed by apply_migrations on success and by on_exit on any
+# failure or interrupt, so a stack that is merely up never keeps the grant.
+close_migration_ddl() {
+  if [[ "${MIGRATION_DDL_OPEN:-false}" == "true" ]]; then
+    set_migration_ddl REVOKE || true
+    MIGRATION_DDL_OPEN=false
+  fi
 }
 
 wait_for_hasura() {
@@ -284,7 +367,11 @@ wait_for_hasura() {
   echo ""
 }
 
-# pg_add_source is idempotent: an existing source is reported, any other
+# Hasura env var holding a tenant's own database URL: safetrust -> SAFETRUST, hotel_industry -> HOTEL_INDUSTRY.
+tenant_env_name() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
+
+# pg_add_source with replace_configuration: true repoints a source that older
+# metadata still has on PG_DATABASE_URL to the tenant database URL. Any other
 # error (wrong admin secret, bad connection info) fails the run.
 register_sources() {
   begin_phase sources
@@ -292,13 +379,15 @@ register_sources() {
   local tenant payload response code
   for tenant in "${TENANTS[@]}"; do
     echo "   ▶ Registering source: $tenant"
-    payload=$(jq -cn --arg name "$tenant" '{
+    env_var="$(tenant_env_name "$tenant")_DATABASE_URL"
+    payload=$(jq -cn --arg name "$tenant" --arg env_var "$env_var" '{
       type: "pg_add_source",
       args: {
         name: $name,
+        replace_configuration: true,
         configuration: {
           connection_info: {
-            database_url: { from_env: "PG_DATABASE_URL" },
+            database_url: { from_env: $env_var },
             isolation_level: "read-committed",
             use_prepared_statements: false
           }
@@ -329,6 +418,8 @@ apply_migrations() {
     skip_tenant_phase migrations
   else
     echo "📂 Applying migrations..."
+    set_migration_ddl GRANT
+    MIGRATION_DDL_OPEN=true
     local tenant
     for tenant in "${TENANTS[@]}"; do
       echo "   ▶ Migrating tenant: $tenant"
@@ -339,6 +430,7 @@ apply_migrations() {
           --database-name "$tenant"
       echo "   ✅ Migrations applied for $tenant ($(fmt_ms "${T_MS[$tenant|migrations]}"))"
     done
+    close_migration_ddl
   fi
   end_phase migrations
   echo ""
@@ -419,6 +511,55 @@ reload_metadata() {
   echo ""
 }
 
+# One platform-wide cron trigger, not per tenant: the handler loops over
+# every tenant that owns escrow rows, so the trigger is created once here,
+# after metadata is applied and reloaded. The trigger is created with
+# replace: false first; if Hasura reports already-exists, the call is
+# retried with replace: true, so re-running bin/start replaces the trigger
+# instead of creating a duplicate, while any other error still fails the
+# run, mirroring how register_sources() treats its already-exists case.
+# The definition comes from metadata/base/cron_triggers.yaml; only
+# {{WEBHOOK_URL}} is resolved here (Hasura resolves value_from_env:
+# HASURA_EVENT_SECRET from its own environment when the trigger fires).
+register_cron_triggers() {
+  begin_phase cron_triggers
+  echo "⏰ Registering reconciliation cron trigger..."
+
+  local trigger payload response code
+  trigger=$(yq -o json e '.[0]' metadata/base/cron_triggers.yaml | jq -c \
+    --arg webhook_base "${WEBHOOK_URL:-http://safetrust-webhook:${WEBHOOK_PORT:-3000}}" \
+    '.webhook |= sub("\\{\\{WEBHOOK_URL\\}\\}"; $webhook_base)') || {
+    echo "❌ Failed to read metadata/base/cron_triggers.yaml" >&2
+    return 1
+  }
+
+  payload=$(jq -cn --argjson trigger "$trigger" '{type:"create_cron_trigger", args:($trigger + {replace: false})}')
+  response=$(hasura_metadata "$payload")
+  code=$(jq -r 'if type == "object" and has("error") then (.code // "error") else "ok" end' <<< "$response" 2>/dev/null || echo "invalid-response")
+  case "$code" in
+    ok) echo "   ✅ Cron trigger registered: reconciliation_sync_escrows (every 15 minutes)" ;;
+    already-exists)
+      echo "   ℹ️  Cron trigger already exists: reconciliation_sync_escrows (replacing)"
+      payload=$(jq -cn --argjson trigger "$trigger" '{type:"create_cron_trigger", args:($trigger + {replace: true})}')
+      response=$(hasura_metadata "$payload")
+      code=$(jq -r 'if type == "object" and has("error") then (.code // "error") else "ok" end' <<< "$response" 2>/dev/null || echo "invalid-response")
+      case "$code" in
+        ok) echo "   ✅ Cron trigger replaced: reconciliation_sync_escrows (every 15 minutes)" ;;
+        *)
+          echo "   ❌ Failed to replace cron trigger: $response" >&2
+          return 1
+          ;;
+      esac
+      ;;
+    *)
+      echo "   ❌ Failed to register cron trigger: $response" >&2
+      return 1
+      ;;
+  esac
+  end_phase cron_triggers
+  echo ""
+}
+
 apply_seeds() {
   begin_phase seeds
   if [[ "$RESTART_CONTAINERS" == "true" ]]; then
@@ -457,6 +598,7 @@ run_health_checks() {
 
   local metadata tenant counts
   metadata=$(hasura_metadata '{"type":"export_metadata","args":{}}' 2>/dev/null || true)
+  HEALTH[cron_triggers]=$(jq -r '(.metadata // .).cron_triggers // [] | length' <<< "$metadata" 2>/dev/null || echo "unknown")
   for tenant in "${TENANTS[@]}"; do
     counts=$(jq -r --arg source "$tenant" '
       (.metadata // .).sources[]? | select(.name == $source) | [
@@ -558,6 +700,10 @@ print_health() {
     echo "    Hasura           ❌ not responding on ${HASURA_ENDPOINT}/healthz"
   fi
 
+  if [[ -n "${HEALTH[cron_triggers]:-}" && "${HEALTH[cron_triggers]}" != "unknown" ]]; then
+    echo "    Cron triggers   ${HEALTH[cron_triggers]} registered"
+  fi
+
   if [[ "${HEALTH[postgres]}" == "ok" ]]; then
     echo "    PostgreSQL       ✅ accepting connections (localhost:${POSTGRES_PORT})"
   else
@@ -622,8 +768,8 @@ print_summary() {
   done
   echo "  $rule"
 
-  printf '  %-18s containers %s · Hasura health %s · sources %s · metadata reload %s\n' "Shared steps" \
-    "$(shared_cell containers)" "$(shared_cell hasura_health)" "$(shared_cell sources)" "$(shared_cell reload)"
+  printf '  %-18s containers %s · Hasura health %s · sources %s · metadata reload %s · cron triggers %s\n' "Shared steps" \
+    "$(shared_cell containers)" "$(shared_cell hasura_health)" "$(shared_cell sources)" "$(shared_cell reload)" "$(shared_cell cron_triggers)"
 
   if [[ "${#TENANTS[@]}" -gt 1 && -n "${PHASE_MS[metadata]:-}" ]]; then
     local work=0
@@ -673,7 +819,7 @@ write_report() {
   done
 
   local shared_json='{}' key
-  for key in containers hasura_health sources migrations metadata reload seeds health; do
+  for key in containers hasura_health sources migrations metadata reload cron_triggers seeds health; do
     if [[ -n "${PHASE_MS[$key]:-}" ]]; then
       shared_json=$(jq -c --arg key "$key" --argjson ms "${PHASE_MS[$key]}" '. + {($key): $ms}' <<< "$shared_json")
     fi
@@ -688,8 +834,10 @@ write_report() {
       --arg live "${HEALTH[webhook_live]}" \
       --arg ready "${HEALTH[webhook_ready]}" \
       --arg not_ready "${HEALTH[webhook_not_ready]}" \
+      --arg cron_triggers "${HEALTH[cron_triggers]:-}" \
       '{hasura_healthy: ($hasura == "ok"),
         inconsistent_metadata_objects: ($inconsistent | tonumber? // null),
+        cron_triggers_registered: ($cron_triggers | tonumber? // null),
         postgres_ready: ($postgres == "ok"),
         webhook_live_status: ($live | tonumber? // null),
         webhook_ready_status: ($ready | tonumber? // null),
@@ -776,6 +924,7 @@ on_exit() {
   local rc=$?
   trap - EXIT INT TERM
   set +e
+  close_migration_ddl
   stop_background_jobs
 
   local key unfinished=failed
@@ -821,6 +970,7 @@ main() {
   apply_migrations
   deploy_metadata
   reload_metadata
+  register_cron_triggers
   apply_seeds
   run_health_checks
   CURRENT_PHASE="done"

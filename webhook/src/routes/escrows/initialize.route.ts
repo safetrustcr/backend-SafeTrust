@@ -1,11 +1,15 @@
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express'
 import { paymentMiddleware } from '@x402/express'
 import { initializeEscrowHandler } from './initialize.handler'
+import { authMiddleware } from '../../middleware/auth.middleware'
 import {
   consumeVerifiedPayer,
   getX402Config,
   getActiveX402ResourceServer,
 } from '../../config/x402'
+import { validate } from '../../middleware/validate'
+import { ServiceUnavailableError } from '../../utils/errors'
+import { escrowInitializationSchema } from '../../validation'
 
 const router = Router()
 
@@ -81,14 +85,20 @@ router.post(
   '/api/escrows/initialize',
   (req: Request, res: Response, next: NextFunction) => {
     if (process.env.X402_ENABLED !== 'true') {
-      res.status(503).json({
-        error: 'Feature Unavailable',
-        feature: 'x402',
-        message: 'x402 payments are disabled',
-      })
+      // Fails closed with a typed 503 so the shared error handler owns the
+      // response shape (Issue #815): route modules never build error bodies.
+      next(
+        new ServiceUnavailableError('x402 payments are disabled', {
+          code: 'feature_unavailable',
+        })
+      )
       return
     }
 
+    next()
+  },
+  validate(escrowInitializationSchema),
+  (req: Request, res: Response, next: NextFunction) => {
     // The paid path trusts only PAYMENT-SIGNATURE (x402 v2).
     // Discard legacy x-payment so it cannot satisfy the payment gate.
     delete req.headers['x-payment']
@@ -102,6 +112,7 @@ router.post(
 
     return getPaymentMiddleware()(req, res, next)
   },
+  authMiddleware as unknown as RequestHandler,
   initializeEscrowHandler
 )
 
