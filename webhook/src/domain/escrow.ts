@@ -1,6 +1,7 @@
 export const ESCROW_STATUSES = [
   'created',
   'pending_funding',
+  'partially_funded',
   'funded',
   'active',
   'milestone_approved',
@@ -8,6 +9,7 @@ export const ESCROW_STATUSES = [
   'disputed',
   'resolved',
   'cancelled',
+  'untrusted',
 ] as const;
 
 export type EscrowStatus = (typeof ESCROW_STATUSES)[number];
@@ -15,6 +17,7 @@ export type EscrowStatus = (typeof ESCROW_STATUSES)[number];
 export const EscrowStatus = {
   Created: 'created',
   PendingFunding: 'pending_funding',
+  PartiallyFunded: 'partially_funded',
   Funded: 'funded',
   Active: 'active',
   MilestoneApproved: 'milestone_approved',
@@ -22,6 +25,7 @@ export const EscrowStatus = {
   Disputed: 'disputed',
   Resolved: 'resolved',
   Cancelled: 'cancelled',
+  Untrusted: 'untrusted',
 } as const;
 
 export function isEscrowStatus(value: unknown): value is EscrowStatus {

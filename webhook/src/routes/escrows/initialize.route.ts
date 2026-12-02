@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express'
 import { paymentMiddleware } from '@x402/express'
 import { initializeEscrowHandler } from './initialize.handler'
+import { authMiddleware } from '../../middleware/auth.middleware'
 import {
   consumeVerifiedPayer,
   getX402Config,
@@ -105,6 +106,7 @@ router.post(
 
     return getPaymentMiddleware()(req, res, next)
   },
+  authMiddleware as unknown as RequestHandler,
   initializeEscrowHandler
 )
 
