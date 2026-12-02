@@ -1,3 +1,5 @@
+import { logger } from '../middleware/logger'
+
 const DEFAULT_HASURA_ENDPOINT  = 'http://graphql-engine:8080/v1/graphql'
 const DEFAULT_HASURA_TIMEOUT_MS = 10_000
 
@@ -63,7 +65,7 @@ export function requireHasuraEventSecret(): void {
   if (process.env.NODE_ENV === 'production') {
     throw new Error(msg)
   }
-  console.warn(`${msg} — reconciliation endpoint is unauthenticated (non-production)`)
+  logger.warn('hasura.event_secret_missing', { reason: msg })
 }
 
 // ── Core request ───────────────────────────────────────────────────────────────
