@@ -33,6 +33,17 @@ jest.mock('../../../services/escrow.service', () => ({
   isEscrowParty: jest.fn(),
 }))
 
+jest.mock('../../../middleware/auth.middleware', () => ({
+  authMiddleware: (
+    req: import('express').Request,
+    _res: import('express').Response,
+    next: import('express').NextFunction
+  ) => {
+    req.context = { uid: 'user-1', tenantId: 'tenant-test', roles: ['guest'] }
+    next()
+  },
+}))
+
 const mockedHelper = confirmationService.processHelperSubmission as jest.MockedFunction<
   typeof confirmationService.processHelperSubmission
 >
@@ -55,8 +66,8 @@ describe('POST /api/escrows/confirm-transaction', () => {
     app.use((req, _res, next) => {
       req.context = {
         uid: 'test-user-123',
-        tenantId: 'safetrust',
-        roles: [],
+        tenantId: 'tenant-test',
+        roles: ['guest'],
       }
       next()
     })
