@@ -337,7 +337,9 @@ file is generated compatibility output; edit the `.ts` source. Only
 
 Karate configuration and token helpers are also authored in TypeScript. The test
 image compiles them automatically. For a local Java runner, first run
-`npm --prefix webhook run build:karate` to generate Karate's required `.js` files.
+`npm --prefix webhook ci` to install webhook dependencies, then run
+`npm run build:karate` from the repository root to generate Karate's required `.js`
+files.
 Karate expects a function expression, so its compiler configuration omits a leading
 strict-mode directive while retaining strict TypeScript checks. Runtime payload
 validation and native-verifier fail-closed checks remain necessary.
