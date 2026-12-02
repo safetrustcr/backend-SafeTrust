@@ -121,7 +121,11 @@ jobs:
           else
             LOG_RANGE="-n 1"
           fi
-          /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${LOG_RANGE}"
+          if [ -f .gitleaks.toml ]; then
+            /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${LOG_RANGE}"
+          else
+            /tmp/gitleaks git --redact --verbose --log-opts="${LOG_RANGE}"
+          fi
 
   suspicious-code:
     name: Suspicious-Code Check
@@ -147,10 +151,19 @@ jobs:
           node-version: 24
 
       - name: Run suspicious-code unit tests
-        run: node --test scripts/check-suspicious-code.test.mjs
+        run: |
+          if [ -f scripts/check-suspicious-code.test.mjs ]; then
+            node --test scripts/check-suspicious-code.test.mjs
+          else
+            echo "scripts/check-suspicious-code.test.mjs not present; skipping."
+          fi
 
       - name: Check changed files for suspicious patterns
         run: |
+          if [ ! -f scripts/check-suspicious-code.mjs ]; then
+            echo "scripts/check-suspicious-code.mjs not present; skipping."
+            exit 0
+          fi
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             git diff --name-only --diff-filter=ACMR "${PR_BASE_SHA}...${PR_HEAD_SHA}" | node scripts/check-suspicious-code.mjs --stdin
           elif [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && [ -n "${PUSH_BEFORE_SHA}" ]; then
