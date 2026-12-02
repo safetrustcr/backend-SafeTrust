@@ -109,7 +109,8 @@ services:
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: ${HASURA_GRAPHQL_ENABLED_LOG_TYPES:-startup, http-log, webhook-log, websocket-log}
       HASURA_GRAPHQL_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env or the environment}
       HASURA_GRAPHQL_JWT_SECRET: ${HASURA_GRAPHQL_JWT_SECRET}
-      WEBHOOK_URL: ${WEBHOOK_URL:-http://safetrust-webhook:3000}
+      HASURA_EVENT_SECRET: ${HASURA_EVENT_SECRET:?HASURA_EVENT_SECRET must be set in .env or the environment}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://safetrust-webhook:${WEBHOOK_PORT:-3000}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -184,6 +185,9 @@ services:
       POSTGRES_SSL_CA_FILE: ${POSTGRES_SSL_CA_FILE:-}
       POSTGRES_SSL_ALLOW_DISABLE_HOSTS: ${POSTGRES_SSL_ALLOW_DISABLE_HOSTS:-}
       HASURA_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env or the environment}
+      # Shared secret the Hasura reconciliation cron trigger sends as
+      # `x-hasura-event-secret`; the webhook checks it on every call.
+      HASURA_EVENT_SECRET: ${HASURA_EVENT_SECRET:?HASURA_EVENT_SECRET must be set in .env or the environment}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
       FIREBASE_CLIENT_EMAIL: ${FIREBASE_CLIENT_EMAIL:-}
       FIREBASE_PRIVATE_KEY: ${FIREBASE_PRIVATE_KEY:-}

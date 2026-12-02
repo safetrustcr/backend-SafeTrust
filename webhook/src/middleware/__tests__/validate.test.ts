@@ -128,6 +128,28 @@ describe('request validation middleware', () => {
     expect(queryResponse.body).toEqual({ page: '2', limit: '10' })
   })
 
+  it('rejects impossible apartment calendar dates before the handler', () => {
+    const result = apartmentListQuerySchema.safeParse({
+      checkIn: '2026-02-30',
+      checkOut: '2026-03-02',
+    })
+
+    expect(result.success).toBe(false)
+  })
+
+  it('bounds reservation offsets and derived page offsets', () => {
+    expect(reservationListQuerySchema.safeParse({
+      offset: '9007199254740992',
+    }).success).toBe(false)
+    expect(reservationListQuerySchema.safeParse({
+      page: '9007199254740992',
+    }).success).toBe(false)
+    expect(reservationListQuerySchema.safeParse({
+      offset: '50',
+      page: '2',
+    }).success).toBe(true)
+  })
+
   it('mounts reservation creation validation before the handler', async () => {
     const app = express()
     app.use(express.json())
@@ -212,6 +234,18 @@ describe('request validation middleware', () => {
     })
 
     expect(result.success).toBe(true)
+  })
+
+  it('measures escrow claim body bounds in Unicode code points', () => {
+    const parseClaim = (body: string) => createEscrowClaimSchema.safeParse({
+      body,
+      clientOpId: '00000000-0000-0000-0000-000000000001',
+    })
+
+    expect(parseClaim('😀'.repeat(5)).success).toBe(false)
+    expect(parseClaim('😀'.repeat(1001)).success).toBe(true)
+    expect(parseClaim('😀'.repeat(2000)).success).toBe(true)
+    expect(parseClaim('😀'.repeat(2001)).success).toBe(false)
   })
 
   it('rejects invalid calendar dates in timestamp inputs', () => {

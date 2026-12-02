@@ -276,6 +276,24 @@ describe('reconciliation.service', () => {
       expect(result).toEqual(['stale_old'])
     })
 
+    it('passes a non-default tenant through to findStaleEscrows', async () => {
+      jest
+
+        .spyOn(reconciliationRepository, 'findStaleEscrows')
+
+        .mockResolvedValueOnce(['hotel_stale'])
+
+
+      const result = await detectStaleEscrows(7, 'hotel_industry')
+
+      expect(reconciliationRepository.findStaleEscrows).toHaveBeenCalledWith(
+        7,
+        'hotel_industry'
+      )
+
+      expect(result).toEqual(['hotel_stale'])
+    })
+
     it('handles empty stale list', async () => {
       jest
 

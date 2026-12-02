@@ -8,6 +8,19 @@ const positiveNumber = z.union([z.number(), z.string()]).refine((value) => {
 }, 'Must be a positive number')
 const uuid = z.string().uuid()
 const databaseUuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+const MAX_SAFE_OFFSET = Number.MAX_SAFE_INTEGER
+const MAX_RESERVATION_LIMIT = 100
+
+function isValidCalendarDate(value: string): boolean {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  return month >= 1 && month <= 12 &&
+    day >= 1 &&
+    day <= new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
 
 export const emptyBodySchema = z.object({}).passthrough().optional()
 
@@ -50,8 +63,106 @@ const apartmentListQuerySchema = z.object({
   path: ['limit'],
   message: 'Must be 100 or less',
 })
+.refine(
+  (query) => query.checkIn === undefined || isValidCalendarDate(query.checkIn),
+  {
+    path: ['checkIn'],
+    message: 'Must be a valid calendar date',
+  }
+)
+.refine(
+  (query) => query.checkOut === undefined || isValidCalendarDate(query.checkOut),
+  {
+    path: ['checkOut'],
+    message: 'Must be a valid calendar date',
+  }
+)
+.refine(
+  (query) =>
+    (query.checkIn === undefined && query.checkOut === undefined) ||
+    (query.checkIn !== undefined &&
+      query.checkOut !== undefined &&
+      isValidCalendarDate(query.checkIn) &&
+      isValidCalendarDate(query.checkOut) &&
+      query.checkOut > query.checkIn),
+  {
+    path: ['checkIn'],
+    message: 'Both dates must use YYYY-MM-DD and checkOut must be after checkIn',
+  }
+)
 export { apartmentListQuerySchema }
 export type ApartmentListQuery = z.infer<typeof apartmentListQuerySchema>
+
+const futureDateQuery = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const [year, month, day] = value.split('-').map(Number)
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  const validCalendarDate = parsed.getUTCFullYear() === year
+    && parsed.getUTCMonth() === month - 1
+    && parsed.getUTCDate() === day
+  return validCalendarDate && value > new Date().toISOString().slice(0, 10)
+}, 'Must be a valid future date')
+
+const MAX_DATABASE_INTEGER = 2_147_483_647
+const isDatabaseInteger = (value: number): boolean =>
+  Number.isSafeInteger(value) && value <= MAX_DATABASE_INTEGER
+
+const positiveIntegerQuery = z.union([
+  z.string().regex(/^[1-9]\d*$/).transform(Number),
+  z.number().int().positive(),
+])
+  .refine(isDatabaseInteger, 'Must be a 32-bit integer')
+
+function validatePropertyDateRange(
+  checkIn: string,
+  checkOut: string,
+  context: z.RefinementCtx
+): void {
+  if (checkOut <= checkIn) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['check_out'],
+      message: 'Must be after check_in',
+    })
+  }
+}
+
+export const propertySearchQuerySchema = z.object({
+  guests: positiveIntegerQuery,
+  location: z.string().trim().min(1).optional(),
+  min_bedrooms: z.union([
+    z.string().regex(/^[1-9]\d*$/).transform(Number),
+    z.number().int().positive(),
+  ]).refine(isDatabaseInteger, 'Must be a 32-bit integer').optional(),
+  max_price: z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/).optional(),
+  page: positiveIntegerQuery.default(1),
+  limit: positiveIntegerQuery.refine((value) => value <= 50, 'Must be 50 or less').default(20),
+  check_in: futureDateQuery,
+  check_out: futureDateQuery,
+}).superRefine((query, context) => {
+  validatePropertyDateRange(query.check_in, query.check_out, context)
+  const offset = (query.page - 1) * query.limit
+  if (!Number.isSafeInteger(offset) || offset + query.limit + 1 > 2147483647) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['page'],
+      message: 'Requested page is too large',
+    })
+  }
+})
+export type PropertySearchQuery = z.infer<typeof propertySearchQuerySchema>
+
+export const propertyAvailabilityQuerySchema = z.object({
+  guests: positiveIntegerQuery,
+  check_in: futureDateQuery,
+  check_out: futureDateQuery,
+}).superRefine((query, context) => {
+  validatePropertyDateRange(query.check_in, query.check_out, context)
+})
+export type PropertyAvailabilityQuery = z.infer<typeof propertyAvailabilityQuerySchema>
+
+export const propertyAvailabilityParamsSchema = z.object({
+  id: databaseUuid,
+})
 
 export const createApartmentSchema = z.object({
   name: nonEmptyString,
@@ -145,6 +256,32 @@ export const reservationListQuerySchema = z.object({
   limit: z.string().regex(/^[1-9]\d*$/).optional(),
   offset: z.string().regex(/^\d+$/).optional(),
   page: z.string().regex(/^[1-9]\d*$/).optional(),
+}).superRefine((query, context) => {
+  if (query.offset !== undefined) {
+    const parsedOffset = Number(query.offset)
+    if (!Number.isSafeInteger(parsedOffset) || parsedOffset > MAX_SAFE_OFFSET) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['offset'],
+        message: 'Must be a non-negative safe integer',
+      })
+    }
+  }
+
+  if (query.page !== undefined && query.offset === undefined) {
+    const parsedPage = Number(query.page)
+    const requestedLimit = query.limit === undefined
+      ? 50
+      : Math.min(Number(query.limit), MAX_RESERVATION_LIMIT)
+    const derivedOffset = (parsedPage - 1) * requestedLimit
+    if (!Number.isSafeInteger(derivedOffset) || derivedOffset > MAX_SAFE_OFFSET) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['page'],
+        message: 'Derived offset must be a non-negative safe integer',
+      })
+    }
+  }
 })
 export type ReservationListQuery = z.infer<typeof reservationListQuerySchema>
 
@@ -154,7 +291,10 @@ export const cancelReservationSchema = z.object({
 export type CancelReservationBody = z.infer<typeof cancelReservationSchema>
 
 export const createEscrowClaimSchema = z.object({
-  body: z.string().trim().min(10).max(2000),
+  body: z.string().trim().refine((text) => {
+    const length = Array.from(text).length
+    return length >= 10 && length <= 2000
+  }, 'Must contain between 10 and 2000 characters'),
   clientOpId: databaseUuid,
 }).passthrough()
 export type CreateEscrowClaimBody = z.infer<typeof createEscrowClaimSchema>
@@ -171,6 +311,7 @@ const initializeEscrowBaseSchema = z.object({
   escrow_type: z.enum(['single_release', 'multi_release']),
   asset_code: z.string().optional(),
   asset_issuer: z.string().nullable().optional(),
+  reservation_id: z.string().nullable().optional(),
   booking_id: z.string().nullable().optional(),
   room_id: z.string().nullable().optional(),
   hotel_id: z.string().nullable().optional(),
