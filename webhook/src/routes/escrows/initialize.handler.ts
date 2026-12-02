@@ -21,15 +21,14 @@ export const initializeEscrowHandler = async (
   }
 
   const callerUserId = (req as any).user?.uid || (req as any).user?.id;
-  const isServerAgent = Boolean((req as any).isAgent);
-  const hasPaymentSignature = Boolean(req.headers?.['payment-signature']);
-
-  if (!callerUserId && !isServerAgent && !hasPaymentSignature) {
+  if (!callerUserId) {
     throw new AuthError('Authentication required: caller identity must be verified');
   }
 
-  const context = callerUserId || isServerAgent ? { callerUserId, isServerAgent } : undefined;
-  const result = await initializeEscrowService(req.body, getPlatformTenantId(), context);
+  const result = await initializeEscrowService(req.body, getPlatformTenantId(), {
+    callerUserId,
+    isServerAgent: false,
+  });
 
   if (result.isDuplicate) {
     return duplicate(res, result.eventId);

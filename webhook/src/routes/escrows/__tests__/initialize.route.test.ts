@@ -5,6 +5,17 @@ import { setX402ResourceServer, buildX402ResourceServer } from '../../../config/
 import { errorHandler } from '../../../middleware/error-handler'
 import { FacilitatorClient } from '@x402/core/server'
 
+jest.mock('../../../middleware/auth.middleware', () => ({
+  authMiddleware: jest.fn((req, res, next) => {
+    if (!req.headers.authorization) {
+      res.status(401).json({ error: 'Unauthorized' })
+      return
+    }
+    req.user = { uid: 'guest-user-1', role: 'guest', roles: ['guest'] }
+    next()
+  }),
+}))
+
 jest.mock('../../../services/escrow.service', () => ({
   EscrowValidationError: class EscrowValidationError extends Error {
     constructor(message: string, readonly statusCode = 400) {
@@ -183,6 +194,7 @@ describe('initialize.route with official x402 payment gate', () => {
 
       const res = await request(app)
         .post('/api/escrows/initialize')
+        .set('Authorization', 'Bearer test-token')
         .set('payment-signature', validPaymentPayload)
         .send(validEscrowBody)
 
@@ -195,6 +207,31 @@ describe('initialize.route with official x402 payment gate', () => {
       const receipt = JSON.parse(rawReceipt)
       expect(receipt.success).toBe(true)
       expect(receipt.transaction).toBe('0xmockedstellarsettletx123')
+    })
+
+    it('rejects valid v2 PAYMENT-SIGNATURE without an authenticated Firebase guest', async () => {
+      const unpaidRes = await request(app).post('/api/escrows/initialize').send({})
+      const paymentRequired = JSON.parse(
+        Buffer.from(unpaidRes.headers['payment-required'], 'base64').toString('utf8')
+      )
+      const accepted = paymentRequired.accepts[0]
+
+      const validPaymentPayload = Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted,
+          payload: { transaction: 'AAAA...signed-soroban-auth' },
+        })
+      ).toString('base64')
+
+      const res = await request(app)
+        .post('/api/escrows/initialize')
+        .set('payment-signature', validPaymentPayload)
+        .send(validEscrowBody)
+
+      expect(mockClient.verify).toHaveBeenCalled()
+      expect(mockClient.settle).not.toHaveBeenCalled()
+      expect(res.status).toBe(401)
     })
 
     it('does not trust legacy x-payment on the paid path and requires PAYMENT-SIGNATURE', async () => {
@@ -235,6 +272,7 @@ describe('initialize.route with official x402 payment gate', () => {
 
       const res = await request(app)
         .post('/api/escrows/initialize')
+        .set('Authorization', 'Bearer test-token')
         .set('payment-signature', paymentPayload)
         .send(validEscrowBody)
 
@@ -270,6 +308,7 @@ describe('initialize.route with official x402 payment gate', () => {
 
       const res = await request(app)
         .post('/api/escrows/initialize')
+        .set('Authorization', 'Bearer test-token')
         .set('payment-signature', paymentPayload)
         .send(validEscrowBody)
 

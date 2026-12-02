@@ -370,14 +370,18 @@ export async function initializeEscrow(
     return { isDuplicate: true, eventId };
   }
 
-  const reservationId = payload.reservation_id ?? payload.booking_metadata?.reservation_id;
-  if (context?.callerUserId && !context.isServerAgent && !reservationId) {
-    throw new EscrowValidationError('reservation_id is required for guest escrow initialization');
+  if (!context?.callerUserId || context.isServerAgent) {
+    throw new EscrowValidationError(
+      'Authenticated guest caller context is required for escrow initialization'
+    );
   }
 
-  const escrowTenantId = reservationId
-    ? await resolveReservationTenant(reservationId, tenantId)
-    : tenantId;
+  const reservationId = payload.reservation_id ?? payload.booking_metadata?.reservation_id;
+  if (!reservationId) {
+    throw new EscrowValidationError('reservation_id is required for escrow initialization');
+  }
+
+  const escrowTenantId = await resolveReservationTenant(reservationId, tenantId);
 
   const escrow = await persistEscrow(payload, escrowTenantId);
 
@@ -389,98 +393,96 @@ export async function initializeEscrow(
     );
   }
 
-  if (reservationId) {
-    const reservationData = await getReservationVerificationData(reservationId);
-    if (reservationData) {
-      const meta = (escrow.escrowMetadata ?? payload.raw ?? {}) as Record<string, unknown>;
-      const bookingMeta = (meta.booking_metadata as Record<string, unknown> | undefined) ?? {};
-      const metaEngagementId = typeof meta.engagementId === 'string' ? meta.engagementId.trim() : '';
-      const metaEngagement_id = typeof meta.engagement_id === 'string' ? meta.engagement_id.trim() : '';
-      const metaReservationId = typeof meta.reservation_id === 'string' ? meta.reservation_id.trim() : '';
-      const bookingResId = typeof bookingMeta.reservation_id === 'string' ? bookingMeta.reservation_id.trim() : '';
+  const reservationData = await getReservationVerificationData(reservationId);
+  if (!reservationData) {
+    throw new ReservationNotFoundError(reservationId);
+  }
 
-      const identifiers = [metaEngagementId, metaEngagement_id, metaReservationId, bookingResId].filter(
-        (id) => Boolean(id)
-      );
+  const meta = (escrow.escrowMetadata ?? payload.raw ?? {}) as Record<string, unknown>;
+  const bookingMeta = (meta.booking_metadata as Record<string, unknown> | undefined) ?? {};
+  const metaEngagementId = typeof meta.engagementId === 'string' ? meta.engagementId.trim() : '';
+  const metaEngagement_id = typeof meta.engagement_id === 'string' ? meta.engagement_id.trim() : '';
+  const metaReservationId = typeof meta.reservation_id === 'string' ? meta.reservation_id.trim() : '';
+  const bookingResId = typeof bookingMeta.reservation_id === 'string' ? bookingMeta.reservation_id.trim() : '';
 
-      if (new Set(identifiers).size > 1) {
-        throw new EscrowValidationError('Conflicting engagement identifiers in metadata');
-      }
+  const identifiers = [metaEngagementId, metaEngagement_id, metaReservationId, bookingResId].filter(
+    (id) => Boolean(id)
+  );
 
-      const authoritativeEngagementId = identifiers[0] || null;
+  if (new Set(identifiers).size > 1) {
+    throw new EscrowValidationError('Conflicting engagement identifiers in metadata');
+  }
 
-      // Verify the persisted escrow record before linking to reservation
-      const verification = verifyEscrowForReservation(
-        {
-          id: escrow.id,
-          contract_id: escrow.contractId,
-          amount: escrow.amount ?? payload.amount,
-          marker: escrow.marker ?? payload.marker,
-          approver: escrow.approver ?? payload.approver,
-          releaser: escrow.releaser ?? payload.releaser,
-          resolver: escrow.resolver ?? null,
-          asset_code: escrow.assetCode ?? payload.asset_code,
-          asset_issuer: escrow.assetIssuer ?? payload.asset_issuer,
-          token_contract_id:
-            (meta.token_contract_id as string | undefined) ??
-            (meta.tokenContractId as string | undefined) ??
-            (payload.raw as any)?.token_contract_id ??
-            (payload.raw as any)?.tokenContractId ??
-            null,
-          engagementId: authoritativeEngagementId,
-        },
-        reservationData,
-        context
-      );
+  const authoritativeEngagementId = identifiers[0] || null;
 
-      if (!verification.valid) {
-        await recordEscrowVerificationEvent({
-          escrowId: escrow.id,
-          reservationId,
-          contractId: escrow.contractId,
-          result: 'mismatch',
-          mismatches: verification.mismatches,
-          tenantId: escrowTenantId,
-        });
+  // Verify the persisted escrow record before linking to reservation
+  const verification = verifyEscrowForReservation(
+    {
+      id: escrow.id,
+      contract_id: escrow.contractId,
+      amount: escrow.amount ?? payload.amount,
+      marker: escrow.marker ?? payload.marker,
+      approver: escrow.approver ?? payload.approver,
+      releaser: escrow.releaser ?? payload.releaser,
+      resolver: escrow.resolver ?? null,
+      asset_code: escrow.assetCode ?? payload.asset_code,
+      asset_issuer: escrow.assetIssuer ?? payload.asset_issuer,
+      token_contract_id:
+        (meta.token_contract_id as string | undefined) ??
+        (meta.tokenContractId as string | undefined) ??
+        (payload.raw as any)?.token_contract_id ??
+        (payload.raw as any)?.tokenContractId ??
+        null,
+      engagementId: authoritativeEngagementId,
+    },
+    reservationData,
+    context
+  );
 
-        // Mark untrusted and emit operator alert for data mismatches (leave caller auth failures unchanged)
-        const isCallerAuthOnly = verification.mismatches.every((m) =>
-          m.includes('is not the reservation guest')
-        );
-        if (!isCallerAuthOnly) {
-          console.error('[escrow.service] OPERATOR ALERT: Escrow data mismatches reservation, marking untrusted', {
-            contractId: escrow.contractId,
-            escrowId: escrow.id,
-            reservationId,
-            mismatches: verification.mismatches,
-          });
-          await markEscrowUntrusted(
-            escrow.contractId,
-            `Initialization verification failed: ${verification.mismatches.join('; ')}`,
-            escrowTenantId
-          );
-        }
-
-        throw new EscrowValidationError(
-          `Escrow verification failed for reservation ${reservationId}: ${verification.mismatches.join('; ')}`
-        );
-      }
-    } else if (context?.callerUserId && !context.isServerAgent) {
-      throw new ReservationNotFoundError(reservationId);
-    }
-
-    if (reservationData?.status !== 'escrow_created' || reservationData?.escrow_id !== escrow.id) {
-      await linkReservationToEscrow(reservationId, escrow.id, escrowTenantId);
-    }
+  if (!verification.valid) {
     await recordEscrowVerificationEvent({
       escrowId: escrow.id,
       reservationId,
       contractId: escrow.contractId,
-      result: 'valid',
-      mismatches: [],
+      result: 'mismatch',
+      mismatches: verification.mismatches,
       tenantId: escrowTenantId,
     });
+
+    // Mark untrusted and emit operator alert for data mismatches (leave caller auth failures unchanged)
+    const isCallerAuthOnly = verification.mismatches.every((m) =>
+      m.includes('is not the reservation guest')
+    );
+    if (!isCallerAuthOnly) {
+      logger.error('escrow.verification.operator_alert_untrusted', {
+        contractId: escrow.contractId,
+        escrowId: escrow.id,
+        reservationId,
+        mismatches: verification.mismatches,
+      });
+      await markEscrowUntrusted(
+        escrow.contractId,
+        `Initialization verification failed: ${verification.mismatches.join('; ')}`,
+        escrowTenantId
+      );
+    }
+
+    throw new EscrowValidationError(
+      `Escrow verification failed for reservation ${reservationId}: ${verification.mismatches.join('; ')}`
+    );
   }
+
+  if (reservationData.status !== 'escrow_created' || reservationData.escrow_id !== escrow.id) {
+    await linkReservationToEscrow(reservationId, escrow.id, escrowTenantId);
+  }
+  await recordEscrowVerificationEvent({
+    escrowId: escrow.id,
+    reservationId,
+    contractId: escrow.contractId,
+    result: 'valid',
+    mismatches: [],
+    tenantId: escrowTenantId,
+  });
 
   await markWebhookEventProcessed(eventId, tenantId);
 

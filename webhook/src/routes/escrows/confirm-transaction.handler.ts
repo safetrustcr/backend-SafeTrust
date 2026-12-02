@@ -33,6 +33,11 @@ export async function confirmTransactionHandler(
   req: Request<{}, {}, ConfirmTransactionPayload>,
   res: Response
 ): Promise<Response> {
+  const configuredNetwork = process.env.STELLAR_NETWORK?.trim().toLowerCase()
+  if (configuredNetwork && !['testnet', 'mainnet', 'public'].includes(configuredNetwork)) {
+    throw new ValidationError('network must be either "testnet" or "mainnet"')
+  }
+
   const serverNetwork = getStellarNetwork()
   if (req.body.network && req.body.network !== serverNetwork) {
     throw new ValidationError(

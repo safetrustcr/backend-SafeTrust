@@ -7,6 +7,7 @@
 
 import { amountToStroops } from '../lib/stellar-amounts'
 import { getStellarConfig } from '../config/stellar'
+import { logger } from '../middleware/logger'
 import { query, withTransaction } from './db'
 import type { PoolClient } from 'pg'
 
@@ -367,7 +368,7 @@ export async function recordEscrowVerificationEvent(
       await query(sql, values)
     } catch (err) {
       // If table doesn't exist yet (e.g. before migration), log error but don't break flow
-      console.error('[escrow-verification] Failed to record verification audit event:', err)
+      logger.error('escrow.verification_event.record_failed', { error: err })
     }
   }
 }

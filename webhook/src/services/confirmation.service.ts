@@ -21,6 +21,7 @@ import { getTransactionByHash } from '../clients/stellar.client'
 import { sendTransaction, updateIndexerFromTxHash } from '../clients/trustless-work.client'
 import { UpstreamError, UpstreamTimeoutError } from '../utils/upstream-errors'
 import { getPlatformTenantId } from '../config/tenant'
+import { logger } from '../middleware/logger'
 import {
   upsertRetryRecord,
   updateRetryRecordStatus,
@@ -285,9 +286,9 @@ export async function promoteEscrowStatus(
   txHash: string,
   network: StellarNetwork,
   tenantId: string = getPlatformTenantId()
-): Promise<void> {
+): Promise<boolean> {
   const runner = db.withTransaction ?? withTransaction
-  await runner(async (client) => {
+  return await runner(async (client) => {
     type EscrowRow = {
       id: string
       tenant_id: string
@@ -309,11 +310,12 @@ export async function promoteEscrowStatus(
           updated_at = NOW()
         WHERE contract_id = $3
           AND tenant_id = $4
+          AND status != 'untrusted'
         RETURNING id, tenant_id, contract_id, amount, marker, approver
         `,
         [txHash, network, escrowId, tenantId]
       )
-      escrowRow = result.rows[0]
+      escrowRow = result?.rows?.[0]
     } else if (action === 'fund') {
       const result = await client.query<EscrowRow>(
         `
@@ -326,13 +328,31 @@ export async function promoteEscrowStatus(
           updated_at = NOW()
         WHERE contract_id = $3
           AND tenant_id = $4
+          AND status != 'untrusted'
         RETURNING id, tenant_id, contract_id, amount, marker, approver
         `,
         [txHash, network, escrowId, tenantId]
       )
-      escrowRow = result.rows[0]
+      escrowRow = result?.rows?.[0]
     } else {
-      return
+      return false
+    }
+
+    const internalEscrowId = escrowRow?.id
+
+    if (!internalEscrowId) {
+      const checkRow = await client.query<{ id: string; status: string }>(
+        `SELECT id, status FROM safetrust.trustless_work_escrows WHERE contract_id = $1 AND tenant_id = $2`,
+        [escrowId, tenantId]
+      )
+      if (checkRow?.rows?.[0]?.status === 'untrusted') {
+        logger.warn('escrow.promote_status.untrusted_blocked', {
+          escrowId,
+          tenantId,
+          action,
+        })
+        return false
+      }
     }
 
     if (escrowRow) {
@@ -712,6 +732,7 @@ export async function processHelperSubmission(params: {
   action: EscrowAction
   network: StellarNetwork
   isTWGenerated?: boolean
+  expectedSourceAccounts?: string[]
   tenantId?: string
 }): Promise<ConfirmationResult> {
   const { signedXdr, escrowId, action, network, tenantId = getPlatformTenantId() } = params

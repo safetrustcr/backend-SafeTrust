@@ -1,5 +1,6 @@
 import 'dotenv/config'
 import { initializeFirebaseAdmin } from './config/firebase-admin'
+import { validateStellarConfig } from './config/stellar'
 import { logger } from './middleware/logger'
 
 try {
@@ -12,7 +13,7 @@ try {
 const stellarValidation = validateStellarConfig()
 if (!stellarValidation.valid) {
   for (const err of stellarValidation.errors) {
-    console.error(`❌ Stellar Config Error: ${err}`)
+    logger.error('server.stellar_config.invalid', { error: err })
   }
   process.exit(1)
 }

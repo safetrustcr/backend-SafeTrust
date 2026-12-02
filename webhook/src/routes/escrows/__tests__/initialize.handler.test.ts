@@ -76,6 +76,20 @@ describe('initializeEscrowHandler', () => {
     expect(initializeEscrow).not.toHaveBeenCalled();
   });
 
+  it('rejects payment-signature or agent-flagged calls without an authenticated Firebase guest', async () => {
+    const req = {
+      ...makeRequest({}, null),
+      isAgent: true,
+      headers: { 'payment-signature': 'base64-payload' },
+    };
+    const res = makeResponse();
+
+    await runHandler(initializeEscrowHandler, req, res);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(initializeEscrow).not.toHaveBeenCalled();
+  });
+
   it('responds with the duplicate event when the service detects a duplicate', async () => {
     initializeEscrow.mockResolvedValue({
       isDuplicate: true,
