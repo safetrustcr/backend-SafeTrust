@@ -1,17 +1,16 @@
 /**
- * @file scripts/audit-escrows.ts
+ * @file webhook/src/scripts/audit-escrows.ts
  * @description Repeatable escrow audit script for SafeTrust.
  *              Audits existing escrows against linked reservations, role wallets,
  *              amounts in stroops, assets, and records verification audit events.
  *
  * Usage:
- *   npx ts-node scripts/audit-escrows.ts
+ *   npm --prefix webhook run audit:escrows
  */
 
 import { Pool } from 'pg'
-import { verifyEscrowForReservation } from '../webhook/src/services/escrow-verification'
-import { amountToStroops } from '../webhook/src/lib/stellar-amounts'
-import { getStellarConfig } from '../webhook/src/config/stellar'
+import { verifyEscrowForReservation } from '../services/escrow-verification'
+import { getStellarConfig } from '../config/stellar'
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/safetrust',
@@ -29,6 +28,15 @@ export interface AuditReport {
     valid: boolean
     mismatches: string[]
   }>
+}
+
+export function isMissingAuditTableError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === '42P01'
+  )
 }
 
 export async function runEscrowAudit(): Promise<AuditReport> {
@@ -185,8 +193,13 @@ export async function runEscrowAudit(): Promise<AuditReport> {
               JSON.stringify(verification.mismatches),
             ]
           )
-        } catch {
-          // Continue if table not initialized
+        } catch (error) {
+          if (!isMissingAuditTableError(error)) {
+            throw error
+          }
+          console.warn(
+            '[audit-escrows] Audit event table is not initialized; mismatch event was not recorded.'
+          )
         }
       }
     }

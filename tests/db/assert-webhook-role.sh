@@ -57,6 +57,35 @@ expect_denied "COPY … FROM PROGRAM" "COPY safetrust.users FROM PROGRAM 'true';
 # The DML it actually needs still works.
 expect_allowed "read safetrust.users" "SELECT count(*) FROM safetrust.users;"
 
+# Tenant databases are not connectable or temporary-workspace targets for PUBLIC.
+tenant_scope="$(psql -X -tA -v ON_ERROR_STOP=1 -c "
+    SELECT
+        NOT EXISTS (
+            SELECT 1
+            FROM pg_database AS db
+            CROSS JOIN LATERAL aclexplode(
+                COALESCE(db.datacl, acldefault('d', db.datdba))
+            ) AS privilege
+            WHERE db.datname IN ('safetrust', 'hotel_industry')
+              AND privilege.grantee = 0
+              AND privilege.privilege_type IN ('CONNECT', 'TEMPORARY')
+        )
+        AND has_database_privilege('hasura', 'safetrust', 'CONNECT')
+        AND has_database_privilege('webhook', 'safetrust', 'CONNECT')
+        AND has_database_privilege('hasura', 'hotel_industry', 'CONNECT')
+        AND has_database_privilege('webhook', 'hotel_industry', 'CONNECT')
+        AND NOT has_database_privilege('hasura_metadata', 'safetrust', 'CONNECT')
+        AND NOT has_database_privilege('hasura_metadata', 'hotel_industry', 'CONNECT')
+        AND NOT has_database_privilege('webhook', 'safetrust', 'TEMPORARY')
+        AND NOT has_database_privilege('webhook', 'hotel_industry', 'TEMPORARY')
+")"
+if [[ "$tenant_scope" == "t" ]]; then
+    echo "✅ tenant database connections are restricted to service roles"
+else
+    echo "❌ tenant database connection privileges are too broad or incomplete"
+    FAILED=1
+fi
+
 # Role flags.
 for role in hasura hasura_metadata webhook; do
     row="$(psql -X -tA -v ON_ERROR_STOP=1 -c \

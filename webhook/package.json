@@ -3,6 +3,7 @@
     "build": "tsc",
     "dev": "nodemon --exec ts-node src/index.ts",
     "start": "node dist/index.js",
+    "audit:escrows": "ts-node src/scripts/audit-escrows.ts",
     "type-check": "tsc --noEmit && tsc -p tsconfig.test.json && tsc -p ../tsconfig.crates.json --noEmit && tsc -p ../tests/karate/tsconfig.json --noEmit && tsc -p ../tests/karate/tsconfig.helpers.json --noEmit",
     "test": "jest",
     "test:ci": "jest --runInBand",

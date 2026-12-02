@@ -36,7 +36,7 @@ const DANGEROUS_SQL_PATTERNS = [
   { name: 'GRANT', regex: /\bGRANT\b/i },
   { name: 'ALTER ROLE', regex: /\bALTER\s+ROLE\b/i },
   { name: 'CREATE ROLE', regex: /\bCREATE\s+ROLE\b/i },
-  { name: 'COPY ... PROGRAM', regex: /\bCOPY\b[^\n;]*\bPROGRAM\b/i },
+  { name: 'COPY ... PROGRAM', regex: /\bCOPY\b[^;]*\bPROGRAM\b/i },
   { name: 'CREATE EXTENSION', regex: /\bCREATE\s+EXTENSION\b/i, allowInCreateExtensions: true },
   { name: 'DROP SCHEMA', regex: /\bDROP\s+SCHEMA\b/i },
 ];
@@ -49,35 +49,48 @@ function isBinaryContent(content) {
   return content.includes('\u0000');
 }
 
-function stripJsStringLiterals(line) {
+function stripJsStringLiterals(lines) {
   // Replace single-quoted, double-quoted, and template literals with spaces
   // so zero-width chars inside intentional string literals are ignored while
   // identifiers and comments remain checked.
-  let out = '';
-  let i = 0;
-  while (i < line.length) {
-    const ch = line[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      out += ' ';
-      i += 1;
-      while (i < line.length) {
-        if (line[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (line[i] === quote) {
-          i += 1;
-          break;
+  let quote = null;
+  let escaped = false;
+
+  return lines.map((line) => {
+    let out = '';
+    let i = 0;
+    while (i < line.length) {
+      const ch = line[i];
+      if (quote !== null) {
+        out += ' ';
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === quote) {
+          quote = null;
         }
         i += 1;
+        continue;
       }
-      continue;
+
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        out += ' ';
+      } else {
+        out += ch;
+      }
+      i += 1;
     }
-    out += ch;
-    i += 1;
-  }
-  return out;
+
+    if (quote !== '`' && quote !== null) {
+      if (!escaped) quote = null;
+      escaped = false;
+    } else if (quote === '`') {
+      escaped = false;
+    }
+    return out;
+  });
 }
 
 function stripSqlComments(line) {
@@ -117,6 +130,80 @@ function isCodeExecTarget(normPath) {
   );
 }
 
+function isSecurityReviewedLine(line) {
+  return /#\s*security-reviewed:\s*\S+/i.test(line);
+}
+
+function isStandaloneSecurityReviewMarker(line) {
+  return /^\s*#\s*security-reviewed:\s*\S+/i.test(line);
+}
+
+function checkDownloadChmodOperations(
+  normPath,
+  entries,
+  findings,
+  notices,
+  precedingLine = '',
+) {
+  const pendingDownloads = [];
+  let previousLine = precedingLine;
+
+  for (const entry of entries) {
+    if (entry.text.trim().startsWith('#')) {
+      previousLine = entry.text;
+      continue;
+    }
+
+    const operations = [];
+    const addOperations = (regex, type, priority) => {
+      const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
+      for (const match of entry.text.matchAll(new RegExp(regex.source, flags))) {
+        operations.push({ index: match.index, type, priority });
+      }
+    };
+
+    addOperations(DOWNLOAD_CMD_REGEX, 'download', 0);
+    addOperations(CHECKSUM_VERIFY_REGEX, 'checksum', 1);
+    addOperations(CHMOD_EXEC_REGEX, 'chmod', 2);
+    operations.sort((a, b) => a.index - b.index || a.priority - b.priority);
+
+    for (const operation of operations) {
+      if (operation.type === 'download') {
+        pendingDownloads.push({
+          checksumVerified: false,
+          reviewed:
+            isSecurityReviewedLine(entry.text) ||
+            isStandaloneSecurityReviewMarker(previousLine),
+        });
+      } else if (operation.type === 'checksum') {
+        const download = pendingDownloads[pendingDownloads.length - 1];
+        if (download) download.checksumVerified = true;
+      } else {
+        const download = pendingDownloads.pop();
+        if (!download || download.checksumVerified) continue;
+
+        if (
+          download.reviewed ||
+          isSecurityReviewedLine(entry.text) ||
+          isStandaloneSecurityReviewMarker(previousLine)
+        ) {
+          notices.push(
+            `${normPath}:${entry.lineNumber}: security-reviewed download chmod +x allowed`,
+          );
+        } else {
+          findings.push({
+            file: normPath,
+            line: entry.lineNumber,
+            rule: 'unchecked-download',
+            message: 'Download followed by chmod +x without checksum verification',
+          });
+        }
+      }
+    }
+    previousLine = entry.text;
+  }
+}
+
 function checkShellAndDockerDownloads(normPath, lines, findings, notices) {
   const isDockerfile = path.posix.basename(normPath).startsWith('Dockerfile');
 
@@ -144,11 +231,7 @@ function checkShellAndDockerDownloads(normPath, lines, findings, notices) {
     if (currentBlock) blocks.push(currentBlock);
 
     for (const block of blocks) {
-      const blockText = block.lines.map((l) => l.text).join('\n');
       const prevLine = block.startLine > 1 ? lines[block.startLine - 2] : '';
-      const hasReviewed =
-        /#\s*security-reviewed:\s*\S+/i.test(blockText) ||
-        /#\s*security-reviewed:\s*\S+/i.test(prevLine);
 
       for (const entry of block.lines) {
         if (PIPE_TO_SHELL_REGEX.test(entry.text)) {
@@ -169,38 +252,16 @@ function checkShellAndDockerDownloads(normPath, lines, findings, notices) {
         }
       }
 
-      if (
-        DOWNLOAD_CMD_REGEX.test(blockText) &&
-        CHMOD_EXEC_REGEX.test(blockText) &&
-        !CHECKSUM_VERIFY_REGEX.test(blockText)
-      ) {
-        if (hasReviewed) {
-          notices.push(`${normPath}:${block.startLine}: security-reviewed download chmod +x allowed`);
-        } else {
-          const chmodEntry = block.lines.find((l) => CHMOD_EXEC_REGEX.test(l.text));
-          findings.push({
-            file: normPath,
-            line: chmodEntry ? chmodEntry.lineNumber : block.startLine,
-            rule: 'unchecked-download',
-            message: 'Download followed by chmod +x without checksum verification',
-          });
-        }
-      }
+      checkDownloadChmodOperations(normPath, block.lines, findings, notices, prevLine);
     }
     return;
   }
 
   // Shell scripts in bin/, metadata/*.sh, start.sh
-  let sawDownload = false;
-  let sawChecksum = false;
-  let firstChmodLine = null;
-  let chmodReviewed = false;
-
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
     const lineNumber = idx + 1;
-    const trimmed = line.trim();
-    if (trimmed.startsWith('#')) continue;
+    if (line.trim().startsWith('#')) continue;
 
     if (PIPE_TO_SHELL_REGEX.test(line)) {
       if (/#\s*security-reviewed:\s*\S+/i.test(line)) {
@@ -214,64 +275,57 @@ function checkShellAndDockerDownloads(normPath, lines, findings, notices) {
         });
       }
     }
-
-    if (DOWNLOAD_CMD_REGEX.test(line)) sawDownload = true;
-    if (CHECKSUM_VERIFY_REGEX.test(line)) sawChecksum = true;
-    if (CHMOD_EXEC_REGEX.test(line) && firstChmodLine === null) {
-      firstChmodLine = lineNumber;
-      chmodReviewed = /#\s*security-reviewed:\s*\S+/i.test(line);
-    }
   }
 
-  if (sawDownload && firstChmodLine !== null && !sawChecksum) {
-    if (chmodReviewed) {
-      notices.push(`${normPath}:${firstChmodLine}: security-reviewed download chmod +x allowed`);
-    } else {
-      findings.push({
-        file: normPath,
-        line: firstChmodLine,
-        rule: 'unchecked-download',
-        message: 'Download followed by chmod +x without checksum verification',
-      });
-    }
-  }
+  checkDownloadChmodOperations(
+    normPath,
+    lines.map((text, idx) => ({ lineNumber: idx + 1, text })),
+    findings,
+    notices,
+  );
 }
 
 function checkHasuraPermissions(normPath, lines, findings, notices) {
-  let currentRole = null;
-  let roleIndent = -1;
-
   for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx];
-    const lineNumber = idx + 1;
-    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    const itemStart = lines[idx].match(/^(\s*)-\s+/);
+    if (!itemStart) continue;
 
-    const indent = line.match(/^(\s*)/)[1].length;
-    const roleMatch = line.match(/^\s*(?:-\s*)?role:\s*['"]?([A-Za-z0-9_.-]+)['"]?\s*(?:#.*)?$/);
-    if (roleMatch) {
-      currentRole = roleMatch[1];
-      roleIndent = indent;
-      continue;
+    const itemIndent = itemStart[1].length;
+    let itemEnd = idx + 1;
+    while (itemEnd < lines.length) {
+      const line = lines[itemEnd];
+      if (/^\s*(?:#.*)?$/.test(line)) {
+        itemEnd += 1;
+        continue;
+      }
+      const indent = line.match(/^(\s*)/)[1].length;
+      if (indent < itemIndent || (indent === itemIndent && /^\s*-\s+/.test(line))) {
+        break;
+      }
+      itemEnd += 1;
     }
 
-    // Reset current role if indentation moves out of the role block.
-    if (currentRole !== null && indent < roleIndent) {
-      currentRole = null;
-      roleIndent = -1;
-    }
+    const roleMatch = lines
+      .slice(idx, itemEnd)
+      .map((line) =>
+        line.match(/^\s*(?:-\s*)?role:\s*['"]?([A-Za-z0-9_.-]+)['"]?\s*(?:#.*)?$/),
+      )
+      .find(Boolean);
+    if (!roleMatch || roleMatch[1] === 'admin') continue;
 
-    if (currentRole && currentRole !== 'admin') {
+    for (let entryLine = idx; entryLine < itemEnd; entryLine += 1) {
+      const line = lines[entryLine];
       if (/^\s*(?:filter|check):\s*\{\s*\}/.test(line)) {
         if (/#\s*security-reviewed:\s*\S+/i.test(line)) {
           notices.push(
-            `${normPath}:${lineNumber}: security-reviewed empty permission for role "${currentRole}" allowed`,
+            `${normPath}:${entryLine + 1}: security-reviewed empty permission for role "${roleMatch[1]}" allowed`,
           );
         } else {
           findings.push({
             file: normPath,
-            line: lineNumber,
+            line: entryLine + 1,
             rule: 'hasura-empty-permission',
-            message: `Non-admin role "${currentRole}" uses empty permission ({})`,
+            message: `Non-admin role "${roleMatch[1]}" uses empty permission ({})`,
           });
         }
       }
@@ -299,6 +353,7 @@ export function checkFileContent(filePath, content) {
   const isJsTs = JS_TS_EXTS.has(ext);
   const isStrictZeroWidth = STRICT_ZERO_WIDTH_EXTS.has(ext);
   const checkCodeExec = isCodeExecTarget(normPath);
+  const jsCodeLines = isJsTs ? stripJsStringLiterals(lines) : null;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
@@ -325,8 +380,7 @@ export function checkFileContent(filePath, content) {
         });
       }
     } else if (isJsTs) {
-      const stripped = stripJsStringLiterals(line);
-      if (ZERO_WIDTH_REGEX.test(stripped)) {
+      if (ZERO_WIDTH_REGEX.test(jsCodeLines[idx])) {
         findings.push({
           file: normPath,
           line: lineNumber,
@@ -384,28 +438,31 @@ export function checkFileContent(filePath, content) {
   // 7. Dangerous SQL in migrations/**/*.sql
   if (normPath.startsWith('migrations/') && ext === '.sql') {
     const isCreateExtMigration = /_create_[a-z0-9_]*extensions?(\/|$)/.test(normPath);
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const rawLine = lines[idx];
-      const lineNumber = idx + 1;
-      const sqlOnly = stripSqlComments(rawLine);
-      if (!sqlOnly.trim()) continue;
+    const sqlText = lines.map((line) => stripSqlComments(line)).join('\n');
+    for (const rule of DANGEROUS_SQL_PATTERNS) {
+      if (rule.allowInCreateExtensions && isCreateExtMigration) continue;
+      const regex = new RegExp(rule.regex.source, `${rule.regex.flags}g`);
+      for (const match of sqlText.matchAll(regex)) {
+        const startOffset = match.index;
+        const endOffset = startOffset + match[0].length;
+        const lineNumber = sqlText.slice(0, startOffset).split('\n').length;
+        const endLineNumber = sqlText.slice(0, endOffset).split('\n').length;
+        const reviewMatch = lines
+          .slice(lineNumber - 1, endLineNumber)
+          .map((line) => line.match(/--\s*security-reviewed:\s*(.+)$/i))
+          .find(Boolean);
 
-      const reviewMatch = rawLine.match(/--\s*security-reviewed:\s*(.+)$/i);
-      for (const rule of DANGEROUS_SQL_PATTERNS) {
-        if (rule.allowInCreateExtensions && isCreateExtMigration) continue;
-        if (rule.regex.test(sqlOnly)) {
-          if (reviewMatch) {
-            notices.push(
-              `${normPath}:${lineNumber}: security-reviewed SQL (${rule.name}) — ${reviewMatch[1].trim()}`,
-            );
-          } else {
-            findings.push({
-              file: normPath,
-              line: lineNumber,
-              rule: 'dangerous-migration-sql',
-              message: `Disallowed migration SQL (${rule.name}) without "-- security-reviewed: <reason>"`,
-            });
-          }
+        if (reviewMatch) {
+          notices.push(
+            `${normPath}:${lineNumber}: security-reviewed SQL (${rule.name}) — ${reviewMatch[1].trim()}`,
+          );
+        } else {
+          findings.push({
+            file: normPath,
+            line: lineNumber,
+            rule: 'dangerous-migration-sql',
+            message: `Disallowed migration SQL (${rule.name}) without "-- security-reviewed: <reason>"`,
+          });
         }
       }
     }
