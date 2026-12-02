@@ -42,19 +42,5 @@ UPDATE hotel_industry.reservations SET updated_at = created_at + INTERVAL '1 hou
 UPDATE hotel_industry.reservations SET updated_at = created_at + INTERVAL '30 minutes'  WHERE reservation_status = 'CONFIRMED';
 UPDATE hotel_industry.reservations SET updated_at = created_at + INTERVAL '2 hours'     WHERE reservation_status = 'CANCELLED';
 
--- Link escrow transactions to reservations deterministically
-UPDATE hotel_industry.escrow_transactions
-SET reservation_id = '00000000-0000-4000-8000-000000000701'
-WHERE contract_id = 'contract-1';
-
-UPDATE hotel_industry.escrow_transactions
-SET reservation_id = '00000000-0000-4000-8000-000000000704'
-WHERE contract_id = 'contract-2';
-
-UPDATE hotel_industry.escrow_transactions
-SET reservation_id = '00000000-0000-4000-8000-000000000703'
-WHERE contract_id = 'contract-3';
-
-UPDATE hotel_industry.escrow_transactions
-SET reservation_id = '00000000-0000-4000-8000-000000000702'
-WHERE contract_id = 'contract-4';
+-- Escrows are linked to these reservations in 08_escrow_transactions.sql,
+-- which runs after this file and looks each one up by room, hotel and check-in.
