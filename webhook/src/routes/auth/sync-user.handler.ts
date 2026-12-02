@@ -5,6 +5,8 @@ import { syncUser } from '../../repositories/user.repository'
 import { syncClaims } from '../../services/claims'
 import { AuthError } from '../../utils/errors'
 
+const HASURA_CLAIMS_KEY = 'https://hasura.io/jwt/claims'
+
 /**
  * Compatibility & Reconciliation Policy:
  * Identity mapping decision: SafeTrust maps Firebase UID directly to `safetrust.users.id` (TEXT PRIMARY KEY)
@@ -36,7 +38,10 @@ export const syncUserHandler = async (
   }
 
   const user = await syncUser(uid, email)
-  const claimsUpdated = await syncClaims(user.id, { firebaseUid: user.firebase_uid })
+  const claimsUpdated = await syncClaims(user.id, {
+    firebaseUid: user.firebase_uid,
+    tokenClaims: req.user?.[HASURA_CLAIMS_KEY] ?? null,
+  })
 
   logger.info('auth.sync_user.succeeded', { uid: user.firebase_uid, claimsUpdated })
   return res.status(200).json({

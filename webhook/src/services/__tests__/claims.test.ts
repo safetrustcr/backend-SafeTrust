@@ -44,6 +44,7 @@ describe('syncClaims', () => {
     const updated = await syncClaims('db-user-1', { firebaseUid: 'firebase-uid-1' })
 
     expect(updated).toBe(true)
+    expect(lockQuery).toHaveBeenCalledWith("SET LOCAL lock_timeout = '5s'")
     expect(lockQuery).toHaveBeenCalledWith(
       'SELECT pg_advisory_xact_lock(hashtext($1))',
       ['claims-sync:db-user-1']
@@ -77,6 +78,21 @@ describe('syncClaims', () => {
     const updated = await syncClaims('db-user-1', { firebaseUid: 'firebase-uid-1' })
 
     expect(updated).toBe(false)
+    expect(setCustomUserClaims).not.toHaveBeenCalled()
+  })
+
+  it('signals a token refresh when stored claims are current but the token is stale', async () => {
+    ;(listUserRoles as jest.Mock).mockResolvedValue(['host'])
+    getUser.mockResolvedValue({
+      customClaims: claims('db-user-1', 'host', ['host', 'guest']),
+    })
+
+    const updated = await syncClaims('db-user-1', {
+      firebaseUid: 'firebase-uid-1',
+      tokenClaims: claims('db-user-1', 'guest', ['guest'])[CLAIMS_KEY],
+    })
+
+    expect(updated).toBe(true)
     expect(setCustomUserClaims).not.toHaveBeenCalled()
   })
 
@@ -119,12 +135,14 @@ describe('syncClaims', () => {
 
   it('waits for the per-user lock before reading roles or claims', async () => {
     let releaseLock: () => void = () => undefined
-    lockQuery.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
+    lockQuery.mockImplementation((sql: string) => {
+      if (sql === 'SELECT pg_advisory_xact_lock(hashtext($1))') {
+        return new Promise((resolve) => {
           releaseLock = () => resolve({ rows: [] })
         })
-    )
+      }
+      return Promise.resolve({ rows: [] })
+    })
 
     const pending = syncClaims('db-user-1', { firebaseUid: 'firebase-uid-1' })
     await new Promise((resolve) => setImmediate(resolve))
@@ -137,6 +155,36 @@ describe('syncClaims', () => {
 
     expect(listUserRoles).toHaveBeenCalled()
     expect(getUser).toHaveBeenCalled()
+  })
+
+  it('serializes concurrent syncs for the same user before acquiring a client', async () => {
+    let releaseTransaction: () => void = () => undefined
+    let transactionStarted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => {
+      transactionStarted = resolve
+    })
+
+    ;(withTransaction as jest.Mock).mockImplementationOnce(
+      (fn: (client: { query: typeof lockQuery }) => Promise<boolean>) => {
+        transactionStarted()
+        return new Promise((resolve) => {
+          releaseTransaction = () => resolve(fn({ query: lockQuery }))
+        })
+      }
+    )
+
+    const first = syncClaims('db-user-1', { firebaseUid: 'firebase-uid-1' })
+    await started
+
+    const second = syncClaims('db-user-1', { firebaseUid: 'firebase-uid-1' })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(withTransaction).toHaveBeenCalledTimes(1)
+
+    releaseTransaction()
+    await Promise.all([first, second])
+
+    expect(withTransaction).toHaveBeenCalledTimes(2)
   })
 
   it('skips Firebase when the admin app is not configured', async () => {

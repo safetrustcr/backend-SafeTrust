@@ -379,7 +379,7 @@ describe('public route boundary', () => {
       join(__dirname, '..', 'reconciliation', 'sync-escrows.route.ts'),
       'utf8'
     )
-    expect(declaredPaths(reconciliation)).toEqual(['/sync-escrows'])
+    expect(declaredPaths(reconciliation)).toEqual(['/sync-escrows', '/prune-retention'])
     expect(declaredPaths(routeSource('webhooks/sync-claims.route.ts'))).toEqual([
       '/sync-claims',
     ])

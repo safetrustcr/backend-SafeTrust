@@ -62,6 +62,7 @@ describe('auth/sync-user.handler', () => {
     expect(syncUser).toHaveBeenCalledWith('firebase-user-123', 'user@example.com')
     expect(syncClaims).toHaveBeenCalledWith('firebase-user-123', {
       firebaseUid: 'firebase-user-123',
+      tokenClaims: null,
     })
 
     expect(res.status).toHaveBeenCalledWith(200)
@@ -101,6 +102,7 @@ describe('auth/sync-user.handler', () => {
     expect(syncUser).toHaveBeenCalledWith('firebase-user-456', 'legacy@example.com')
     expect(syncClaims).toHaveBeenCalledWith('legacy-uuid-456', {
       firebaseUid: 'firebase-user-456',
+      tokenClaims: null,
     })
     expect(res.status).toHaveBeenCalledWith(200)
     expect(res.json).toHaveBeenCalledWith({
@@ -148,6 +150,44 @@ describe('auth/sync-user.handler', () => {
         last_seen: newUser.last_seen,
       },
     })
+  })
+
+  it('passes the caller token claims so stale tokens are detected', async () => {
+    ;(syncUser as jest.Mock).mockResolvedValueOnce({
+      id: 'stale-token-user',
+      firebase_uid: 'stale-token-user',
+      email: 'stale@example.com',
+    })
+    const tokenClaims = {
+      'x-hasura-default-role': 'guest',
+      'x-hasura-allowed-roles': ['guest'],
+      'x-hasura-user-id': 'stale-token-user',
+    }
+
+    const req = {
+      context: {
+        uid: 'stale-token-user',
+        tenantId: 'safetrust',
+        roles: ['guest'],
+      },
+      user: {
+        uid: 'stale-token-user',
+        role: 'guest',
+        roles: ['guest'],
+        'https://hasura.io/jwt/claims': tokenClaims,
+      },
+    } as unknown as AuthenticatedRequest
+    const res = makeResponse()
+
+    await runHandler(syncUserHandler, req, res)
+
+    expect(syncClaims).toHaveBeenCalledWith('stale-token-user', {
+      firebaseUid: 'stale-token-user',
+      tokenClaims,
+    })
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ claimsUpdated: true }),
+    )
   })
 
   it('reports claimsUpdated false when the claims did not change', async () => {
