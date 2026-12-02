@@ -236,6 +236,18 @@ describe('request validation middleware', () => {
     expect(result.success).toBe(true)
   })
 
+  it('measures escrow claim body bounds in Unicode code points', () => {
+    const parseClaim = (body: string) => createEscrowClaimSchema.safeParse({
+      body,
+      clientOpId: '00000000-0000-0000-0000-000000000001',
+    })
+
+    expect(parseClaim('😀'.repeat(5)).success).toBe(false)
+    expect(parseClaim('😀'.repeat(1001)).success).toBe(true)
+    expect(parseClaim('😀'.repeat(2000)).success).toBe(true)
+    expect(parseClaim('😀'.repeat(2001)).success).toBe(false)
+  })
+
   it('rejects invalid calendar dates in timestamp inputs', () => {
     const result = createBidRequestSchema.safeParse({
       apartment_id: '00000000-0000-0000-0000-000000000001',

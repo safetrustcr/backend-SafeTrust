@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { query, withTransaction } from '../services/db'
 import { ConflictError, NotFoundError, ForbiddenError, ValidationError } from '../utils/errors'
-import { calculateQuote } from '../services/quote'
+import { calculatePropertyQuote } from '../lib/property-quote'
 import { fetchEscrowsByContractIds } from '../lib/source-adapters/tw.adapter'
 import {
   normalizeIndexerEscrow,
@@ -130,8 +130,12 @@ export async function createHold(input: CreateHoldInput): Promise<HoldRow & { pr
       throw new ConflictError('Dates are not available', { code: 'dates_unavailable' })
     }
 
-    const quote = calculateQuote(apartment, input.checkIn, input.checkOut)
-    const priceTotal = quote.total
+    const quote = calculatePropertyQuote({
+      nightlyPrice: apartment.price,
+      warrantyDeposit: apartment.warranty_deposit,
+      checkIn: input.checkIn,
+      checkOut: input.checkOut,
+    })
 
     try {
       const inserted = await client.query<HoldRow>(
@@ -147,13 +151,13 @@ export async function createHold(input: CreateHoldInput): Promise<HoldRow & { pr
           input.checkIn,
           input.checkOut,
           input.guests,
-          priceTotal,
-          apartment.warranty_deposit,
+          quote.total,
+          quote.deposit,
           input.payerAddress ?? null,
           String(HOLD_DURATION_MS),
         ]
       )
-      return { ...inserted.rows[0], price_total: priceTotal }
+      return { ...inserted.rows[0], price_total: quote.total }
     } catch (error) {
       if ((error as { code?: string }).code === EXCLUSION_VIOLATION) {
         throw new ConflictError('Dates are not available', { code: 'dates_unavailable' })
