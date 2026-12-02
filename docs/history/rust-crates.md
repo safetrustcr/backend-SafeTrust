@@ -1,5 +1,7 @@
 # Rust crates in SafeTrust
 
+> **Historical.** No Rust code or Cargo workspace remains in this repository.
+
 No Rust crate remains. The last one, `x402-processor`, was replaced with the
 official `@x402/express`, `@x402/core`, and `@x402/stellar` packages in
 #767; x402 stays behind `X402_ENABLED=false` by default.

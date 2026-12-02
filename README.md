@@ -345,12 +345,6 @@ npm --prefix webhook test
 npm --prefix webhook run build
 ```
 
-The native-addon build helper (`crates/scripts/copy-native.ts`) is TypeScript.
-Run `npm --prefix webhook run build:tooling` before invoking its JavaScript entry
-point directly; `build:rust` and `test` do this automatically. The adjacent `.js`
-file is generated compatibility output; edit the `.ts` source. Only
-`x402-processor.test.ts` needs the Rust toolchain (`npm --prefix webhook run build:rust`).
-
 Karate configuration and token helpers are also authored in TypeScript. The test
 image compiles them automatically. For a local Java runner, first run
 `npm --prefix webhook ci` to install webhook dependencies, then run

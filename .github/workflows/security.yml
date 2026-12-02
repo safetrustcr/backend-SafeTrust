@@ -121,11 +121,14 @@ jobs:
           else
             LOG_RANGE="-n 1"
           fi
-          if [ -f .gitleaks.toml ]; then
-            /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${LOG_RANGE}"
-          else
-            /tmp/gitleaks git --redact --verbose --log-opts="${LOG_RANGE}"
+          # The allowlist is part of the check: without it the scan either
+          # flags documented test defaults or, if someone removes it, silently
+          # changes what is checked. A missing file fails the job.
+          if [ ! -f .gitleaks.toml ]; then
+            echo "::error file=.gitleaks.toml::.gitleaks.toml is missing; the secret scan needs it. Restore it instead of deleting it."
+            exit 1
           fi
+          /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${LOG_RANGE}"
 
   suspicious-code:
     name: Suspicious-Code Check
@@ -152,17 +155,17 @@ jobs:
 
       - name: Run suspicious-code unit tests
         run: |
-          if [ -f scripts/check-suspicious-code.test.mjs ]; then
-            node --test scripts/check-suspicious-code.test.mjs
-          else
-            echo "scripts/check-suspicious-code.test.mjs not present; skipping."
+          if [ ! -f scripts/check-suspicious-code.test.mjs ]; then
+            echo "::error file=scripts/check-suspicious-code.test.mjs::The suspicious-code tests are missing. Restore them instead of deleting them."
+            exit 1
           fi
+          node --test scripts/check-suspicious-code.test.mjs
 
       - name: Check changed files for suspicious patterns
         run: |
           if [ ! -f scripts/check-suspicious-code.mjs ]; then
-            echo "scripts/check-suspicious-code.mjs not present; skipping."
-            exit 0
+            echo "::error file=scripts/check-suspicious-code.mjs::The suspicious-code check is missing. Restore it instead of deleting it."
+            exit 1
           fi
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             git diff --name-only --diff-filter=ACMR "${PR_BASE_SHA}...${PR_HEAD_SHA}" | node scripts/check-suspicious-code.mjs --stdin

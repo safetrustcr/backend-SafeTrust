@@ -10,8 +10,7 @@
     "build": "npm --prefix webhook run build",
     "type-check": "npm --prefix webhook run type-check",
     "test": "npm --prefix webhook test",
-    "build:karate": "node webhook/node_modules/typescript/bin/tsc -p tests/karate/tsconfig.json && node webhook/node_modules/typescript/bin/tsc -p tests/karate/tsconfig.helpers.json",
-    "crates:clean": "node scripts/clean-crates.js"
+    "build:karate": "node webhook/node_modules/typescript/bin/tsc -p tests/karate/tsconfig.json && node webhook/node_modules/typescript/bin/tsc -p tests/karate/tsconfig.helpers.json"
   },
   "engines": {
     "node": ">=24.0.0"

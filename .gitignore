@@ -55,7 +55,7 @@ build/
 target/
 .gradle/
 
-# Neon native addon (platform-specific; rebuilt by npm run build:rust)
+# Native addons (none remain; keep any local build out of git)
 *.node
 
 # Python specific
@@ -89,11 +89,6 @@ Thumbs.db
 *.tar.bz2
 *.tar.xz
 *.tar.zst
-crates/target/
 
-# JavaScript generated from TypeScript tooling and Karate sources
-/crates/**/*.js
-# Native crate postbuild hooks run this compiled helper without the webhook
-# tooling build, so keep it available in standalone package builds.
-!/crates/scripts/copy-native.js
+# JavaScript generated from the Karate TypeScript sources (built by Dockerfile.test)
 /tests/karate/src/test/resources/**/*.js

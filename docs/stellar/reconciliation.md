@@ -185,7 +185,7 @@ The optional Soroban drift check, the `soroban-reconciler` crate behind it, and
 the `SOROBAN_VALIDATION_ENABLED`, `SOROBAN_AUTO_CORRECT_ENABLED` and
 `SOROBAN_RPC_URL` settings were removed in #755. The check was never enabled,
 and its reader fabricated state (Security Review Finding F1). See
-[Crate Boundaries](../architecture/crate-boundaries.md).
+[Crate Boundaries](../history/crate-boundaries.md).
 
 If an on-chain check is needed later (ESC-02), write it in TypeScript with
 `@stellar/stellar-sdk/rpc`, against the boundary in §5. It must:

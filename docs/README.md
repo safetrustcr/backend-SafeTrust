@@ -17,8 +17,6 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | [Multi-Tenant Architecture](architecture/multi-tenant.md) | Two-tenant isolation model (`safetrust` and `hotel_industry`), schema routing, and RBAC rules |
 | [Safetrust Permissions](architecture/safetrust-permissions.md) | Role-scoped Hasura permissions (`guest`, `host`, `admin`) across `safetrust` tables and actions |
 | [SafeTrust Schema Normalization](architecture/safetrust-normalization.md) | Canonical ownership for users, apartments, pricing overrides, and bid request facts |
-| [Rust Crates in SafeTrust](architecture/rust-crates.md) | The TypeScript and official `@x402` packages that replaced every Rust crate |
-| [Crate Boundaries](architecture/crate-boundaries.md) | The x402 eligibility gate and the record of each crate removal |
 | [Escrow Claims API](architecture/escrow-claims-api.md) | Request and response contract, error codes, idempotency and rate limit for claims on released escrows |
 | [Reservations API](architecture/reservations-api.md) | Lifecycle, allowed actions computation, read endpoints, and safe cancellation protocol |
 | [Wallet Registry API](architecture/wallets-api.md) | Verified wallet management lifecycle (list, unlink, and atomic set-primary endpoints) |
@@ -64,6 +62,8 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 |---|---|
 | [Investigation: Missing `users` GraphQL Operations (#666)](history/hasura-users-schema-666.md) | *(Historical)* Root-cause investigation and live-deployment runbook for restoring `users` root fields after schema migration |
 | [SafeTrust Schema Migration Architecture](history/safetrust-schema-migration.md) | *(Historical)* Completed one-time migration architecture, deployment sequence, and rollback procedures for moving `public` to `safetrust` |
+| [Rust Crates in SafeTrust](history/rust-crates.md) | *(Historical)* The TypeScript and official `@x402` packages that replaced every Rust crate |
+| [Crate Boundaries](history/crate-boundaries.md) | *(Historical)* The former x402 eligibility gate and the record of each crate removal |
 
 ---
 

@@ -3,11 +3,10 @@
     "build": "tsc",
     "dev": "nodemon --exec ts-node src/index.ts",
     "start": "node dist/index.js",
-    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json && tsc -p ../tsconfig.crates.json --noEmit && tsc -p ../tests/karate/tsconfig.json --noEmit && tsc -p ../tests/karate/tsconfig.helpers.json --noEmit",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json && tsc -p ../tests/karate/tsconfig.json --noEmit && tsc -p ../tests/karate/tsconfig.helpers.json --noEmit",
     "test": "jest",
     "test:ci": "jest --runInBand",
-    "test:watch": "jest --watch",
-    "build:tooling": "tsc -p ../tsconfig.crates.json"
+    "test:watch": "jest --watch"
   },
   "engines": {
     "node": ">=24.0.0"
