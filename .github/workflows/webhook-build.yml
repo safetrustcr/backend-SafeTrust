@@ -20,6 +20,7 @@ on:
       - 'webhook/tsconfig*.json'
       - 'webhook/package*.json'
       - 'webhook/Dockerfile'
+      - 'package.json'
       # Copied into the image and compiled by the crates tsconfig, so a change
       # here must rebuild CI even though it lives outside webhook/.
       - 'tsconfig.crates.json'
@@ -33,6 +34,7 @@ on:
       - 'webhook/tsconfig*.json'
       - 'webhook/package*.json'
       - 'webhook/Dockerfile'
+      - 'package.json'
       - 'tsconfig.crates.json'
       - 'crates/**'
       - 'tests/karate/**'
@@ -159,11 +161,8 @@ jobs:
   # TypeScript gate for the webhook service: `npm run type-check` plus the Jest
   # suite. Both steps fail the build on any type error or test failure.
   #
-  # Test database strategy: the suite needs no PostgreSQL service or fixture
-  # database. Every test that touches the database mocks its I/O boundary
-  # instead — services/db, services/hasura, and Node's https module are replaced
-  # with jest.mock factories — so Jest runs entirely in-process under
-  # testEnvironment: node and never opens a connection.
+  # This unit-test job runs without a database; the separately gated repository
+  # integration tests run in the migrated PostgreSQL/Hasura stack in ci.yml.
   #
   # No Neon addon remains, so the suite needs no Rust toolchain.
   webhook-test:
@@ -184,6 +183,20 @@ jobs:
       - name: Install Node dependencies
         run: npm ci --ignore-scripts
         working-directory: webhook
+
+      - name: Verify committed Karate JavaScript exists
+        run: |
+          test -f tests/karate/src/test/resources/karate-config.js
+          test -f tests/karate/src/test/resources/helpers/get-firebase-token.js
+
+      - name: Regenerate committed Karate JavaScript
+        run: npm run build:karate
+
+      - name: Verify committed Karate JavaScript is up to date
+        run: >-
+          git diff --ignore-space-at-eol --exit-code --
+          tests/karate/src/test/resources/karate-config.js
+          tests/karate/src/test/resources/helpers/get-firebase-token.js
 
       - name: Type-check
         run: npm --prefix webhook run type-check

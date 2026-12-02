@@ -32,17 +32,22 @@ describe('reservation.repository Hasura integration', () => {
 
       reservationId = reservation?.id
 
+      expect(reservation).not.toBeNull()
+      if (!reservation) {
+        throw new Error('Expected reservation to be created')
+      }
+
       expect(reservation).toMatchObject({
         id: expect.any(String),
         apartment_id: apartmentId,
         guest_id: guestId,
         status: 'pending',
-        check_in_date: checkInDate.toISOString(),
-        check_out_date: checkOutDate.toISOString(),
         total_amount: 1,
         asset_code: 'USDC',
         tenant_id: 'safetrust',
       })
+      expect(Date.parse(reservation.check_in_date)).toBe(checkInDate.getTime())
+      expect(Date.parse(reservation.check_out_date)).toBe(checkOutDate.getTime())
     } finally {
       if (reservationId) {
         await hasuraRequest(

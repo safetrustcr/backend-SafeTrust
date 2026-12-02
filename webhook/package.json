@@ -7,8 +7,7 @@
     "test": "jest",
     "test:ci": "jest --runInBand",
     "test:watch": "jest --watch",
-    "build:tooling": "tsc -p ../tsconfig.crates.json",
-    "build:karate": "tsc -p ../tests/karate/tsconfig.json && tsc -p ../tests/karate/tsconfig.helpers.json"
+    "build:tooling": "tsc -p ../tsconfig.crates.json"
   },
   "engines": {
     "node": ">=24.0.0"

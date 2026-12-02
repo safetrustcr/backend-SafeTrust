@@ -5,10 +5,11 @@
 # parser reads it as extra FROM arguments and fails the build.
 FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS karate-config
 WORKDIR /app
+COPY package.json ./package.json
 COPY webhook/package*.json ./webhook/
 RUN cd webhook && npm ci --ignore-scripts
 COPY tests/karate/ ./tests/karate/
-RUN cd webhook && npm run build:karate
+RUN npm run build:karate
 
 FROM eclipse-temurin:25-jdk-jammy@sha256:43d6f1775a0660b561c1c42edfdf8538a89672a040961acb3730c3ccc53c53de
 
