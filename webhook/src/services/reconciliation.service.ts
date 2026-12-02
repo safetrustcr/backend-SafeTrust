@@ -27,7 +27,7 @@ import { EscrowStatus, isEscrowStatus } from '../domain'
 import { executeEscrowLifecycleTransition } from './escrow.service'
 import type { EscrowLifecycleParams } from './escrow.service'
 import { notifyHotelEscrowConversation } from './hotel-conversation-notify'
-import { query } from './db'
+import { query } from '../db/pool'
 import { amountToStroops } from '../lib/stellar-amounts'
 import {
   verifyEscrowForReservation,

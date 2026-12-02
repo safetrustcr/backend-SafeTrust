@@ -8,7 +8,7 @@
 import { amountToStroops } from '../lib/stellar-amounts'
 import { getStellarConfig } from '../config/stellar'
 import { logger } from '../middleware/logger'
-import { query, withTransaction } from './db'
+import { query, withTransaction } from '../db/pool'
 import type { PoolClient } from 'pg'
 
 export interface EscrowVerificationTarget {

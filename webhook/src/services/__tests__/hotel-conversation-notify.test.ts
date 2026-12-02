@@ -1,7 +1,7 @@
 import { resolveHotelEscrowParties } from '../hotel-conversation-notify'
-import { hotelQuery } from '../db'
+import { hotelQuery } from '../../db/pool'
 
-jest.mock('../db', () => ({
+jest.mock('../../db/pool', () => ({
   hotelQuery: jest.fn(),
   query: jest.fn(),
 }))

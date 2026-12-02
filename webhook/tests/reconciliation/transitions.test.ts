@@ -2,7 +2,7 @@
 
 import { getPlatformTenantId } from '../../src/config/tenant'
 import type { EscrowRecord } from '../../src/lib/reconciliation.types'
-import { withTransaction } from '../../src/services/db'
+import { withTransaction } from '../../src/db/pool'
 import {
   executeEscrowLifecycleTransition,
   type EscrowLifecycleParams,
@@ -21,7 +21,7 @@ import {
   type ReconciliationTransition,
 } from '../../src/services/reconciliation.service'
 
-jest.mock('../../src/services/db', () => ({
+jest.mock('../../src/db/pool', () => ({
   query: jest.fn(),
   connect: jest.fn(),
   pool: { query: jest.fn(), connect: jest.fn() },

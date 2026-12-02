@@ -1,14 +1,14 @@
 import express from 'express'
 import request from 'supertest'
 import confirmTransactionRoute from '../../src/routes/escrows/confirm-transaction.route'
-import db from '../../src/services/db'
+import db from '../../src/db/pool'
 import { sendTransactionViaTWHelper } from '../../src/services/confirmation.service'
 
 jest.mock('firebase-admin/auth', () => ({
   getAuth: jest.fn(),
 }))
 
-jest.mock('../../src/services/db', () => {
+jest.mock('../../src/db/pool', () => {
   const query = jest.fn()
   return {
     __esModule: true,

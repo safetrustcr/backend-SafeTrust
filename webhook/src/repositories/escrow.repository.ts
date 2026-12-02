@@ -32,744 +32,146 @@
  *    number or numeric status ranking.
  */
 
-import { hasuraRequest } from '../services/hasura'
-import { hasuraTenantRequest } from '../services/tenant-scoped-hasura'
-import { getPlatformTenantId } from '../config/tenant'
-import { logger } from '../middleware/logger'
-import { PoolClient } from 'pg'
-import { query, connect, withTransaction, type Queryable } from '../services/db'
+import { query, withTransaction, type Queryable } from '../db/pool'
+import { requireTenant } from '../db/tenant'
 import {
   evaluateFreshness,
-  formatExactBalance,
   FreshnessOutcome,
   IncomingEscrowObservation,
   StoredEscrowState,
 } from '../lib/escrow-freshness'
-import {
-  getValidPriorStates,
-  StateConflictError,
-  StaleStateError,
-} from '../lib/escrow-transitions'
-import { EscrowStatus, isEscrowStatus, EscrowEventType } from '../domain'
-
-export { StateConflictError, StaleStateError }
-export type { EscrowStatus }
 
 function isUndefinedTableError(err: unknown): boolean {
   const code = (err as { code?: string } | null | undefined)?.code
   return code === '42P01' || code === '3F000'
 }
 
-export interface TrustlessWorkEscrow {
+/**
+ * Return the internal id of the escrow with `contractId` in `tenantId`, or
+ * null when there is none. The tenant is part of the WHERE clause, so an
+ * escrow of another tenant is never returned.
+ */
+export async function findEscrowIdByContractId(
+  contractId: string,
+  tenantId: string,
+  db: Queryable = { query }
+): Promise<string | null> {
+  const result = await db.query<{ id: string }>(
+    `SELECT id
+     FROM safetrust.trustless_work_escrows
+     WHERE contract_id = $1
+       AND tenant_id = $2
+     LIMIT 1`,
+    [contractId, requireTenant(tenantId)]
+  )
+  return result.rows[0]?.id ?? null
+}
+
+export interface InitializedEscrowInput {
+  contractId: string
+  marker: string
+  approver: string
+  releaser: string
+  resolver: string | null
+  escrowType: string
+  assetCode: string
+  assetIssuer: string | null
+  amount: number | string
+  escrowMetadata: Record<string, unknown>
+}
+
+export interface InitializedEscrowRow {
   id: string
   contractId: string
-  engagementId?: string | null
-  approver?: string | null
-  serviceProvider?: string | null
-  platformAddress?: string | null
-  releaseSigner?: string | null
-  disputeResolver?: string | null
-  receiver?: string | null
-  flags?: Record<string, boolean> | null
-  status: EscrowStatus
-  balance?: number
-  createdAt?: string
-  tenantId?: string
-}
-
-export interface CreateEscrowInput {
-  contractId: string
-  engagementId?: string | null
-  approver: string
-  serviceProvider?: string | null
-  platformAddress?: string | null
-  releaseSigner?: string | null
-  disputeResolver?: string | null
-  receiver?: string | null
-  flags?: Record<string, boolean> | null
-  /** @deprecated Pre-V1 alias retained while initialization callers migrate. */
-  marker: string
-  /** @deprecated Pre-V1 alias retained while initialization callers migrate. */
-  releaser: string
-  /** @deprecated Pre-V1 alias retained while initialization callers migrate. */
-  resolver?: string | null
-  escrowType: string
   status: string
-  assetCode: string
-  assetIssuer?: string | null
-  amount: number
-  balance: number
+  createdAt: string
   tenantId: string
-  escrowMetadata?: unknown
+  amount: number
+  marker: string
+  approver: string
+  releaser: string
+  resolver: string | null
+  assetCode: string
+  assetIssuer: string | null
+  escrowMetadata: Record<string, unknown> | null
+}
+
+interface InitializedEscrowDbRow {
+  id: string
+  contract_id: string
+  status: string
+  created_at: Date | string
+  tenant_id: string
+  amount: string
+  marker: string
+  approver: string
+  releaser: string
+  resolver: string | null
+  asset_code: string
+  asset_issuer: string | null
+  escrow_metadata: Record<string, unknown> | null
 }
 
 /**
- * Retrieves an escrow record by its on-chain contract ID.
+ * Insert a newly initialized escrow (status `created`, balance 0) for
+ * `tenantId`, or return the existing row unchanged when `contractId` is
+ * already stored, whatever its tenant. Callers compare the returned
+ * `tenantId` with their own before linking anything to it.
  *
- * @param contractId - On-chain contract identifier
- * @returns Escrow record if found, or null
+ * `ON CONFLICT … DO UPDATE SET contract_id = EXCLUDED.contract_id` is a no-op
+ * write that makes RETURNING yield the existing row, like the former Hasura
+ * `on_conflict { update_columns: [contractId] }`.
  */
-export async function getEscrowByContractId(
-  contractId: string
-): Promise<TrustlessWorkEscrow | null> {
-  const query = `
-    query GetEscrowByContractId($contractId: String!) {
-      trustless_work_escrows(where: { contractId: { _eq: $contractId } }) {
-        id
-        contractId
-        engagementId
-        approver
-        serviceProvider
-        platformAddress
-        releaseSigner
-        disputeResolver
-        receiver
-        flags
-        status
-        balance
-        createdAt
-        tenantId
-      }
-    }
-  `
+export async function upsertInitializedEscrow(
+  input: InitializedEscrowInput,
+  tenantId: string,
+  db: Queryable = { query }
+): Promise<InitializedEscrowRow> {
+  const result = await db.query<InitializedEscrowDbRow>(
+    `INSERT INTO safetrust.trustless_work_escrows (
+       contract_id, marker, approver, releaser, resolver, escrow_type, status,
+       asset_code, asset_issuer, amount, balance, tenant_id, escrow_metadata
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, 'created', $7, $8, $9, 0, $10, $11::jsonb)
+     ON CONFLICT (contract_id) DO UPDATE SET contract_id = EXCLUDED.contract_id
+     RETURNING id, contract_id, status, created_at, tenant_id, amount::text AS amount,
+               marker, approver, releaser, resolver, asset_code, asset_issuer,
+               escrow_metadata`,
+    [
+      input.contractId,
+      input.marker,
+      input.approver,
+      input.releaser,
+      input.resolver,
+      input.escrowType,
+      input.assetCode,
+      input.assetIssuer,
+      input.amount,
+      requireTenant(tenantId),
+      JSON.stringify(input.escrowMetadata),
+    ]
+  )
 
-  const data = await hasuraRequest<{
-    trustless_work_escrows?: Array<{
-      id: string
-      contractId: string
-      engagementId?: string | null
-      approver?: string | null
-      serviceProvider?: string | null
-      platformAddress?: string | null
-      releaseSigner?: string | null
-      disputeResolver?: string | null
-      receiver?: string | null
-      flags?: Record<string, boolean> | null
-      status: string
-      balance?: number
-      createdAt?: string
-      tenantId?: string
-    }>
-  }>(query, { contractId })
-
-  const escrow = data?.trustless_work_escrows?.[0]
-  if (!escrow) {
-    return null
-  }
-
-  if (!isEscrowStatus(escrow.status)) {
-    logger.warn('escrow.repository.unknown_status', { status: escrow.status, contractId })
-    return null
+  const row = result.rows[0]
+  if (!row) {
+    throw new Error('Failed to insert escrow record')
   }
 
   return {
-    id: escrow.id,
-    contractId: escrow.contractId,
-    ...(escrow.engagementId !== undefined && { engagementId: escrow.engagementId }),
-    ...(escrow.approver !== undefined && { approver: escrow.approver }),
-    ...(escrow.serviceProvider !== undefined && { serviceProvider: escrow.serviceProvider }),
-    ...(escrow.platformAddress !== undefined && { platformAddress: escrow.platformAddress }),
-    ...(escrow.releaseSigner !== undefined && { releaseSigner: escrow.releaseSigner }),
-    ...(escrow.disputeResolver !== undefined && { disputeResolver: escrow.disputeResolver }),
-    ...(escrow.receiver !== undefined && { receiver: escrow.receiver }),
-    ...(escrow.flags !== undefined && { flags: escrow.flags }),
-    status: escrow.status,
-    balance: escrow.balance,
-    createdAt: escrow.createdAt,
-    tenantId: escrow.tenantId,
+    id: row.id,
+    contractId: row.contract_id,
+    status: row.status,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    tenantId: row.tenant_id,
+    amount: Number(row.amount),
+    marker: row.marker,
+    approver: row.approver,
+    releaser: row.releaser,
+    resolver: row.resolver,
+    assetCode: row.asset_code,
+    assetIssuer: row.asset_issuer,
+    escrowMetadata: row.escrow_metadata,
   }
-}
-
-/**
- * Guarded status updater for escrow records.
- *
- * Audit Note (ARCH-A5):
- * Every canonical lifecycle status mutation MUST supply validPriorStates to
- * enforce the state machine transition table. An atomic status guard is
- * always applied and StateConflictError is thrown if 0 rows are affected.
- * (Reconciliation uses separate, explicitly documented UPSERT overrides.)
- *
- * @param contractId - On-chain contract identifier
- * @param status - Target escrow status
- * @param validPriorStates - Allowed prior statuses (required guard)
- * @throws StateConflictError if 0 rows match the contractId and validPriorStates
- */
-export async function updateEscrowStatus(
-  contractId: string,
-  status: EscrowStatus,
-  validPriorStates: string[]
-): Promise<void> {
-  const mutation = `
-    mutation UpdateEscrowStatusWithGuard($contractId: String!, $status: String!, $validStates: [String!]!) {
-      update_trustless_work_escrows(
-        where: {
-          contractId: { _eq: $contractId }
-          status: { _in: $validStates }
-        }
-        _set: { status: $status }
-      ) {
-        affected_rows
-      }
-    }
-  `
-
-  const variables = { contractId, status, validStates: validPriorStates }
-
-  const data = await hasuraRequest<{
-    update_trustless_work_escrows?: { affected_rows: number }
-  }>(mutation, variables)
-
-  if (!data?.update_trustless_work_escrows?.affected_rows || data.update_trustless_work_escrows.affected_rows === 0) {
-    throw new StateConflictError(
-      `Escrow cannot transition to ${status}: contractId '${contractId}' not found or current status not in [${validPriorStates.join(', ')}]`
-    )
-  }
-}
-
-/**
- * Inserts a new escrow record in the database.
- *
- * @param object - Escrow creation payload
- * @returns The newly created escrow record, or null on failure
- */
-export async function createEscrow(
-  object: CreateEscrowInput
-): Promise<TrustlessWorkEscrow | null> {
-  const mutation = `
-    mutation InitializeEscrow($object: trustless_work_escrows_insert_input!) {
-      insert_trustless_work_escrows_one(object: $object) {
-        id
-        contractId
-        status
-        createdAt
-      }
-    }
-  `
-
-  const data = await hasuraRequest<{
-    insert_trustless_work_escrows_one?: {
-      id: string
-      contractId: string
-      status: string
-      createdAt?: string
-    }
-  }>(mutation, { object })
-
-  const inserted = data?.insert_trustless_work_escrows_one
-  if (!inserted) {
-    return null
-  }
-
-  return {
-    id: inserted.id,
-    contractId: inserted.contractId,
-    status: inserted.status as EscrowStatus,
-    createdAt: inserted.createdAt,
-  }
-}
-
-/**
- * Approves a specific milestone for an escrow.
- *
- * @param escrowId - Internal UUID of the escrow
- * @param milestoneId - Identifier of the milestone
- * @param approver - Address or identity of the approver
- * @param approvedAt - ISO timestamp of approval
- * @returns Boolean indicating whether any rows were updated
- */
-export async function approveMilestone(
-  escrowId: string,
-  milestoneId: string,
-  approver: string,
-  approvedAt: string
-): Promise<boolean> {
-  const mutation = `
-    mutation ApproveMilestone(
-      $escrowId: uuid!
-      $milestoneId: String!
-      $approver: String!
-      $approvedAt: timestamptz!
-    ) {
-      update_escrow_milestones(
-        where: {
-          escrowId: { _eq: $escrowId }
-          milestoneId: { _eq: $milestoneId }
-        }
-        _set: {
-          status: "approved"
-          approvedBy: $approver
-          approvedAt: $approvedAt
-          updatedAt: $approvedAt
-        }
-      ) {
-        affected_rows
-      }
-    }
-  `
-
-  const data = await hasuraRequest<{
-    update_escrow_milestones?: { affected_rows: number }
-  }>(mutation, { escrowId, milestoneId, approver, approvedAt })
-
-  return Boolean(data?.update_escrow_milestones?.affected_rows)
-}
-
-/**
- * Transitions an escrow's status to milestone_approved with a prior-state guard.
- *
- * @param escrowId - Internal UUID of the escrow
- * @param approvedAt - ISO timestamp of approval
- * @param validStates - Allowed prior statuses
- * @returns Boolean indicating whether any rows were updated
- */
-export async function approveEscrowStatus(
-  escrowId: string,
-  approvedAt: string,
-  validStates: string[]
-): Promise<boolean> {
-  const mutation = `
-    mutation ApproveEscrow($escrowId: uuid!, $approvedAt: timestamptz!, $validStates: [String!]!) {
-      update_trustless_work_escrows(
-        where: {
-          id: { _eq: $escrowId }
-          status: { _in: $validStates }
-        }
-        _set: {
-          status: "milestone_approved"
-          updatedAt: $approvedAt
-        }
-      ) {
-        affected_rows
-      }
-    }
-  `
-
-  const data = await hasuraRequest<{
-    update_trustless_work_escrows?: { affected_rows: number }
-  }>(mutation, { escrowId, approvedAt, validStates })
-
-  return Boolean(data?.update_trustless_work_escrows?.affected_rows)
-}
-
-/**
- * Updates an escrow status to funded with a prior-state guard.
- * Supports db: Queryable as first argument, with backward-compatible GraphQL fallback.
- */
-export async function fundEscrow(
-  contractId: string,
-  amount: number,
-  validStates: string[],
-  tenantId?: string
-): Promise<TrustlessWorkEscrow | null>
-export async function fundEscrow(
-  db: Queryable,
-  contractId: string,
-  amount: number,
-  validStates: string[],
-  tenantId?: string
-): Promise<TrustlessWorkEscrow | null>
-export async function fundEscrow(
-  dbOrContractId: Queryable | string,
-  contractIdOrAmount: string | number,
-  amountOrValidStates: number | string[],
-  validStatesOrTenantId?: string[] | string,
-  maybeTenantId?: string
-): Promise<TrustlessWorkEscrow | null> {
-  if (typeof dbOrContractId === 'string') {
-    const contractId = dbOrContractId
-    const amount = contractIdOrAmount as number
-    const validStates = amountOrValidStates as string[]
-    const tenantId =
-      typeof validStatesOrTenantId === 'string'
-        ? validStatesOrTenantId
-        : getPlatformTenantId()
-
-    const mutation = `
-    mutation FundEscrow($contractId: String!, $amount: numeric!, $validStates: [String!]!, $tenantId: String!) {
-      update_trustless_work_escrows(
-        where: {
-          contractId: { _eq: $contractId }
-          tenantId: { _eq: $tenantId }
-          status: { _in: $validStates }
-        }
-        _set: {
-          status: "funded"
-          balance: $amount
-        }
-      ) {
-        returning {
-          id
-          contractId
-          status
-          balance
-        }
-      }
-    }
-  `
-
-    const data = await hasuraRequest<{
-      update_trustless_work_escrows?: {
-        returning: Array<{ id: string; contractId: string; status: string; balance: number }>
-      }
-    }>(mutation, { contractId, amount, validStates, tenantId })
-
-    const updated = data?.update_trustless_work_escrows?.returning?.[0]
-    if (!updated) {
-      return null
-    }
-
-    return {
-      id: updated.id,
-      contractId: updated.contractId,
-      status: updated.status as EscrowStatus,
-      balance: updated.balance,
-    }
-  }
-
-  const db = dbOrContractId as Queryable
-  const contractId = contractIdOrAmount as string
-  const amount = amountOrValidStates as number
-  const validStates = validStatesOrTenantId as string[]
-  const tenantId = maybeTenantId ?? getPlatformTenantId()
-
-  const result = await db.query<{
-    id: string
-    contract_id: string
-    status: string
-    balance: number
-  }>(
-    `UPDATE safetrust.trustless_work_escrows
-     SET status = 'funded', balance = $1, updated_at = NOW()
-     WHERE contract_id = $2
-       AND tenant_id = $4
-       AND status = ANY($3::varchar[])
-     RETURNING id, contract_id, status, balance`,
-    [amount, contractId, validStates, tenantId]
-  )
-
-  const updated = result.rows[0]
-  return updated
-    ? {
-        id: updated.id,
-        contractId: updated.contract_id,
-        status: 'funded',
-        balance: updated.balance,
-      }
-    : null
-}
-
-export async function fundEscrowInTransaction(
-  client: PoolClient,
-  contractId: string,
-  amount: number,
-  validStates: string[],
-  tenantId: string = getPlatformTenantId()
-): Promise<TrustlessWorkEscrow | null> {
-  const result = await client.query<{
-    id: string
-    contract_id: string
-    status: string
-    balance: number
-  }>(
-    `UPDATE safetrust.trustless_work_escrows
-     SET status = 'funded', balance = $1, updated_at = NOW()
-     WHERE contract_id = $2
-       AND tenant_id = $4
-       AND status = ANY($3::varchar[])
-     RETURNING id, contract_id, status, balance`,
-    [amount, contractId, validStates, tenantId]
-  )
-
-  const updated = result.rows[0]
-  return updated
-    ? {
-        id: updated.id,
-        contractId: updated.contract_id,
-        status: updated.status as EscrowStatus,
-        balance: updated.balance,
-      }
-    : null
-}
-
-/**
- * Releases funds and transitions an escrow status to completed with a prior-state guard.
- * Supports db: Queryable as first argument, with backward-compatible GraphQL fallback.
- */
-export async function releaseFunds(
-  contractId: string,
-  validStates?: string[],
-  tenantId?: string
-): Promise<TrustlessWorkEscrow>
-export async function releaseFunds(
-  db: Queryable,
-  contractId: string,
-  validStates?: string[],
-  tenantId?: string
-): Promise<TrustlessWorkEscrow>
-export async function releaseFunds(
-  dbOrContractId: Queryable | string,
-  contractIdOrValidStates?: string | string[],
-  validStatesOrTenantId?: string[] | string,
-  maybeTenantId?: string
-): Promise<TrustlessWorkEscrow> {
-  const isQueryable = typeof dbOrContractId !== 'string'
-
-  let db: Queryable | undefined
-  let contractId: string
-  let validStates: string[] | undefined
-  let tenantId: string
-
-  if (isQueryable) {
-    db = dbOrContractId as Queryable
-    contractId = contractIdOrValidStates as string
-    validStates = validStatesOrTenantId as string[] | undefined
-    tenantId = maybeTenantId ?? getPlatformTenantId()
-  } else {
-    contractId = dbOrContractId as string
-    validStates = contractIdOrValidStates as string[] | undefined
-    tenantId =
-      typeof validStatesOrTenantId === 'string'
-        ? validStatesOrTenantId
-        : getPlatformTenantId()
-  }
-
-  const canonicalPriorStates = getValidPriorStates(
-    EscrowStatus.Completed,
-    EscrowEventType.FundsReleased
-  )
-  const allowedPriorStates =
-    validStates === undefined
-      ? canonicalPriorStates
-      : validStates.filter((state) => canonicalPriorStates.includes(state))
-
-  if (!isQueryable || !db) {
-    const mutation = `
-    mutation ReleaseFunds($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
-      update_trustless_work_escrows(
-        where: {
-          contractId: { _eq: $contractId }
-          tenantId: { _eq: $tenantId }
-          status: { _in: $validStates }
-        }
-        _set: {
-          status: "completed"
-          balance: 0
-        }
-      ) {
-        returning { id contractId status balance }
-      }
-    }
-  `
-
-    const data = await hasuraRequest<{
-      update_trustless_work_escrows?: {
-        returning: Array<{ id: string; contractId: string; status: string; balance: number }>
-      }
-    }>(mutation, { contractId, validStates: allowedPriorStates, tenantId })
-
-    const updated = data?.update_trustless_work_escrows?.returning?.[0]
-    if (!updated) {
-      throw new StateConflictError(
-        `Escrow cannot transition to completed: contractId '${contractId}' not found or current status not in [${allowedPriorStates.join(', ')}]`
-      )
-    }
-
-    return {
-      id: updated.id,
-      contractId: updated.contractId,
-      status: updated.status as EscrowStatus,
-      balance: updated.balance,
-    }
-  }
-
-  const result = await db.query<{
-    id: string
-    contract_id: string
-    status: string
-    balance: number
-  }>(
-    `UPDATE safetrust.trustless_work_escrows
-     SET status = 'completed', balance = 0, updated_at = NOW()
-     WHERE contract_id = $1
-       AND tenant_id = $3
-       AND status = ANY($2::varchar[])
-     RETURNING id, contract_id, status, balance`,
-    [contractId, allowedPriorStates, tenantId]
-  )
-
-  const updated = result.rows[0]
-  if (!updated) {
-    throw new StateConflictError(
-      `Escrow cannot transition to completed: contractId '${contractId}' not found or current status not in [${allowedPriorStates.join(', ')}]`
-    )
-  }
-  return {
-    id: updated.id,
-    contractId: updated.contract_id,
-    status: updated.status as EscrowStatus,
-    balance: updated.balance,
-  }
-}
-
-export async function releaseFundsInTransaction(
-  client: PoolClient,
-  contractId: string,
-  validStates: string[],
-  tenantId: string = getPlatformTenantId()
-): Promise<TrustlessWorkEscrow | null> {
-  const result = await client.query<{
-    id: string
-    contract_id: string
-    status: string
-    balance: number
-  }>(
-    `UPDATE safetrust.trustless_work_escrows
-     SET status = 'completed', balance = 0, updated_at = NOW()
-     WHERE contract_id = $1
-       AND tenant_id = $3
-       AND status = ANY($2::varchar[])
-     RETURNING id, contract_id, status, balance`,
-    [contractId, validStates, tenantId]
-  )
-
-  const updated = result.rows[0]
-  return updated
-    ? {
-        id: updated.id,
-        contractId: updated.contract_id,
-        status: 'completed',
-        balance: updated.balance,
-      }
-    : null
-}
-
-/**
- * Transitions an escrow status to disputed with a prior-state guard.
- *
- * @param contractId - On-chain contract identifier
- * @param validStates - Allowed prior statuses
- * @returns Updated escrow record or null
- */
-export async function disputeEscrow(
-  contractId: string,
-  validStates: string[],
-  tenantId: string = getPlatformTenantId()
-): Promise<TrustlessWorkEscrow | null> {
-  const mutation = `
-    mutation DisputeEscrow($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
-      update_trustless_work_escrows(
-        where: {
-          contractId: { _eq: $contractId }
-          tenantId: { _eq: $tenantId }
-          status: { _in: $validStates }
-        }
-        _set: {
-          status: "disputed"
-        }
-      ) {
-        returning { id contractId status }
-      }
-    }
-  `
-
-  const data = await hasuraTenantRequest<{
-    update_trustless_work_escrows?: {
-      returning: Array<{ id: string; contractId: string; status: string }>
-    }
-  }>(tenantId, mutation, { contractId, validStates, tenantId })
-
-  const updated = data?.update_trustless_work_escrows?.returning?.[0]
-  if (!updated) {
-    return null
-  }
-
-  return {
-    id: updated.id,
-    contractId: updated.contractId,
-    status: updated.status as EscrowStatus,
-  }
-}
-
-/**
- * Transitions an escrow status to resolved with a prior-state guard.
- *
- * @param contractId - On-chain contract identifier
- * @param validStates - Allowed prior statuses
- * @returns Updated escrow record or null
- */
-export async function resolveDispute(
-  contractId: string,
-  validStates: string[],
-  tenantId: string = getPlatformTenantId()
-): Promise<TrustlessWorkEscrow | null> {
-  const mutation = `
-    mutation ResolveDispute($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
-      update_trustless_work_escrows(
-        where: {
-          contractId: { _eq: $contractId }
-          tenantId: { _eq: $tenantId }
-          status: { _in: $validStates }
-        }
-        _set: {
-          status: "resolved"
-          balance: 0
-        }
-      ) {
-        returning { id contractId status balance }
-      }
-    }
-  `
-
-  const data = await hasuraTenantRequest<{
-    update_trustless_work_escrows?: {
-      returning: Array<{ id: string; contractId: string; status: string; balance: number }>
-    }
-  }>(tenantId, mutation, { contractId, validStates, tenantId })
-
-  const updated = data?.update_trustless_work_escrows?.returning?.[0]
-  if (!updated) {
-    return null
-  }
-
-  return {
-    id: updated.id,
-    contractId: updated.contractId,
-    status: updated.status as EscrowStatus,
-    balance: updated.balance,
-  }
-}
-
-/**
- * Appends a resolution note to an escrow's metadata.
- *
- * @param contractId - On-chain contract identifier
- * @param note - Resolution note payload
- * @returns Boolean indicating whether any rows were updated
- */
-export async function appendResolutionNote(
-  contractId: string,
-  note: Record<string, unknown>,
-  tenantId: string = getPlatformTenantId()
-): Promise<boolean> {
-  const mutation = `
-    mutation AppendResolutionNote($contractId: String!, $note: jsonb!, $tenantId: String!) {
-      update_trustless_work_escrows(
-        where: {
-          contractId: { _eq: $contractId }
-          tenantId: { _eq: $tenantId }
-        }
-        _append: { escrowMetadata: $note }
-      ) {
-        affected_rows
-      }
-    }
-  `
-
-  const data = await hasuraTenantRequest<{
-    update_trustless_work_escrows?: { affected_rows: number }
-  }>(tenantId, mutation, { contractId, note, tenantId })
-
-  return Boolean(data?.update_trustless_work_escrows?.affected_rows)
 }
 
 export interface EscrowObservationInput {

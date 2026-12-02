@@ -1,5 +1,5 @@
 import type { QueryResultRow } from 'pg'
-import { query } from '../services/db'
+import { query } from '../db/pool'
 
 export interface PropertyAvailabilityRow extends QueryResultRow {
   id: string

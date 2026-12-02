@@ -11,7 +11,7 @@
  * (RETENTION_RETRY_DAYS, RETENTION_PAYLOAD_DAYS).
  */
 
-import { query } from './db'
+import { query } from '../db/pool'
 import { logger } from '../middleware/logger'
 
 const DEFAULT_RETRY_DAYS = 30

@@ -1,5 +1,5 @@
 import { PoolClient } from 'pg'
-import db, { Queryable, withTransaction } from './db'
+import db, { Queryable, withTransaction } from '../db/pool'
 import {
   ConflictError,
   ForbiddenError,

@@ -184,7 +184,8 @@ services:
       POSTGRES_SSL_MODE: ${POSTGRES_SSL_MODE:-disable}
       POSTGRES_SSL_CA_FILE: ${POSTGRES_SSL_CA_FILE:-}
       POSTGRES_SSL_ALLOW_DISABLE_HOSTS: ${POSTGRES_SSL_ALLOW_DISABLE_HOSTS:-}
-      HASURA_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env or the environment}
+      # No Hasura admin secret: the webhook reaches PostgreSQL only through its
+      # SQL repositories and never sends GraphQL to Hasura (#808).
       # Shared secret the Hasura reconciliation cron trigger sends as
       # `x-hasura-event-secret`; the webhook checks it on every call.
       HASURA_EVENT_SECRET: ${HASURA_EVENT_SECRET:?HASURA_EVENT_SECRET must be set in .env or the environment}
@@ -194,9 +195,6 @@ services:
       FIREBASE_PRIVATE_KEY_FILE: ${FIREBASE_PRIVATE_KEY_FILE:-}
       TRUSTLESSWORK_API_KEY: ${TRUSTLESSWORK_API_KEY:-}
       TRUSTLESSWORK_API_KEY_FILE: ${TRUSTLESSWORK_API_KEY_FILE:-}
-      HASURA_GRAPHQL_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env or the environment}
-      HASURA_GRAPHQL_ENDPOINT: >-
-        http://graphql-engine:8080/v1/graphql
       TRUSTLESSWORK_API_URL: ${TRUSTLESSWORK_API_URL:-https://dev.api.trustlesswork.com}
       STELLAR_NETWORK: ${STELLAR_NETWORK:-testnet}
       X402_ENABLED: ${X402_ENABLED:-false}

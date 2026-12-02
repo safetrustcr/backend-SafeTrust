@@ -1,6 +1,6 @@
 'use strict'
 
-import db from '../db'
+import db from '../../db/pool'
 import {
   fetchEscrowsByContractIds,
 
@@ -18,7 +18,7 @@ import {
   SyncSummary,
 } from '../reconciliation.service'
 
-jest.mock('../db', () => ({
+jest.mock('../../db/pool', () => ({
   query: jest.fn(),
 }))
 

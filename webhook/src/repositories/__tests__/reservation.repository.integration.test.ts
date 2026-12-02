@@ -1,20 +1,29 @@
 import { createReservation } from '../reservation.repository'
-import { hasuraRequest } from '../../services/hasura'
+import { pool, hotelPool, query } from '../../db/pool'
 
-const runIntegrationTest = process.env.HASURA_INTEGRATION_TEST === 'true' ? it : it.skip
+// Runs against the migrated test database (bin/test stack), e.g.
+//   RESERVATION_DB_TEST=true POSTGRES_HOST=localhost POSTGRES_PORT=5434 \
+//   POSTGRES_SAFETRUST_DB=safetrust POSTGRES_PASSWORD=… \
+//   TEST_APARTMENT_ID=… TEST_GUEST_ID=… npx jest reservation.repository.integration
+const runIntegrationTest = process.env.RESERVATION_DB_TEST === 'true' ? it : it.skip
 
 function requiredEnv(name: string): string {
   const value = process.env[name]
   if (!value) {
-    throw new Error(`${name} is required when HASURA_INTEGRATION_TEST=true`)
+    throw new Error(`${name} is required when RESERVATION_DB_TEST=true`)
   }
   return value
 }
 
-describe('reservation.repository Hasura integration', () => {
+describe('reservation.repository PostgreSQL integration', () => {
+  afterAll(async () => {
+    await pool.end()
+    await hotelPool.end()
+  })
+
   runIntegrationTest('inserts a reservation and returns the created record shape', async () => {
-    const apartmentId = requiredEnv('HASURA_TEST_APARTMENT_ID')
-    const guestId = requiredEnv('HASURA_TEST_GUEST_ID')
+    const apartmentId = requiredEnv('TEST_APARTMENT_ID')
+    const guestId = requiredEnv('TEST_GUEST_ID')
     const checkInDate = new Date(Date.now() + 5 * 365 * 24 * 60 * 60 * 1000)
     const checkOutDate = new Date(checkInDate)
     checkOutDate.setUTCHours(checkOutDate.getUTCHours() + 1)
@@ -44,22 +53,15 @@ describe('reservation.repository Hasura integration', () => {
         status: 'pending',
         total_amount: 1,
         asset_code: 'USDC',
+        escrow_id: null,
         tenant_id: 'safetrust',
       })
       expect(Date.parse(reservation.check_in_date)).toBe(checkInDate.getTime())
       expect(Date.parse(reservation.check_out_date)).toBe(checkOutDate.getTime())
+      expect(typeof reservation.created_at).toBe('string')
     } finally {
       if (reservationId) {
-        await hasuraRequest(
-          `
-            mutation DeleteTestReservation($id: uuid!) {
-              delete_safetrust_reservations_by_pk(id: $id) {
-                id
-              }
-            }
-          `,
-          { id: reservationId }
-        )
+        await query('DELETE FROM safetrust.reservations WHERE id = $1', [reservationId])
       }
     }
   })

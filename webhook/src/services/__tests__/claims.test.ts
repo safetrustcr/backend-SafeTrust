@@ -2,7 +2,7 @@ import { getApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { findFirebaseUidById, listUserRoles } from '../../repositories/user.repository'
 import { syncClaims } from '../claims'
-import { withTransaction } from '../db'
+import { withTransaction } from '../../db/pool'
 
 jest.mock('firebase-admin/app', () => ({ getApp: jest.fn() }))
 jest.mock('firebase-admin/auth', () => ({ getAuth: jest.fn() }))
@@ -10,7 +10,7 @@ jest.mock('../../repositories/user.repository', () => ({
   findFirebaseUidById: jest.fn(),
   listUserRoles: jest.fn(),
 }))
-jest.mock('../db', () => ({ withTransaction: jest.fn() }))
+jest.mock('../../db/pool', () => ({ withTransaction: jest.fn() }))
 
 const CLAIMS_KEY = 'https://hasura.io/jwt/claims'
 const getUser = jest.fn()

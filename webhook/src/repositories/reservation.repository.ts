@@ -1,5 +1,5 @@
-import { hasuraTenantRequest } from '../services/tenant-scoped-hasura'
-import { query } from '../services/db'
+import { query } from '../db/pool'
+import { requireTenant } from '../db/tenant'
 import { PoolClient } from 'pg'
 import { isReservationStatus, type Reservation } from '../domain'
 
@@ -47,55 +47,48 @@ export interface CreateReservationRecordInput {
   assetCode: string
 }
 
-const CREATE_RESERVATION_MUTATION = `
-  mutation CreateReservation($object: safetrust_reservations_insert_input!) {
-    insert_safetrust_reservations_one(object: $object) {
-      id
-      apartmentId
-      guestId
-      status
-      checkInDate
-      checkOutDate
-      totalAmount
-      assetCode
-      escrowId
-      createdAt
-      tenantId
-    }
-  }
-`
+interface ReservationInsertRow {
+  id: string
+  apartment_id: string
+  guest_id: string
+  status: string
+  check_in_date: Date | string
+  check_out_date: Date | string
+  total_amount: string
+  asset_code: string
+  escrow_id: string | null
+  created_at: Date | string | null
+  tenant_id: string
+}
+
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : value
+}
 
 export async function createReservation(
   input: CreateReservationRecordInput
 ): Promise<Reservation | null> {
-  const data = await hasuraTenantRequest<{
-    insert_safetrust_reservations_one: {
-      id: string
-      apartmentId: string
-      guestId: string
-      status: string
-      checkInDate: string
-      checkOutDate: string
-      totalAmount: number
-      assetCode: string
-      escrowId: string | null
-      createdAt?: string
-      tenantId: string
-    } | null
-  }>(input.tenantId, CREATE_RESERVATION_MUTATION, {
-    object: {
-      tenantId: input.tenantId,
-      apartmentId: input.apartmentId,
-      guestId: input.guestId,
-      checkInDate: input.checkInDate,
-      checkOutDate: input.checkOutDate,
-      totalAmount: input.totalAmount,
-      assetCode: input.assetCode,
-      status: 'pending',
-    },
-  })
+  const result = await query<ReservationInsertRow>(
+    `INSERT INTO safetrust.reservations (
+       tenant_id, apartment_id, guest_id, check_in_date, check_out_date,
+       total_amount, asset_code, status
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+     RETURNING id, apartment_id, guest_id, status, check_in_date, check_out_date,
+               total_amount::text AS total_amount, asset_code, escrow_id,
+               created_at, tenant_id`,
+    [
+      requireTenant(input.tenantId),
+      input.apartmentId,
+      input.guestId,
+      input.checkInDate,
+      input.checkOutDate,
+      input.totalAmount,
+      input.assetCode,
+    ]
+  )
 
-  const reservation = data?.insert_safetrust_reservations_one
+  const reservation = result.rows[0]
   if (!reservation) return null
 
   if (!isReservationStatus(reservation.status)) {
@@ -104,16 +97,16 @@ export async function createReservation(
 
   return {
     id: reservation.id,
-    apartment_id: reservation.apartmentId,
-    guest_id: reservation.guestId,
+    apartment_id: reservation.apartment_id,
+    guest_id: reservation.guest_id,
     status: reservation.status,
-    check_in_date: reservation.checkInDate,
-    check_out_date: reservation.checkOutDate,
-    total_amount: reservation.totalAmount,
-    asset_code: reservation.assetCode,
-    escrow_id: reservation.escrowId,
-    created_at: reservation.createdAt,
-    tenant_id: reservation.tenantId,
+    check_in_date: toIsoString(reservation.check_in_date),
+    check_out_date: toIsoString(reservation.check_out_date),
+    total_amount: Number(reservation.total_amount),
+    asset_code: reservation.asset_code,
+    escrow_id: reservation.escrow_id,
+    ...(reservation.created_at != null && { created_at: toIsoString(reservation.created_at) }),
+    tenant_id: reservation.tenant_id,
   }
 }
 
@@ -138,88 +131,33 @@ export async function linkEscrowToReservation(
   tenantId: string,
   client?: TransactionClient
 ): Promise<void> {
-  if (client) {
-    const result = await client.query(
-      `
-        UPDATE safetrust.reservations
-        SET
-          escrow_id = $1,
-          status = 'escrow_created',
-          updated_at = NOW()
-        WHERE id = $2
-          AND tenant_id = $3
-          AND status = 'pending'
-          AND (escrow_id IS NULL OR escrow_id = $1)
-      `,
-      [escrowId, reservationId, tenantId]
-    ) as { rowCount?: number }
-    if (!result?.rowCount) {
-      // Allow completed same-escrow link to be retried (idempotent no-op)
-      const existing = (await client.query(
-        `SELECT id, escrow_id FROM safetrust.reservations WHERE id = $1 AND tenant_id = $2 LIMIT 1`,
-        [reservationId, tenantId]
-      )) as { rows?: Array<{ id: string; escrow_id: string | null }> }
+  const db: TransactionClient = client ?? { query }
+  const tenant = requireTenant(tenantId)
 
-      if (existing?.rows?.[0] && existing.rows[0].escrow_id === escrowId) {
-        return
-      }
-
-      throw new Error(
-        `Reservation ${reservationId} was not linked: no matching pending unlinked reservation for tenant ${tenantId}`
-      )
-    }
-    return
-  }
-
-  const mutation = `
-    mutation LinkEscrowToReservation($reservationId: uuid!, $escrowId: uuid!, $tenantId: String!) {
-      update_reservations: update_safetrust_reservations(
-        where: {
-          id: { _eq: $reservationId }
-          tenantId: { _eq: $tenantId }
-          status: { _eq: "pending" }
-          _or: [
-            { escrowId: { _is_null: true } }
-            { escrowId: { _eq: $escrowId } }
-          ]
-        }
-        _set: {
-          escrowId: $escrowId,
-          status: "escrow_created",
-          updatedAt: "now()"
-        }
-      ) {
-        affected_rows
-      }
-    }
-  `
-
-  const data = await hasuraTenantRequest<{
-    update_reservations?: { affected_rows: number }
-  }>(tenantId, mutation, {
-    reservationId,
-    escrowId,
-    tenantId,
-  })
+  const result = await db.query(
+    `
+      UPDATE safetrust.reservations
+      SET
+        escrow_id = $1,
+        status = 'escrow_created',
+        updated_at = NOW()
+      WHERE id = $2
+        AND tenant_id = $3
+        AND status = 'pending'
+        AND (escrow_id IS NULL OR escrow_id = $1)
+    `,
+    [escrowId, reservationId, tenant]
+  ) as { rowCount?: number | null }
 
   // No row means the reservation is missing, already linked to another escrow, or not pending.
-  if (!data?.update_reservations?.affected_rows) {
-    const checkQuery = `
-      query CheckSameEscrowLink($reservationId: uuid!, $tenantId: String!) {
-        reservations: safetrust_reservations(
-          where: { id: { _eq: $reservationId }, tenantId: { _eq: $tenantId } }
-          limit: 1
-        ) {
-          id
-          escrowId
-        }
-      }
-    `
-    const checkData = await hasuraTenantRequest<{
-      reservations?: Array<{ id: string; escrowId: string | null }>
-    }>(tenantId, checkQuery, { reservationId, tenantId })
+  if (!result?.rowCount) {
+    // Allow a completed same-escrow link to be retried (idempotent no-op).
+    const existing = (await db.query(
+      `SELECT id, escrow_id FROM safetrust.reservations WHERE id = $1 AND tenant_id = $2 LIMIT 1`,
+      [reservationId, tenant]
+    )) as { rows?: Array<{ id: string; escrow_id: string | null }> }
 
-    if (checkData?.reservations?.[0]?.escrowId === escrowId) {
+    if (existing?.rows?.[0] && existing.rows[0].escrow_id === escrowId) {
       return
     }
 
@@ -237,39 +175,18 @@ export async function mirrorReservationStatus(
   tenantId: string,
   client?: TransactionClient
 ): Promise<void> {
-  if (client) {
-    await client.query(
-      `
-        UPDATE safetrust.reservations
-        SET
-          status = $1,
-          updated_at = NOW()
-        WHERE escrow_id = $2
-          AND tenant_id = $3
-      `,
-      [status, escrowId, tenantId]
-    )
-    return
-  }
-
-  const mutation = `
-    mutation MirrorStatusToReservation($escrowId: uuid!, $status: String!, $tenantId: String!) {
-      update_reservations: update_safetrust_reservations(
-        where: {
-          escrowId: { _eq: $escrowId }
-          tenantId: { _eq: $tenantId }
-        }
-        _set: {
-          status: $status
-          updatedAt: "now()"
-        }
-      ) {
-        returning { id status }
-      }
-    }
-  `
-
-  await hasuraTenantRequest(tenantId, mutation, { escrowId, status, tenantId })
+  const db: TransactionClient = client ?? { query }
+  await db.query(
+    `
+      UPDATE safetrust.reservations
+      SET
+        status = $1,
+        updated_at = NOW()
+      WHERE escrow_id = $2
+        AND tenant_id = $3
+    `,
+    [status, escrowId, requireTenant(tenantId)]
+  )
 }
 
 export async function mirrorReservationStatusInTransaction(

@@ -250,7 +250,7 @@ Exporting the metadata after a run shows the trigger.
   `HASURA_EVENT_SECRET` is configured.
 - The webhook refuses to start with `NODE_ENV=production` when
   `HASURA_EVENT_SECRET` is missing (see `requireHasuraEventSecret` in
-  `webhook/src/services/hasura.ts`), so a production deployment can never
+  `webhook/src/config/event-secret.ts`), so a production deployment can never
   serve the endpoint unauthenticated.
 - In non-production the guard stays open when the secret is unset, so local
   development works with it unset; local setups that set it (see

@@ -94,22 +94,22 @@ jobs:
         run: npm ci --ignore-scripts
         working-directory: webhook
 
-      - name: Run PostgreSQL and Hasura repository integration tests
+      # The webhook reaches PostgreSQL only through SQL repositories (#808),
+      # so these tests need the database and no Hasura endpoint or secret.
+      - name: Run PostgreSQL repository integration tests
         working-directory: webhook
         env:
           RECONCILIATION_DB_TEST: 'true'
-          HASURA_INTEGRATION_TEST: 'true'
+          RESERVATION_DB_TEST: 'true'
           POSTGRES_HOST: localhost
           POSTGRES_PORT: '5434'
           POSTGRES_DB: postgres
           POSTGRES_SAFETRUST_DB: safetrust
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgrespassword
-          HASURA_GRAPHQL_ENDPOINT: http://localhost:8081/v1/graphql
-          HASURA_TEST_APARTMENT_ID: 550e8400-e29b-41d4-a716-446655440001
-          HASURA_TEST_GUEST_ID: demo-user-uid-003
+          TEST_APARTMENT_ID: 550e8400-e29b-41d4-a716-446655440001
+          TEST_GUEST_ID: demo-user-uid-003
         run: |
-          export HASURA_ADMIN_SECRET="$TEST_ADMIN_SECRET"
           npx jest --runInBand --runTestsByPath \
             src/repositories/__tests__/reconciliation.repository.integration.test.ts \
             src/repositories/__tests__/reservation.repository.integration.test.ts

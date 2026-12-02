@@ -1,7 +1,7 @@
-import { query } from '../../services/db'
+import { query } from '../../db/pool'
 import { findPropertyAvailability, searchProperties } from '../property.repository'
 
-jest.mock('../../services/db', () => ({ query: jest.fn() }))
+jest.mock('../../db/pool', () => ({ query: jest.fn() }))
 
 describe('property.repository', () => {
   beforeEach(() => {

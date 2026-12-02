@@ -20,7 +20,7 @@ const mockDbState = {
   x402Settlements: new Map<string, any>(),
 }
 
-jest.mock('../../src/services/db', () => ({
+jest.mock('../../src/db/pool', () => ({
   __esModule: true,
   default: {
     query: jest.fn(async (sql: string, params?: any[]) => {
@@ -161,7 +161,7 @@ jest.mock('../../src/services/db', () => ({
     }),
   },
   query: jest.fn(async (sql: string, params?: any[]) => {
-    return (require('../../src/services/db').default.query)(sql, params)
+    return (require('../../src/db/pool').default.query)(sql, params)
   }),
   withTransaction: jest.fn(async (cb: (client: any) => Promise<any>) => {
     const mockClient = {
@@ -366,7 +366,7 @@ describe('Agent bookings flow with an in-memory database (Issue #778)', () => {
     // Trigger reconciliation poller mirroring (reconciliation.service / mirrorReservationStatus)
     const dbClient = {
       query: (sql: string, params?: any[]) =>
-        (require('../../src/services/db').default.query)(sql, params),
+        (require('../../src/db/pool').default.query)(sql, params),
     }
     await mirrorReservationStatus(escrowDbRecord.id, 'funded', 'safetrust', dbClient as any)
 

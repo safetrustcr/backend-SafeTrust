@@ -3,11 +3,11 @@ import {
   insertHotelMessage,
   upsertHotelConversation,
 } from '../../repositories/hotel-conversation.repository'
-import { withHotelTransaction } from '../db'
+import { withHotelTransaction } from '../../db/pool'
 
 const mockClient = { query: jest.fn() }
 
-jest.mock('../db', () => ({
+jest.mock('../../db/pool', () => ({
   withHotelTransaction: jest.fn(async (fn: (client: unknown) => Promise<unknown>) => fn(mockClient)),
 }))
 
@@ -16,11 +16,8 @@ jest.mock('../../repositories/hotel-conversation.repository', () => ({
   insertHotelMessage: jest.fn(),
 }))
 
-jest.mock('../hasura', () => ({
-  hasuraRequest: jest.fn(() => {
-    throw new Error('the conversation service must not use the admin Hasura client')
-  }),
-}))
+// No Hasura client exists in the webhook any more; routes/__tests__/
+// hasura-graphql-boundary.test.ts keeps every source file off Hasura GraphQL.
 
 const mockedUpsert = upsertHotelConversation as jest.MockedFunction<typeof upsertHotelConversation>
 const mockedInsert = insertHotelMessage as jest.MockedFunction<typeof insertHotelMessage>

@@ -15,7 +15,7 @@ import {
   MAX_ATTEMPTS,
 } from '../confirmation.service'
 import { assertSignedXdrCannotAdvanceStatus, EscrowValidationError } from '../escrow.service'
-import db from '../db'
+import db from '../../db/pool'
 import {
   Keypair,
   Account,
@@ -60,7 +60,7 @@ function buildSignedXdr(options: {
   return { xdr: tx.toXDR(), hash: Buffer.from(tx.hash()).toString('hex'), keypair: kp }
 }
 
-jest.mock('../db', () => {
+jest.mock('../../db/pool', () => {
   const query = jest.fn()
   return {
     query,

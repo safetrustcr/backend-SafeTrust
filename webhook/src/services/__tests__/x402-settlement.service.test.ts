@@ -1,6 +1,6 @@
 const mockQuery = jest.fn()
 
-jest.mock('../db', () => ({
+jest.mock('../../db/pool', () => ({
   __esModule: true,
   default: {
     query: (...args: unknown[]) => mockQuery(...args),

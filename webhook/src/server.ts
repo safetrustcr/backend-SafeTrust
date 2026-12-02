@@ -1,8 +1,8 @@
 import app from './app'
-import { getHasuraAdminSecret, requireHasuraEventSecret } from './services/hasura'
+import { requireHasuraEventSecret } from './config/event-secret'
 import { initializeFirebaseAdmin } from './config/firebase-admin'
 import { getX402Config } from './config/x402'
-import { pool } from './services/db'
+import { pool } from './db/pool'
 import { logger } from './middleware/logger'
 import { startHoldExpiryJob, stopHoldExpiryJob } from './services/hold-expiry.job'
 
@@ -15,7 +15,6 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 try {
-  getHasuraAdminSecret()
   requireHasuraEventSecret()
   initializeFirebaseAdmin()
   if (process.env.X402_ENABLED === 'true') {

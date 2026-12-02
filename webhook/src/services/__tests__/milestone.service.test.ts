@@ -1,16 +1,14 @@
 'use strict';
 
-// Mock hasura service before imports.
-jest.mock('../../services/hasura', () => ({
-  hasuraRequest: jest.fn(),
-}));
-
 const mockedClient = {
   query: jest.fn(),
   release: jest.fn(),
 };
 
-jest.mock('../../services/db', () => ({
+const mockedPoolQuery = jest.fn();
+
+jest.mock('../../db/pool', () => ({
+  query: (...args: unknown[]) => mockedPoolQuery(...args),
   connect: jest.fn(async () => mockedClient),
   withTransaction: jest.fn(async (fn: (client: any) => Promise<any>) => {
     await mockedClient.query('BEGIN');
@@ -36,9 +34,6 @@ import {
   EscrowStateConflictError,
   MilestoneNotFoundError,
 } from '../../services/milestone.service';
-import { hasuraRequest } from '../../services/hasura';
-
-const mockedHasuraRequest = hasuraRequest as jest.MockedFunction<typeof hasuraRequest>;
 
 // ── validateApproveMilestonePayload ────────────────────────────────────────────
 
@@ -107,22 +102,20 @@ describe('lookupEscrowByContractId', () => {
     jest.clearAllMocks();
   });
 
-  it('returns the escrowId when found', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      trustless_work_escrows: [{ id: 'escrow-uuid-1' }],
-    });
+  it('returns the escrowId when found, scoped to the tenant', async () => {
+    mockedPoolQuery.mockResolvedValue({ rows: [{ id: 'escrow-uuid-1' }] });
 
-    const result = await lookupEscrowByContractId('contract-1');
+    const result = await lookupEscrowByContractId('contract-1', 'tenant-a');
 
     expect(result.escrowId).toBe('escrow-uuid-1');
-    expect(mockedHasuraRequest).toHaveBeenCalledWith(
-      expect.stringContaining('GetEscrowId'),
-      expect.objectContaining({ contractId: 'contract-1' })
-    );
+    const [sql, params] = mockedPoolQuery.mock.calls[0];
+    expect(sql).toContain('FROM safetrust.trustless_work_escrows');
+    expect(sql).toContain('tenant_id = $2');
+    expect(params).toEqual(['contract-1', 'tenant-a']);
   });
 
   it('throws EscrowNotFoundError (404) when no escrow is found', async () => {
-    mockedHasuraRequest.mockResolvedValue({ trustless_work_escrows: [] });
+    mockedPoolQuery.mockResolvedValue({ rows: [] });
 
     let caught: unknown;
     try {
@@ -135,23 +128,10 @@ describe('lookupEscrowByContractId', () => {
     expect((caught as EscrowNotFoundError).message).toBe('Escrow not found');
   });
 
-  it('throws EscrowNotFoundError when trustless_work_escrows is undefined', async () => {
-    mockedHasuraRequest.mockResolvedValue({});
+  it('propagates database errors upward', async () => {
+    mockedPoolQuery.mockRejectedValue(new Error('connection timeout'));
 
-    await expect(lookupEscrowByContractId('contract-1')).rejects.toBeInstanceOf(
-      EscrowNotFoundError
-    );
-  });
-
-  it('propagates Hasura errors upward', async () => {
-    const err = Object.assign(new Error('Hasura request failed'), {
-      details: [{ message: 'connection timeout' }],
-    });
-    mockedHasuraRequest.mockRejectedValue(err);
-
-    await expect(lookupEscrowByContractId('contract-1')).rejects.toThrow(
-      'Hasura request failed'
-    );
+    await expect(lookupEscrowByContractId('contract-1')).rejects.toThrow('connection timeout');
   });
 });
 

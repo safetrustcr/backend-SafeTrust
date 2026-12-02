@@ -12,7 +12,7 @@
  * If HASURA_EVENT_SECRET is not set in the environment, any caller can invoke
  * the endpoint — but only in non-production. The webhook refuses to start
  * with NODE_ENV=production when the secret is missing (see
- * requireHasuraEventSecret in services/hasura.ts, called from server.ts),
+ * requireHasuraEventSecret in config/event-secret.ts, called from server.ts),
  * so a production deployment can never serve this endpoint unauthenticated.
  * Local development sets the secret in webhook/.env.example / .env.
  */

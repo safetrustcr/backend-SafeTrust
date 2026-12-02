@@ -1,5 +1,5 @@
 import { PoolClient } from 'pg'
-import { pool, query, withTransaction } from '../../services/db'
+import { pool, query, withTransaction } from '../../db/pool'
 import {
   cancelUnfundedReservationsForExpiredHolds,
   convertHoldToReservation,
@@ -8,7 +8,7 @@ import {
   setEscrowFundingChecker,
 } from '../hold.repository'
 
-jest.mock('../../services/db', () => ({
+jest.mock('../../db/pool', () => ({
   query: jest.fn(),
   withTransaction: jest.fn(),
   pool: { connect: jest.fn(), query: jest.fn() },

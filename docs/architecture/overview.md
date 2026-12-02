@@ -25,8 +25,7 @@ flowchart TD
     end
 
     subgraph SafeTrust Backend
-        BE[Express API\nNode.js TypeScript]
-        RC[x402-processor\nNeon addon, X402_ENABLED]
+        BE[Express API\nNode.js TypeScript\nx402 via @x402 packages]
         HG[Hasura GraphQL\nv2.47.0]
     end
 
@@ -53,8 +52,9 @@ flowchart TD
     FW -->|signed XDR| FE
     FE -->|/helper/send-transaction| TW
     TW -->|submit transaction| SC
-    BE --> RC
-    BE --> HG
+    FE -->|GraphQL, user JWT| HG
+    HG -->|cron: sync-escrows| BE
+    BE -->|SQL repositories| PG
     HG --> PG
     PG --> ST
     PG --> HI
@@ -117,6 +117,21 @@ flows documented here submit through Trustless Work from the frontend, so
 SafeTrust learns their results through reconciliation polling. The indexer's
 status and field mapping, including its snapshot-freshness limitation, is
 documented in [Reconciliation and Indexer Sync](../stellar/reconciliation.md).
+
+## Data access
+
+The Express backend reaches PostgreSQL **only through `pg`**: the pools and
+`withTransaction` in [`webhook/src/db/pool.ts`](../../webhook/src/db/pool.ts)
+and the SQL repositories in `webhook/src/repositories/`. Every repository
+function that touches tenant data takes the tenant as a parameter and puts it in
+the SQL ([`webhook/src/db/tenant.ts`](../../webhook/src/db/tenant.ts)).
+
+Hasura is the frontend's API, with user tokens and role permissions. The backend
+does not send it GraphQL and has no admin secret, so a backend write can join a
+`pg` transaction and cannot bypass Hasura permissions. The only Hasura secret the
+backend reads is `HASURA_EVENT_SECRET`, which authenticates the cron triggers
+Hasura sends to it. `routes/__tests__/hasura-graphql-boundary.test.ts` fails if
+any source file under `webhook/src` calls Hasura GraphQL.
 
 ## Who calls what
 

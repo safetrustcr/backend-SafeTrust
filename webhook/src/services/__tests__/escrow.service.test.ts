@@ -1,11 +1,18 @@
 'use strict';
 
-// Mock hasura service before imports
-jest.mock('../../services/hasura', () => ({
-  hasuraRequest: jest.fn(),
+// The escrow insert and the reservation link are SQL repository calls; mock
+// them at the repository boundary so the remaining queries (tenant and
+// verification lookups) still run, in order, on the db/pool query mock.
+jest.mock('../../repositories/escrow.repository', () => ({
+  upsertInitializedEscrow: jest.fn(),
 }));
 
-jest.mock('../../services/db', () => {
+jest.mock('../../repositories/reservation.repository', () => ({
+  ...jest.requireActual('../../repositories/reservation.repository'),
+  linkEscrowToReservation: jest.fn(),
+}));
+
+jest.mock('../../db/pool', () => {
   const mockQuery = jest.fn();
   return {
     query: mockQuery,
@@ -41,15 +48,17 @@ import {
   ReservationNotFoundError,
   EscrowInitPayload,
 } from '../../services/escrow.service';
-import { hasuraRequest } from '../../services/hasura';
-import { query } from '../../services/db';
-import { TenantMismatchError } from '../../services/tenant-scoped-hasura';
+import { upsertInitializedEscrow } from '../../repositories/escrow.repository';
+import { linkEscrowToReservation } from '../../repositories/reservation.repository';
+import { query } from '../../db/pool';
+import { TenantMismatchError } from '../../db/tenant';
 import {
   logAndCheckWebhookEvent,
   markWebhookEventProcessed,
 } from '../../repositories/webhook-event.repository';
 
-const mockedHasuraRequest = hasuraRequest as jest.MockedFunction<typeof hasuraRequest>;
+const mockedUpsertEscrow = upsertInitializedEscrow as jest.MockedFunction<typeof upsertInitializedEscrow>;
+const mockedLinkReservation = linkEscrowToReservation as jest.MockedFunction<typeof linkEscrowToReservation>;
 const mockedLogAndCheckWebhookEvent =
   logAndCheckWebhookEvent as jest.MockedFunction<typeof logAndCheckWebhookEvent>;
 const mockedMarkWebhookEventProcessed =
@@ -259,7 +268,7 @@ describe('initializeEscrow', () => {
       isDuplicate: true,
       eventId: 'event-duplicate',
     });
-    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedUpsertEscrow).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith(
       'event-duplicate',
       'safetrust'
@@ -275,13 +284,8 @@ describe('initializeEscrow', () => {
     mockedQuery
       .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
       .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
-    mockedHasuraRequest
-      .mockResolvedValueOnce({
-        insert_trustless_work_escrows_one: escrowResponse,
-      })
-      .mockResolvedValueOnce({
-        update_reservations: { affected_rows: 1 },
-      });
+    mockedUpsertEscrow.mockResolvedValueOnce(escrowResponse as any);
+    mockedLinkReservation.mockResolvedValueOnce(undefined);
 
     const result = await initializeEscrow(verifiedBody(), 'safetrust', guestContext);
 
@@ -298,13 +302,8 @@ describe('initializeEscrow', () => {
       isDuplicate: false,
       eventId: 'event-1',
     });
-    mockedHasuraRequest
-      .mockResolvedValueOnce({
-        insert_trustless_work_escrows_one: escrowResponse,
-      })
-      .mockResolvedValueOnce({
-        update_reservations: { affected_rows: 1 },
-      });
+    mockedUpsertEscrow.mockResolvedValueOnce(escrowResponse as any);
+    mockedLinkReservation.mockResolvedValueOnce(undefined);
 
     const body = verifiedBody();
 
@@ -319,7 +318,8 @@ describe('initializeEscrow', () => {
       eventId: 'event-1',
       escrow: escrowResponse,
     });
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(2);
+    expect(mockedUpsertEscrow).toHaveBeenCalledTimes(1);
+    expect(mockedLinkReservation).toHaveBeenCalledTimes(1);
     expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-1', 'safetrust');
   });
 
@@ -331,11 +331,8 @@ describe('initializeEscrow', () => {
     mockedQuery
       .mockResolvedValueOnce({ rows: [{ tenant_id: 'tenant-b' }] } as any)
       .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
-    mockedHasuraRequest
-      .mockResolvedValueOnce({
-        insert_trustless_work_escrows_one: { ...escrowResponse, tenantId: 'tenant-b' },
-      })
-      .mockResolvedValueOnce({ update_reservations: { affected_rows: 1 } });
+    mockedUpsertEscrow.mockResolvedValueOnce({ ...escrowResponse, tenantId: 'tenant-b' } as any);
+    mockedLinkReservation.mockResolvedValueOnce(undefined);
 
     await initializeEscrow(verifiedBody(), 'tenant-b', guestContext);
 
@@ -343,14 +340,10 @@ describe('initializeEscrow', () => {
       expect.stringContaining('tenant_id'),
       ['res-1']
     );
-    const insertVars = mockedHasuraRequest.mock.calls[0][1] as any;
-    expect(insertVars.object.tenantId).toBe('tenant-b');
-    const linkMutation = mockedHasuraRequest.mock.calls[1][0] as string;
-    const linkVars = mockedHasuraRequest.mock.calls[1][1] as any;
-    expect(linkMutation).toContain('tenantId: { _eq: $tenantId }');
-    expect(linkVars).toEqual(
-      expect.objectContaining({ reservationId: 'res-1', tenantId: 'tenant-b' })
-    );
+    expect(mockedUpsertEscrow.mock.calls[0][1]).toBe('tenant-b');
+    const [linkedReservationId, , linkTenantId] = mockedLinkReservation.mock.calls[0];
+    expect(linkedReservationId).toBe('res-1');
+    expect(linkTenantId).toBe('tenant-b');
   });
 
   it('rejects an unknown reservation before any escrow write', async () => {
@@ -368,7 +361,7 @@ describe('initializeEscrow', () => {
       )
     ).rejects.toBeInstanceOf(ReservationNotFoundError);
 
-    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedUpsertEscrow).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 
@@ -383,7 +376,7 @@ describe('initializeEscrow', () => {
       initializeEscrow(verifiedBody(), 'safetrust', guestContext)
     ).rejects.toBeInstanceOf(TenantMismatchError);
 
-    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedUpsertEscrow).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 
@@ -396,14 +389,14 @@ describe('initializeEscrow', () => {
     mockedQuery
       .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
       .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
-    mockedHasuraRequest
-      .mockResolvedValueOnce({ insert_trustless_work_escrows_one: escrowResponse })
-      .mockResolvedValueOnce({ update_reservations: { affected_rows: 1 } });
+    mockedUpsertEscrow.mockResolvedValueOnce(escrowResponse as any);
+    mockedLinkReservation.mockResolvedValueOnce(undefined);
 
     const result = await initializeEscrow(verifiedBody(), 'safetrust', guestContext);
 
     expect(result.escrow).toEqual(escrowResponse);
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(2);
+    expect(mockedUpsertEscrow).toHaveBeenCalledTimes(1);
+    expect(mockedLinkReservation).toHaveBeenCalledTimes(1);
     expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-retry', 'safetrust');
   });
 
@@ -414,15 +407,14 @@ describe('initializeEscrow', () => {
       processed: false,
     });
     mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any);
-    mockedHasuraRequest.mockResolvedValueOnce({
-      insert_trustless_work_escrows_one: { ...escrowResponse, tenantId: 'tenant-other' },
-    });
+    mockedUpsertEscrow.mockResolvedValueOnce({ ...escrowResponse, tenantId: 'tenant-other' } as any);
 
     await expect(
       initializeEscrow(verifiedBody(), 'safetrust', guestContext)
     ).rejects.toBeInstanceOf(TenantMismatchError);
 
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
+    expect(mockedUpsertEscrow).toHaveBeenCalledTimes(1);
+    expect(mockedLinkReservation).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 
@@ -432,13 +424,11 @@ describe('initializeEscrow', () => {
       eventId: 'event-failure',
     });
     mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any);
-    mockedHasuraRequest.mockRejectedValue(
-      new Error('Hasura request failed')
-    );
+    mockedUpsertEscrow.mockRejectedValue(new Error('escrow insert failed'));
 
     await expect(
       initializeEscrow(verifiedBody(), 'safetrust', guestContext)
-    ).rejects.toThrow('Hasura request failed');
+    ).rejects.toThrow('escrow insert failed');
 
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
@@ -460,7 +450,7 @@ describe('initializeEscrow', () => {
       })
     ).rejects.toBeInstanceOf(EscrowValidationError);
 
-    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedUpsertEscrow).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 
@@ -478,7 +468,7 @@ describe('initializeEscrow', () => {
       )
     ).rejects.toBeInstanceOf(EscrowValidationError);
 
-    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedUpsertEscrow).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 
@@ -490,15 +480,14 @@ describe('initializeEscrow', () => {
     mockedQuery
       .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
       .mockResolvedValueOnce({ rows: [] } as any);
-    mockedHasuraRequest.mockResolvedValueOnce({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+    mockedUpsertEscrow.mockResolvedValueOnce(escrowResponse as any);
 
     await expect(
       initializeEscrow(verifiedBody(), 'safetrust', guestContext)
     ).rejects.toBeInstanceOf(ReservationNotFoundError);
 
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
+    expect(mockedUpsertEscrow).toHaveBeenCalledTimes(1);
+    expect(mockedLinkReservation).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 
@@ -512,9 +501,7 @@ describe('initializeEscrow', () => {
       .mockResolvedValueOnce({
         rows: [matchingReservation({ host_wallet: 'GOTHERHOST' })],
       } as any);
-    mockedHasuraRequest.mockResolvedValueOnce({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+    mockedUpsertEscrow.mockResolvedValueOnce(escrowResponse as any);
 
     await expect(
       initializeEscrow(verifiedBody(), 'safetrust', guestContext)
@@ -524,7 +511,8 @@ describe('initializeEscrow', () => {
       expect.stringContaining("SET status = 'untrusted'"),
       expect.any(Array)
     );
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
+    expect(mockedUpsertEscrow).toHaveBeenCalledTimes(1);
+    expect(mockedLinkReservation).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 });
@@ -536,54 +524,42 @@ describe('persistEscrow', () => {
     id: 'escrow-uuid-1',
     contractId: 'contract-1',
     status: 'created',
-    createdAt: '2026-01-01T00:00:00Z',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    tenantId: 'safetrust',
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it('calls hasuraRequest and returns the created escrow', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+  it('upserts through the escrow repository and returns the stored escrow', async () => {
+    mockedUpsertEscrow.mockResolvedValue(escrowResponse as any);
 
     const result = await persistEscrow(validPayload(), 'safetrust');
 
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
-    expect(mockedHasuraRequest).toHaveBeenCalledWith(
-      expect.stringContaining('InitializeEscrow'),
-      expect.objectContaining({
-        object: expect.objectContaining({
-          contractId: 'contract-1',
-          status: 'created',
-          tenantId: 'safetrust',
-        }),
-      })
-    );
-
-    const mutation = mockedHasuraRequest.mock.calls[0][0] as string;
-    expect(mutation).toContain('on_conflict');
-    expect(mutation).toContain(
-      'constraint: trustless_work_escrows_contract_id_key'
-    );
-    expect(mutation).toContain('update_columns: [contractId]');
-
-    expect(result).toEqual(escrowResponse);
-
-    const callArgs = mockedHasuraRequest.mock.calls[0][1] as any;
-    expect(callArgs.object.escrowMetadata.roles).toMatchObject({
+    expect(mockedUpsertEscrow).toHaveBeenCalledTimes(1);
+    const [input, tenantId] = mockedUpsertEscrow.mock.calls[0];
+    expect(tenantId).toBe('safetrust');
+    expect(input).toMatchObject({
+      contractId: 'contract-1',
+      marker: 'GMARKER',
+      approver: 'GAPPROVER',
+      releaser: 'GRELEASER',
+      escrowType: 'single_release',
+      assetCode: 'USDC',
+      amount: 100,
+    });
+    expect(input.escrowMetadata.roles).toMatchObject({
       approver: 'GAPPROVER',
       serviceProvider: 'GMARKER',
       releaseSigner: 'GRELEASER',
     });
-    expect(callArgs.object).not.toHaveProperty('bookingMetadata');
+    expect(input).not.toHaveProperty('bookingMetadata');
+    expect(result).toEqual(escrowResponse);
   });
 
   it('does not trust payer-supplied receiver role metadata', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+    mockedUpsertEscrow.mockResolvedValue(escrowResponse as any);
 
     await persistEscrow(validPayload({
       raw: {
@@ -592,53 +568,38 @@ describe('persistEscrow', () => {
       } as any,
     }), 'safetrust');
 
-    const callArgs = mockedHasuraRequest.mock.calls[0][1] as any;
-    expect(callArgs.object.escrowMetadata.roles.receiver).toBeNull();
-    expect(callArgs.object.escrowMetadata.roles.receiver).not.toBe('PAYER_CONTROLLED_WALLET');
+    const [input] = mockedUpsertEscrow.mock.calls[0];
+    const roles = input.escrowMetadata.roles as Record<string, unknown>;
+    expect(roles.receiver).toBeNull();
+    expect(roles.receiver).not.toBe('PAYER_CONTROLLED_WALLET');
   });
 
   it('writes the tenant passed by the caller instead of a literal', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+    mockedUpsertEscrow.mockResolvedValue(escrowResponse as any);
 
     await persistEscrow(validPayload(), 'tenant-b');
 
-    const callArgs = mockedHasuraRequest.mock.calls[0][1] as any;
-    expect(callArgs.object.tenantId).toBe('tenant-b');
+    expect(mockedUpsertEscrow.mock.calls[0][1]).toBe('tenant-b');
   });
 
-  it('throws when Hasura returns no escrow record', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      insert_trustless_work_escrows_one: undefined,
-    });
+  it('propagates repository errors upward', async () => {
+    mockedUpsertEscrow.mockRejectedValue(new Error('Failed to insert escrow record'));
 
     await expect(persistEscrow(validPayload(), 'safetrust')).rejects.toThrow(
       'Failed to insert escrow record'
     );
   });
 
-  it('propagates Hasura errors upward', async () => {
-    const err = Object.assign(new Error('Hasura request failed'), {
-      details: [{ message: 'unique constraint violation' }],
-    });
-    mockedHasuraRequest.mockRejectedValue(err);
-
-    await expect(persistEscrow(validPayload(), 'safetrust')).rejects.toThrow('Hasura request failed');
-  });
-
   it('uses defaults for optional fields', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+    mockedUpsertEscrow.mockResolvedValue(escrowResponse as any);
 
     await persistEscrow(validPayload(), 'safetrust');
 
-    const callArgs = mockedHasuraRequest.mock.calls[0][1] as any;
-    expect(callArgs.object.contractId).toBe('contract-1');
-    expect(callArgs.object.assetCode).toBe('USDC');
-    expect(callArgs.object.resolver).toBeNull();
-    expect(callArgs.object.bookingId).toBeUndefined();
+    const [input] = mockedUpsertEscrow.mock.calls[0];
+    expect(input.contractId).toBe('contract-1');
+    expect(input.assetCode).toBe('USDC');
+    expect(input.resolver).toBeNull();
+    expect(input).not.toHaveProperty('bookingId');
   });
 });
 
@@ -673,42 +634,22 @@ describe('linkReservationToEscrow', () => {
     jest.clearAllMocks();
   });
 
-  it('calls hasuraRequest with the correct reservationId and escrowId', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      update_reservations: { affected_rows: 1 },
-    });
+  it('links through the reservation repository with the tenant', async () => {
+    mockedLinkReservation.mockResolvedValue(undefined);
 
     await linkReservationToEscrow('res-1', 'escrow-1', 'safetrust');
 
-    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
-    expect(mockedHasuraRequest).toHaveBeenCalledWith(
-      expect.stringContaining('LinkEscrowToReservation'),
-      expect.objectContaining({
-        reservationId: 'res-1',
-        escrowId: 'escrow-1',
-        tenantId: 'safetrust',
-      })
-    );
+    expect(mockedLinkReservation).toHaveBeenCalledTimes(1);
+    expect(mockedLinkReservation).toHaveBeenCalledWith('res-1', 'escrow-1', 'safetrust');
   });
 
-  it('throws when no reservation in the tenant matches', async () => {
-    mockedHasuraRequest.mockResolvedValue({
-      update_reservations: { affected_rows: 0 },
-    });
+  it('propagates repository errors upward', async () => {
+    mockedLinkReservation.mockRejectedValue(
+      new Error('Reservation res-1 was not linked: no matching pending unlinked reservation for tenant safetrust')
+    );
 
     await expect(linkReservationToEscrow('res-1', 'escrow-1', 'safetrust')).rejects.toThrow(
       'Reservation res-1 was not linked'
-    );
-  });
-
-  it('propagates Hasura errors upward', async () => {
-    const err = Object.assign(new Error('Hasura request failed'), {
-      details: [{ message: 'not found' }],
-    });
-    mockedHasuraRequest.mockRejectedValue(err);
-
-    await expect(linkReservationToEscrow('res-missing', 'escrow-1', 'safetrust')).rejects.toThrow(
-      'Hasura request failed'
     );
   });
 });

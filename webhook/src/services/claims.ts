@@ -1,6 +1,6 @@
 import { getApp } from 'firebase-admin/app'
 import { findFirebaseUidById, listUserRoles } from '../repositories/user.repository'
-import { withTransaction } from './db'
+import { withTransaction } from '../db/pool'
 
 const CLAIMS_KEY = 'https://hasura.io/jwt/claims'
 const PRECEDENCE = ['admin', 'host', 'guest']

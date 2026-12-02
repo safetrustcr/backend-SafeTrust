@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import db from './db'
+import db from '../db/pool'
 import { getTrustlessWorkApiKey, getTrustlessWorkApiUrl } from '../lib/source-adapters/tw.adapter'
 import { logger } from '../middleware/logger'
 import { ServiceUnavailableError } from '../utils/errors'

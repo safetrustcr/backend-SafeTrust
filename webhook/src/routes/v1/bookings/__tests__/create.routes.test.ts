@@ -15,7 +15,7 @@ jest.mock('../../../../services/x402-settlement.service', () => ({
   findSettledBookingFee: (...args: unknown[]) => mockFindSettledBookingFee(...args),
 }))
 
-jest.mock('../../../../services/db', () => ({
+jest.mock('../../../../db/pool', () => ({
   __esModule: true,
   default: {
     query: (...args: unknown[]) => mockQuery(...args),

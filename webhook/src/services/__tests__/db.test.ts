@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { resolveDbConfig } from '../db'
+import { resolveDbConfig } from '../../db/pool'
 
 const baseEnv = (): NodeJS.ProcessEnv => ({
   NODE_ENV: 'test',

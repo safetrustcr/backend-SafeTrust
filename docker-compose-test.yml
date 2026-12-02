@@ -141,12 +141,9 @@ services:
       - NODE_ENV=test
       - PORT=3001
       - WEBHOOK_PORT=3001
-      - HASURA_ADMIN_SECRET=${TEST_ADMIN_SECRET:?Set TEST_ADMIN_SECRET or run bin/test}
-      - HASURA_GRAPHQL_ADMIN_SECRET=${TEST_ADMIN_SECRET:?Set TEST_ADMIN_SECRET or run bin/test}
       # Shared secret the Karate suite sends as `x-hasura-event-secret`;
       # must match the value the karate service passes to karate-config.js.
       - HASURA_EVENT_SECRET=${TEST_EVENT_SECRET:-test-event-secret}
-      - HASURA_GRAPHQL_ENDPOINT=http://graphql-engine-test:8080/v1/graphql
       - POSTGRES_HOST=postgres_test
       - POSTGRES_PORT=5432
       - POSTGRES_DB=postgres

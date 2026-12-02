@@ -1,10 +1,10 @@
-import { hasuraTenantRequest } from './tenant-scoped-hasura';
+import { findEscrowIdByContractId } from '../repositories/escrow.repository';
 import { AppError, NotFoundError } from '../utils/errors';
 import {
   logAndCheckWebhookEvent,
   markWebhookEventProcessed,
 } from '../repositories/webhook-event.repository';
-import { withTransaction } from './db';
+import { withTransaction } from '../db/pool';
 import { getPlatformTenantId } from '../config/tenant';
 import {
   getValidPriorStates,
@@ -13,7 +13,7 @@ import {
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
-/** Result of resolving a contractId to its internal Hasura UUID. */
+/** Result of resolving a contractId to its internal escrow UUID. */
 export interface EscrowLookupResult {
   escrowId: string;
 }
@@ -81,22 +81,7 @@ export async function lookupEscrowByContractId(
   contractId: string,
   tenantId: string = getPlatformTenantId()
 ): Promise<EscrowLookupResult> {
-  const query = `
-    query GetEscrowId($contractId: String!, $tenantId: String!) {
-      trustless_work_escrows(where: {
-        contractId: { _eq: $contractId },
-        tenantId: { _eq: $tenantId }
-      }) {
-        id
-      }
-    }
-  `;
-
-  const data = await hasuraTenantRequest<{
-    trustless_work_escrows?: Array<{ id: string }>;
-  }>(tenantId, query, { contractId, tenantId });
-
-  const escrowId = data.trustless_work_escrows?.[0]?.id;
+  const escrowId = await findEscrowIdByContractId(contractId, tenantId);
   if (!escrowId) {
     throw new EscrowNotFoundError('Escrow not found');
   }
