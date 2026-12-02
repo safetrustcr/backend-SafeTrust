@@ -225,7 +225,7 @@ describe('initialize.route with official x402 payment gate', () => {
     })
 
     it('rejects valid v2 PAYMENT-SIGNATURE without an authenticated Firebase guest', async () => {
-      const unpaidRes = await request(app).post('/api/escrows/initialize').send({})
+      const unpaidRes = await request(app).post('/api/escrows/initialize').send(validEscrowBody)
       const paymentRequired = JSON.parse(
         Buffer.from(unpaidRes.headers['payment-required'], 'base64').toString('utf8')
       )

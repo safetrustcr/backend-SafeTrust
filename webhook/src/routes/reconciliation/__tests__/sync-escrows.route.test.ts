@@ -2,7 +2,7 @@
 
 import { Request, Response, NextFunction } from 'express'
 import { hasuraSecretGuard } from '../sync-escrows.route'
-import { AuthError } from '../../utils/errors'
+import { AuthError } from '../../../utils/errors'
 
 jest.mock('../sync-escrows.handler', () => ({
   syncEscrowsHandler: jest.fn(),

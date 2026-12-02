@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction, RequestHandler } from 'express
 import { paymentMiddleware } from '@x402/express'
 import { initializeEscrowHandler } from './initialize.handler'
 import { authMiddleware } from '../../middleware/auth.middleware'
+import { apiRouteIpRateLimit } from '../../middleware/rate-limit'
 import {
   consumeVerifiedPayer,
   getX402Config,
@@ -83,6 +84,7 @@ export function setPaymentMiddleware(mw: RequestHandler | null): void {
 
 router.post(
   '/api/escrows/initialize',
+  apiRouteIpRateLimit,
   (req: Request, res: Response, next: NextFunction) => {
     if (process.env.X402_ENABLED !== 'true') {
       // Fails closed with a typed 503 so the shared error handler owns the

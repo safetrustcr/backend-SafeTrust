@@ -1,10 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ES2022",
+    "module": "none",
     "strict": true,
+    "alwaysStrict": false,
     "noEmitOnError": true,
-    "types": [],
+    "types": []
   },
   "files": [
     "src/test/resources/karate-config.ts",
