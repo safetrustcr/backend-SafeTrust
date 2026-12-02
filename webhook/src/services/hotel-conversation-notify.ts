@@ -1,7 +1,8 @@
 'use strict'
 
-import { query } from './db'
+import { hotelQuery } from './db'
 import { sendHotelConversationMessage } from './hotel-conversation.service'
+import { logger } from '../middleware/logger'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -47,7 +48,11 @@ class NotificationTimeoutError extends Error {
 export async function resolveHotelEscrowParties(
   contractId: string
 ): Promise<HotelEscrowParties | null> {
-  const result = await query<{
+  // Hotel escrows are rows of hotel_industry.escrow_transactions (they carry
+  // reservation_id; safetrust.escrow_transactions has no such column), so the
+  // whole lookup stays inside the hotel_industry database. A contract id that
+  // only exists in safetrust is not a hotel escrow and resolves to null.
+  const result = await hotelQuery<{
     reservation_id:        string
     escrow_transaction_id: string
     apartment_id:          string
@@ -60,9 +65,7 @@ export async function resolveHotelEscrowParties(
        r.apartment_id,
        host_u.id       AS host_id,
        guest_u.id      AS guest_id
-     FROM safetrust.trustless_work_escrows twe
-     JOIN safetrust.escrow_transactions et
-       ON et.escrow_id = twe.id
+     FROM hotel_industry.escrow_transactions et
      JOIN hotel_industry.reservations res
        ON et.reservation_id = res.id
      JOIN hotel_industry.rooms r
@@ -76,6 +79,8 @@ export async function resolveHotelEscrowParties(
        ON guest_etu.escrow_transaction_id = et.id
       AND UPPER(guest_etu.role) IN ('RENTER', 'GUEST')
      LEFT JOIN hotel_industry.users guest_u
+       ON guest_u.email = guest_etu.user_email
+     WHERE et.contract_id = $1
        ON guest_u.id = guest_etu.user_id
      WHERE twe.contract_id = $1
      LIMIT 1`,
@@ -121,9 +126,7 @@ async function deliverHotelEscrowMessage({
   const parties = await resolveHotelEscrowParties(contractId)
 
   if (!parties) {
-    console.log(
-      `[hotel-notify] ⏭ skip — no hotel escrow parties for contractId: ${contractId}`
-    )
+    logger.info('hotel_conversation.notification_skipped', { contractId, reason: 'no_parties' })
     return
   }
 
@@ -138,7 +141,7 @@ async function deliverHotelEscrowMessage({
     eventType,
   })
 
-  console.log(`[hotel-notify] ✅ automated message sent — event_type: ${eventType}`)
+  logger.info('hotel_conversation.notification_sent', { contractId, eventType })
 }
 
 // ── Service ────────────────────────────────────────────────────────────────────
@@ -161,10 +164,11 @@ export async function notifyHotelEscrowConversation(
   try {
     await withinTimeBudget(work, timeoutMs)
   } catch (error) {
-    const err = error as Error
-    console.error(
-      `[hotel-notify] ❌ ${params.eventType} for contractId ${params.contractId} — ${err.message}`
-    )
+    logger.error('hotel_conversation.notification_failed', {
+      contractId: params.contractId,
+      eventType: params.eventType,
+      error,
+    })
   }
 }
 

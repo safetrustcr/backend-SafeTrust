@@ -94,6 +94,7 @@ jobs:
           POSTGRES_HOST: localhost
           POSTGRES_PORT: '5434'
           POSTGRES_DB: postgres
+          POSTGRES_SAFETRUST_DB: safetrust
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgrespassword
           HASURA_GRAPHQL_ENDPOINT: http://localhost:8081/v1/graphql

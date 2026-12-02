@@ -5,9 +5,15 @@ jest.mock('../../services/hasura', () => ({
   hasuraRequest: jest.fn(),
 }));
 
-jest.mock('../../services/db', () => ({
-  query: jest.fn(),
-}));
+jest.mock('../../services/db', () => {
+  const mockQuery = jest.fn();
+  return {
+    query: mockQuery,
+    withTransaction: jest.fn(async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
+      fn({ query: mockQuery })
+    ),
+  };
+});
 
 jest.mock('../../repositories/webhook-event.repository', () => ({
   getWebhookEventIdentity: jest.fn(() => 'test-event-identity'),
@@ -26,7 +32,7 @@ jest.mock('../../lib/stellar-amounts', () => ({
 }));
 
 import {
-  validateEscrowInitializationPayload,
+  parseEscrowInitializationPayload,
   initializeEscrow,
   persistEscrow,
   isEscrowParty,
@@ -83,15 +89,15 @@ function validPayload(overrides: Partial<EscrowInitPayload> = {}): EscrowInitPay
   };
 }
 
-// ── validateEscrowInitializationPayload ────────────────────────────────────────
+// ── parseEscrowInitializationPayload ──────────────────────────────────────────
 
-describe('validateEscrowInitializationPayload', () => {
+describe('parseEscrowInitializationPayload', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
   it('returns a normalized payload for a valid body', () => {
-    const result = validateEscrowInitializationPayload(validBody());
+    const result = parseEscrowInitializationPayload(validBody());
 
     expect(result.contract_id).toBe('contract-1');
     expect(result.escrow_type).toBe('single_release');
@@ -100,7 +106,7 @@ describe('validateEscrowInitializationPayload', () => {
   });
 
   it('throws EscrowValidationError when required fields are missing', () => {
-    expect(() => validateEscrowInitializationPayload({ contract_id: 'x' })).toThrow(
+    expect(() => parseEscrowInitializationPayload({ contract_id: 'x' })).toThrow(
       EscrowValidationError
     );
   });
@@ -108,7 +114,7 @@ describe('validateEscrowInitializationPayload', () => {
   it('throws EscrowValidationError with 400 status for missing fields', () => {
     expect.assertions(2);
     try {
-      validateEscrowInitializationPayload({});
+      parseEscrowInitializationPayload({});
     } catch (err) {
       expect(err).toBeInstanceOf(EscrowValidationError);
       expect((err as EscrowValidationError).statusCode).toBe(400);
@@ -117,7 +123,7 @@ describe('validateEscrowInitializationPayload', () => {
 
   it('rejects a zero escrow amount', () => {
     expect(() =>
-      validateEscrowInitializationPayload(validBody({ amount: 0 }))
+      parseEscrowInitializationPayload(validBody({ amount: 0 }))
     ).toThrow(EscrowValidationError);
   });
 
@@ -129,19 +135,28 @@ describe('validateEscrowInitializationPayload', () => {
     ['a negative value', -1],
   ])('rejects %s amounts', (_description, amount) => {
     expect(() =>
-      validateEscrowInitializationPayload(validBody({ amount }))
+      parseEscrowInitializationPayload(validBody({ amount }))
     ).toThrow(EscrowValidationError);
   });
 
   it('throws EscrowValidationError for an invalid escrow_type', () => {
     expect(() =>
-      validateEscrowInitializationPayload(validBody({ escrow_type: 'invalid' }))
+      parseEscrowInitializationPayload(validBody({ escrow_type: 'invalid' }))
     ).toThrow(EscrowValidationError);
+  });
+
+  it('accepts string and null reservation IDs, and rejects other types', () => {
+    expect(parseEscrowInitializationPayload(validBody({ reservation_id: 'res-1' })).reservation_id)
+      .toBe('res-1');
+    expect(parseEscrowInitializationPayload(validBody({ reservation_id: null })).reservation_id)
+      .toBeNull();
+    expect(() => parseEscrowInitializationPayload(validBody({ reservation_id: 123 })))
+      .toThrow(EscrowValidationError);
   });
 
   it('accepts both valid escrow_type values', () => {
     expect(() =>
-      validateEscrowInitializationPayload(validBody({ escrow_type: 'multi_release' }))
+      parseEscrowInitializationPayload(validBody({ escrow_type: 'multi_release' }))
     ).not.toThrow();
   });
 
@@ -152,7 +167,7 @@ describe('validateEscrowInitializationPayload', () => {
       zk_threshold_stroops: '1000000000',
       zk_balance_commitment: 'ab'.repeat(32),
     });
-    const result = validateEscrowInitializationPayload(payload);
+    const result = parseEscrowInitializationPayload(payload);
     expect(result).toBeDefined();
     expect(result.contract_id).toBe('contract-1');
     expect(result.amount).toBe(100);
@@ -164,6 +179,14 @@ describe('validateEscrowInitializationPayload', () => {
 // ── initializeEscrow ──────────────────────────────────────────────────────────
 
 describe('initializeEscrow', () => {
+  const originalNetwork = process.env.STELLAR_NETWORK;
+  const originalPlatformWallet = process.env.SAFETRUST_PLATFORM_WALLET;
+  const originalReleaseSigner = process.env.SAFETRUST_RELEASE_SIGNER;
+  const originalDisputeResolver = process.env.SAFETRUST_DISPUTE_RESOLVER;
+
+  const USDC_TESTNET_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+  const guestContext = { callerUserId: 'guest-1', isServerAgent: false };
+
   const escrowResponse = {
     id: 'escrow-uuid-1',
     contractId: 'contract-1',
@@ -172,9 +195,56 @@ describe('initializeEscrow', () => {
     tenantId: 'safetrust',
   };
 
+  function verifiedBody(overrides: Record<string, unknown> = {}) {
+    return validBody({
+      asset_issuer: USDC_TESTNET_ISSUER,
+      booking_metadata: { reservation_id: 'res-1' },
+      ...overrides,
+    });
+  }
+
+  function matchingReservation(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'res-1',
+      status: 'pending',
+      total_amount: 100,
+      asset_code: 'USDC',
+      guest_id: 'guest-1',
+      owner_id: 'host-1',
+      escrow_id: null,
+      guest_wallet: 'GAPPROVER',
+      host_wallet: 'GMARKER',
+      ...overrides,
+    };
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
+    process.env.STELLAR_NETWORK = 'testnet';
+    delete process.env.SAFETRUST_PLATFORM_WALLET;
+    delete process.env.SAFETRUST_RELEASE_SIGNER;
+    delete process.env.SAFETRUST_DISPUTE_RESOLVER;
     mockedMarkWebhookEventProcessed.mockResolvedValue(undefined);
+    mockedQuery.mockResolvedValue({ rows: [] } as any);
+  });
+
+  afterAll(() => {
+    if (originalNetwork === undefined) delete process.env.STELLAR_NETWORK;
+    else process.env.STELLAR_NETWORK = originalNetwork;
+    if (originalPlatformWallet === undefined) delete process.env.SAFETRUST_PLATFORM_WALLET;
+    else process.env.SAFETRUST_PLATFORM_WALLET = originalPlatformWallet;
+    if (originalReleaseSigner === undefined) delete process.env.SAFETRUST_RELEASE_SIGNER;
+    else process.env.SAFETRUST_RELEASE_SIGNER = originalReleaseSigner;
+    if (originalDisputeResolver === undefined) delete process.env.SAFETRUST_DISPUTE_RESOLVER;
+    else process.env.SAFETRUST_DISPUTE_RESOLVER = originalDisputeResolver;
+  });
+
+  it('rejects a malformed reservation ID before logging the webhook event', async () => {
+    await expect(
+      initializeEscrow(validBody({ reservation_id: 123 }), 'safetrust')
+    ).rejects.toBeInstanceOf(EscrowValidationError);
+
+    expect(mockedLogAndCheckWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('returns duplicate without persisting the escrow', async () => {
@@ -183,7 +253,7 @@ describe('initializeEscrow', () => {
       eventId: 'event-duplicate',
     });
 
-    const result = await initializeEscrow(validBody(), 'safetrust');
+    const result = await initializeEscrow(verifiedBody(), 'safetrust', guestContext);
 
     expect(result).toEqual({
       isDuplicate: true,
@@ -191,7 +261,8 @@ describe('initializeEscrow', () => {
     });
     expect(mockedHasuraRequest).not.toHaveBeenCalled();
     expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith(
-      'event-duplicate'
+      'event-duplicate',
+      'safetrust'
     );
   });
 
@@ -201,18 +272,25 @@ describe('initializeEscrow', () => {
       eventId: 'event-retry',
       processed: false,
     });
-    mockedHasuraRequest.mockResolvedValueOnce({
-      insert_trustless_work_escrows_one: escrowResponse,
-    });
+    mockedQuery
+      .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
+      .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
+    mockedHasuraRequest
+      .mockResolvedValueOnce({
+        insert_trustless_work_escrows_one: escrowResponse,
+      })
+      .mockResolvedValueOnce({
+        update_reservations: { affected_rows: 1 },
+      });
 
-    const result = await initializeEscrow(validBody(), 'safetrust');
+    const result = await initializeEscrow(verifiedBody(), 'safetrust', guestContext);
 
     expect(result).toEqual({
       isDuplicate: false,
       eventId: 'event-retry',
       escrow: escrowResponse,
     });
-    expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-retry');
+    expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-retry', 'safetrust');
   });
 
   it('persists, links reservation, and marks the event processed', async () => {
@@ -228,11 +306,13 @@ describe('initializeEscrow', () => {
         update_reservations: { affected_rows: 1 },
       });
 
-    const body = validBody({ booking_metadata: { reservation_id: 'res-1' } });
+    const body = verifiedBody();
 
-    mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any);
+    mockedQuery
+      .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
+      .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
 
-    const result = await initializeEscrow(body, 'safetrust');
+    const result = await initializeEscrow(body, 'safetrust', guestContext);
 
     expect(result).toEqual({
       isDuplicate: false,
@@ -240,7 +320,7 @@ describe('initializeEscrow', () => {
       escrow: escrowResponse,
     });
     expect(mockedHasuraRequest).toHaveBeenCalledTimes(2);
-    expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-1');
+    expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-1', 'safetrust');
   });
 
   it('uses the resolved reservation tenant for the escrow insert and the link', async () => {
@@ -248,17 +328,16 @@ describe('initializeEscrow', () => {
       isDuplicate: false,
       eventId: 'event-1',
     });
-    mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'tenant-b' }] } as any);
+    mockedQuery
+      .mockResolvedValueOnce({ rows: [{ tenant_id: 'tenant-b' }] } as any)
+      .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
     mockedHasuraRequest
       .mockResolvedValueOnce({
         insert_trustless_work_escrows_one: { ...escrowResponse, tenantId: 'tenant-b' },
       })
       .mockResolvedValueOnce({ update_reservations: { affected_rows: 1 } });
 
-    await initializeEscrow(
-      validBody({ booking_metadata: { reservation_id: 'res-1' } }),
-      'tenant-b'
-    );
+    await initializeEscrow(verifiedBody(), 'tenant-b', guestContext);
 
     expect(mockedQuery).toHaveBeenCalledWith(
       expect.stringContaining('tenant_id'),
@@ -283,8 +362,9 @@ describe('initializeEscrow', () => {
 
     await expect(
       initializeEscrow(
-        validBody({ booking_metadata: { reservation_id: 'res-missing' } }),
-        'safetrust'
+        verifiedBody({ booking_metadata: { reservation_id: 'res-missing' } }),
+        'safetrust',
+        guestContext
       )
     ).rejects.toBeInstanceOf(ReservationNotFoundError);
 
@@ -300,10 +380,7 @@ describe('initializeEscrow', () => {
     mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'tenant-other' }] } as any);
 
     await expect(
-      initializeEscrow(
-        validBody({ booking_metadata: { reservation_id: 'res-1' } }),
-        'safetrust'
-      )
+      initializeEscrow(verifiedBody(), 'safetrust', guestContext)
     ).rejects.toBeInstanceOf(TenantMismatchError);
 
     expect(mockedHasuraRequest).not.toHaveBeenCalled();
@@ -316,19 +393,18 @@ describe('initializeEscrow', () => {
       eventId: 'event-retry',
       processed: false,
     });
-    mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any);
+    mockedQuery
+      .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
+      .mockResolvedValueOnce({ rows: [matchingReservation()] } as any);
     mockedHasuraRequest
       .mockResolvedValueOnce({ insert_trustless_work_escrows_one: escrowResponse })
       .mockResolvedValueOnce({ update_reservations: { affected_rows: 1 } });
 
-    const result = await initializeEscrow(
-      validBody({ booking_metadata: { reservation_id: 'res-1' } }),
-      'safetrust'
-    );
+    const result = await initializeEscrow(verifiedBody(), 'safetrust', guestContext);
 
     expect(result.escrow).toEqual(escrowResponse);
     expect(mockedHasuraRequest).toHaveBeenCalledTimes(2);
-    expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-retry');
+    expect(mockedMarkWebhookEventProcessed).toHaveBeenCalledWith('event-retry', 'safetrust');
   });
 
   it('rejects an existing escrow owned by another tenant before linking', async () => {
@@ -343,10 +419,7 @@ describe('initializeEscrow', () => {
     });
 
     await expect(
-      initializeEscrow(
-        validBody({ booking_metadata: { reservation_id: 'res-1' } }),
-        'safetrust'
-      )
+      initializeEscrow(verifiedBody(), 'safetrust', guestContext)
     ).rejects.toBeInstanceOf(TenantMismatchError);
 
     expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
@@ -358,14 +431,100 @@ describe('initializeEscrow', () => {
       isDuplicate: false,
       eventId: 'event-failure',
     });
+    mockedQuery.mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any);
     mockedHasuraRequest.mockRejectedValue(
       new Error('Hasura request failed')
     );
 
     await expect(
-      initializeEscrow(validBody(), 'safetrust')
+      initializeEscrow(verifiedBody(), 'safetrust', guestContext)
     ).rejects.toThrow('Hasura request failed');
 
+    expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
+  });
+
+  it('rejects initialization when caller context is missing or server-agent flagged', async () => {
+    mockedLogAndCheckWebhookEvent.mockResolvedValue({
+      isDuplicate: false,
+      eventId: 'event-no-auth',
+    });
+
+    await expect(
+      initializeEscrow(verifiedBody(), 'safetrust')
+    ).rejects.toBeInstanceOf(EscrowValidationError);
+
+    await expect(
+      initializeEscrow(verifiedBody(), 'safetrust', {
+        callerUserId: 'agent-1',
+        isServerAgent: true,
+      })
+    ).rejects.toBeInstanceOf(EscrowValidationError);
+
+    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
+  });
+
+  it('rejects initialization when reservation_id is missing', async () => {
+    mockedLogAndCheckWebhookEvent.mockResolvedValue({
+      isDuplicate: false,
+      eventId: 'event-no-res',
+    });
+
+    await expect(
+      initializeEscrow(
+        validBody({ asset_issuer: USDC_TESTNET_ISSUER }),
+        'safetrust',
+        guestContext
+      )
+    ).rejects.toBeInstanceOf(EscrowValidationError);
+
+    expect(mockedHasuraRequest).not.toHaveBeenCalled();
+    expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
+  });
+
+  it('rejects initialization when verification data is not found', async () => {
+    mockedLogAndCheckWebhookEvent.mockResolvedValue({
+      isDuplicate: false,
+      eventId: 'event-missing-verification-data',
+    });
+    mockedQuery
+      .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
+      .mockResolvedValueOnce({ rows: [] } as any);
+    mockedHasuraRequest.mockResolvedValueOnce({
+      insert_trustless_work_escrows_one: escrowResponse,
+    });
+
+    await expect(
+      initializeEscrow(verifiedBody(), 'safetrust', guestContext)
+    ).rejects.toBeInstanceOf(ReservationNotFoundError);
+
+    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
+    expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
+  });
+
+  it('marks escrow untrusted and rejects when escrow terms mismatch reservation', async () => {
+    mockedLogAndCheckWebhookEvent.mockResolvedValue({
+      isDuplicate: false,
+      eventId: 'event-mismatch',
+    });
+    mockedQuery
+      .mockResolvedValueOnce({ rows: [{ tenant_id: 'safetrust' }] } as any)
+      .mockResolvedValueOnce({
+        rows: [matchingReservation({ host_wallet: 'GOTHERHOST' })],
+      } as any);
+    mockedHasuraRequest.mockResolvedValueOnce({
+      insert_trustless_work_escrows_one: escrowResponse,
+    });
+
+    await expect(
+      initializeEscrow(verifiedBody(), 'safetrust', guestContext)
+    ).rejects.toBeInstanceOf(EscrowValidationError);
+
+    expect(mockedQuery).toHaveBeenCalledWith(
+      expect.stringContaining("SET status = 'untrusted'"),
+      expect.any(Array)
+    );
+    expect(mockedHasuraRequest).toHaveBeenCalledTimes(1);
     expect(mockedMarkWebhookEventProcessed).not.toHaveBeenCalled();
   });
 });

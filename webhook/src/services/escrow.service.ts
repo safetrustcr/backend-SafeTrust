@@ -3,8 +3,7 @@ import { AppError, ConflictError, NotFoundError, ServiceUnavailableError } from 
 import db, { withTransaction, query } from './db';
 import { getPlatformTenantId } from '../config/tenant';
 import { mirrorReservationStatus } from '../repositories/reservation.repository';
-import { EscrowEventType, EscrowStatus } from '../types/escrow.types';
-import { InitializeEscrowPayload } from '@safetrust/types';
+import { EscrowEventType, EscrowStatus, InitializeEscrowPayload } from '../domain';
 import { hasuraTenantRequest, TenantMismatchError } from './tenant-scoped-hasura';
 import {
   findReservationTenantId,
@@ -15,15 +14,25 @@ import {
   logAndCheckWebhookEvent,
   markWebhookEventProcessed,
 } from '../repositories/webhook-event.repository';
+import { logger } from '../middleware/logger';
+import { escrowInitializationSchema } from '../validation';
 import { amountToStroops } from '../lib/stellar-amounts';
+import {
+  verifyEscrowForReservation,
+  getReservationVerificationData,
+  recordEscrowVerificationEvent,
+  markEscrowUntrusted,
+  VerificationContext,
+} from './escrow-verification';
+import { getValidPriorStates } from '../lib/escrow-transitions';
 
-export { TenantMismatchError };
+export { TenantMismatchError, VerificationContext };
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 /**
  * The validated, normalized form of an escrow initialization payload.
- * Produced by validateEscrowInitializationPayload.
+ * Normalized form produced from the escrow initialization schema.
  */
 export interface EscrowInitPayload {
   contract_id: string;
@@ -36,7 +45,7 @@ export interface EscrowInitPayload {
   asset_code: string;
   asset_issuer: string | null;
   reservation_id: string | null;
-  booking_metadata: { reservation_id?: string; [key: string]: unknown } | null;
+  booking_metadata: { reservation_id?: string;[key: string]: unknown } | null;
   raw: InitializeEscrowPayload;
 }
 
@@ -49,6 +58,14 @@ export interface TrustlessWorkEscrow {
   status: string;
   createdAt: string;
   tenantId?: string;
+  amount?: number | string;
+  marker?: string;
+  approver?: string;
+  releaser?: string;
+  resolver?: string | null;
+  assetCode?: string;
+  assetIssuer?: string | null;
+  escrowMetadata?: Record<string, unknown> | null;
 }
 
 // ── Validation error ───────────────────────────────────────────────────────────
@@ -136,9 +153,12 @@ function toLedgerSeq(value: unknown): bigint | null {
  * Checks required fields and escrow_type whitelist.
  * Throws EscrowValidationError (400) on failure.
  */
-export function validateEscrowInitializationPayload(
-  body: unknown
-): EscrowInitPayload {
+export function parseEscrowInitializationPayload(body: unknown): EscrowInitPayload {
+  const parsed = escrowInitializationSchema.safeParse(body)
+  if (!parsed.success) {
+    throw new EscrowValidationError(parsed.error.issues[0]?.message ?? 'Invalid escrow initialization payload')
+  }
+  const input = parsed.data
   const {
     contract_id,
     marker,
@@ -151,36 +171,32 @@ export function validateEscrowInitializationPayload(
     asset_issuer = null,
     reservation_id = null,
     booking_metadata = null,
-  } = (body as InitializeEscrowPayload) ?? {};
-  
-  // 1 — Required fields
-  if (
-    !contract_id ||
-    !marker ||
-    !approver ||
-    !releaser ||
-    amount === undefined ||
-    amount === null ||
-    !escrow_type
-  ) {
-    throw new EscrowValidationError(
-      'Missing required fields: contract_id, marker, approver, releaser, amount, escrow_type'
-    );
-  }
+  } = input;
+  const metadataReservationId = typeof booking_metadata?.reservation_id === 'string'
+    ? booking_metadata.reservation_id
+    : null
+  const explicitReservationId = typeof reservation_id === 'string' ? reservation_id : null
 
-  // 2 — Runtime type validation
-  if (amountToStroops(amount) === null || typeof escrow_type !== 'string') {
-    throw new EscrowValidationError(
-      'amount must be a positive finite numeric value and escrow_type must be a string'
-    );
-  }
+  // Check for conflicting aliases if multiple identifiers are supplied
+  const rawObj = (body as Record<string, unknown>) ?? {};
+  const resIdAlias = rawObj.reservation_id as string | undefined;
+  const bookingResId = (rawObj.booking_metadata as Record<string, unknown> | undefined)?.reservation_id as string | undefined;
+  const rawEngagementId = rawObj.engagementId as string | undefined;
+  const rawEngagement_id = rawObj.engagement_id as string | undefined;
 
-  // 3 — Escrow type whitelist (matches DB CHECK constraint)
-  const validTypes = ['single_release', 'multi_release'];
-  if (!validTypes.includes(escrow_type)) {
-    throw new EscrowValidationError(
-      `escrow_type must be one of: ${validTypes.join(', ')}`
-    );
+  if (rawEngagementId && rawEngagement_id && rawEngagementId !== rawEngagement_id) {
+    throw new EscrowValidationError('Conflicting engagementId and engagement_id in payload');
+  }
+  const engagementAlias = rawEngagementId ?? rawEngagement_id;
+
+  if (resIdAlias && bookingResId && resIdAlias !== bookingResId) {
+    throw new EscrowValidationError('Conflicting reservation_id and booking_metadata.reservation_id in payload');
+  }
+  if (resIdAlias && engagementAlias && resIdAlias !== engagementAlias) {
+    throw new EscrowValidationError('Conflicting reservation_id and engagementId in payload');
+  }
+  if (bookingResId && engagementAlias && bookingResId !== engagementAlias) {
+    throw new EscrowValidationError('Conflicting booking_metadata.reservation_id and engagementId in payload');
   }
 
   return {
@@ -193,9 +209,9 @@ export function validateEscrowInitializationPayload(
     escrow_type,
     asset_code: asset_code ?? 'USDC',
     asset_issuer: asset_issuer ?? null,
-    reservation_id: reservation_id ?? booking_metadata?.reservation_id ?? null,
+    reservation_id: explicitReservationId ?? metadataReservationId,
     booking_metadata: booking_metadata ?? null,
-    raw: body as InitializeEscrowPayload,
+    raw: input as InitializeEscrowPayload,
   };
 }
 
@@ -221,9 +237,22 @@ export async function persistEscrow(
         status
         createdAt
         tenantId
+        amount
+        marker
+        approver
+        releaser
+        resolver
+        assetCode
+        assetIssuer
+        escrowMetadata
       }
     }
   `;
+
+  const tokenContractId =
+    (payload.raw as any)?.token_contract_id ??
+    (payload.raw as any)?.tokenContractId ??
+    null;
 
   const data = await hasuraTenantRequest<{
     insert_trustless_work_escrows_one?: TrustlessWorkEscrow;
@@ -314,9 +343,7 @@ export async function linkReservationToEscrow(
 ): Promise<void> {
   await linkEscrowToReservation(reservationId, escrowId, tenantId);
 
-  console.log(
-    `[escrow.service] Reservation linked — reservationId: ${reservationId}, escrowId: ${escrowId}`
-  );
+  logger.info('escrow.reservation.linked', { reservationId, escrowId, tenantId });
 }
 
 
@@ -325,26 +352,36 @@ export async function linkReservationToEscrow(
  */
 export async function initializeEscrow(
   body: unknown,
-  tenantId: string
+  tenantId: string,
+  context?: VerificationContext
 ): Promise<{ isDuplicate: boolean; eventId: string; escrow?: TrustlessWorkEscrow }> {
-  const payload = validateEscrowInitializationPayload(body);
+  const payload = parseEscrowInitializationPayload(body);
   const { isDuplicate, eventId, processed } = await logAndCheckWebhookEvent(
     payload.contract_id,
     'escrow.initialized',
-    payload.raw as unknown as Record<string, unknown>
+    payload.raw as unknown as Record<string, unknown>,
+    tenantId
   );
 
   // Retry a duplicate whose earlier delivery failed part-way; persistEscrow
   // upserts on contract_id, so re-running it is safe.
   if (isDuplicate && processed !== false) {
-    await markWebhookEventProcessed(eventId);
+    await markWebhookEventProcessed(eventId, tenantId);
     return { isDuplicate: true, eventId };
   }
 
+  if (!context?.callerUserId || context.isServerAgent) {
+    throw new EscrowValidationError(
+      'Authenticated guest caller context is required for escrow initialization'
+    );
+  }
+
   const reservationId = payload.reservation_id ?? payload.booking_metadata?.reservation_id;
-  const escrowTenantId = reservationId
-    ? await resolveReservationTenant(reservationId, tenantId)
-    : tenantId;
+  if (!reservationId) {
+    throw new EscrowValidationError('reservation_id is required for escrow initialization');
+  }
+
+  const escrowTenantId = await resolveReservationTenant(reservationId, tenantId);
 
   const escrow = await persistEscrow(payload, escrowTenantId);
 
@@ -356,11 +393,98 @@ export async function initializeEscrow(
     );
   }
 
-  if (reservationId) {
-    await linkReservationToEscrow(reservationId, escrow.id, escrowTenantId);
+  const reservationData = await getReservationVerificationData(reservationId);
+  if (!reservationData) {
+    throw new ReservationNotFoundError(reservationId);
   }
 
-  await markWebhookEventProcessed(eventId);
+  const meta = (escrow.escrowMetadata ?? payload.raw ?? {}) as Record<string, unknown>;
+  const bookingMeta = (meta.booking_metadata as Record<string, unknown> | undefined) ?? {};
+  const metaEngagementId = typeof meta.engagementId === 'string' ? meta.engagementId.trim() : '';
+  const metaEngagement_id = typeof meta.engagement_id === 'string' ? meta.engagement_id.trim() : '';
+  const metaReservationId = typeof meta.reservation_id === 'string' ? meta.reservation_id.trim() : '';
+  const bookingResId = typeof bookingMeta.reservation_id === 'string' ? bookingMeta.reservation_id.trim() : '';
+
+  const identifiers = [metaEngagementId, metaEngagement_id, metaReservationId, bookingResId].filter(
+    (id) => Boolean(id)
+  );
+
+  if (new Set(identifiers).size > 1) {
+    throw new EscrowValidationError('Conflicting engagement identifiers in metadata');
+  }
+
+  const authoritativeEngagementId = identifiers[0] || null;
+
+  // Verify the persisted escrow record before linking to reservation
+  const verification = verifyEscrowForReservation(
+    {
+      id: escrow.id,
+      contract_id: escrow.contractId,
+      amount: escrow.amount ?? payload.amount,
+      marker: escrow.marker ?? payload.marker,
+      approver: escrow.approver ?? payload.approver,
+      releaser: escrow.releaser ?? payload.releaser,
+      resolver: escrow.resolver ?? null,
+      asset_code: escrow.assetCode ?? payload.asset_code,
+      asset_issuer: escrow.assetIssuer ?? payload.asset_issuer,
+      token_contract_id:
+        (meta.token_contract_id as string | undefined) ??
+        (meta.tokenContractId as string | undefined) ??
+        (payload.raw as any)?.token_contract_id ??
+        (payload.raw as any)?.tokenContractId ??
+        null,
+      engagementId: authoritativeEngagementId,
+    },
+    reservationData,
+    context
+  );
+
+  if (!verification.valid) {
+    await recordEscrowVerificationEvent({
+      escrowId: escrow.id,
+      reservationId,
+      contractId: escrow.contractId,
+      result: 'mismatch',
+      mismatches: verification.mismatches,
+      tenantId: escrowTenantId,
+    });
+
+    // Mark untrusted and emit operator alert for data mismatches (leave caller auth failures unchanged)
+    const isCallerAuthOnly = verification.mismatches.every((m) =>
+      m.includes('is not the reservation guest')
+    );
+    if (!isCallerAuthOnly) {
+      logger.error('escrow.verification.operator_alert_untrusted', {
+        contractId: escrow.contractId,
+        escrowId: escrow.id,
+        reservationId,
+        mismatches: verification.mismatches,
+      });
+      await markEscrowUntrusted(
+        escrow.contractId,
+        `Initialization verification failed: ${verification.mismatches.join('; ')}`,
+        escrowTenantId
+      );
+    }
+
+    throw new EscrowValidationError(
+      `Escrow verification failed for reservation ${reservationId}: ${verification.mismatches.join('; ')}`
+    );
+  }
+
+  if (reservationData.status !== 'escrow_created' || reservationData.escrow_id !== escrow.id) {
+    await linkReservationToEscrow(reservationId, escrow.id, escrowTenantId);
+  }
+  await recordEscrowVerificationEvent({
+    escrowId: escrow.id,
+    reservationId,
+    contractId: escrow.contractId,
+    result: 'valid',
+    mismatches: [],
+    tenantId: escrowTenantId,
+  });
+
+  await markWebhookEventProcessed(eventId, tenantId);
 
   return { isDuplicate: false, eventId, escrow };
 }
@@ -462,7 +586,7 @@ export async function getBookingByEscrowId(escrowId: string): Promise<{
 export interface EscrowLifecycleParams {
   contractId: string;
   eventType: string;
-  targetStatus: EscrowStatus | string;
+  targetStatus: EscrowStatus;
   reservationStatus: string;
   rawPayload: Record<string, unknown>;
   amount?: number;
@@ -551,8 +675,9 @@ export async function executeEscrowLifecycleTransition(
       `SELECT id, status, balance, ledger_seq::text AS ledger_seq
        FROM safetrust.trustless_work_escrows
        WHERE contract_id = $1
+         AND tenant_id = $2
        FOR UPDATE`,
-      [contractId]
+      [contractId, tenantId]
     );
 
     if (escrowResult.rowCount === 0) {
@@ -570,8 +695,9 @@ export async function executeEscrowLifecycleTransition(
         `UPDATE safetrust.trustless_work_webhook_events
          SET processed = true,
              processed_at = NOW()
-         WHERE id = $1`,
-        [eventId]
+         WHERE id = $1
+           AND tenant_id = $2`,
+        [eventId, tenantId]
       );
       return {
         isDuplicate: true,
@@ -589,13 +715,8 @@ export async function executeEscrowLifecycleTransition(
     }
 
     // 6 — Prior-state guard: verify current state is legal for this transition
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { getValidPriorStates } = require('../../../crates/escrow-state-machine') as {
-      getValidPriorStates: (to: string, event: string) => string;
-    };
     const allowedStates: string[] =
-      validPriorStates ??
-      JSON.parse(getValidPriorStates(targetStatus, eventType) as string);
+      validPriorStates ?? getValidPriorStates(targetStatus, eventType);
 
     if (!allowedStates.includes(currentStatus)) {
       throw new EscrowStateConflictError(
@@ -616,11 +737,12 @@ export async function executeEscrowLifecycleTransition(
       updates.push(`ledger_seq = $${paramIndex++}`);
       values.push(observedSeq.toString());
     }
-    values.push(escrowId);
+    values.push(escrowId, tenantId);
     await client.query(
       `UPDATE safetrust.trustless_work_escrows
        SET ${updates.join(',\n           ')}
-       WHERE id = $${paramIndex}`,
+       WHERE id = $${paramIndex}
+         AND tenant_id = $${paramIndex + 1}`,
       values
     );
 
@@ -632,8 +754,9 @@ export async function executeEscrowLifecycleTransition(
       `UPDATE safetrust.trustless_work_webhook_events
        SET processed = true,
            processed_at = $2
-       WHERE id = $1`,
-      [eventId, now]
+       WHERE id = $1
+         AND tenant_id = $3`,
+      [eventId, now, tenantId]
     );
 
     return {
@@ -651,15 +774,10 @@ export async function executeEscrowLifecycleTransition(
 export async function fundEscrowTransactional(
   contractId: string,
   amount: number,
-  rawPayload: Record<string, unknown>
+  rawPayload: Record<string, unknown>,
+  tenantId: string
 ): Promise<EscrowLifecycleResult> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { getValidPriorStates } = require('../../../crates/escrow-state-machine') as {
-    getValidPriorStates: (to: string, event: string) => string;
-  };
-  const validStates: string[] = JSON.parse(
-    getValidPriorStates(EscrowStatus.Funded, EscrowEventType.Funded) as string
-  );
+  const validStates = getValidPriorStates(EscrowStatus.Funded, EscrowEventType.Funded);
 
   return executeEscrowLifecycleTransition({
     contractId,
@@ -669,6 +787,7 @@ export async function fundEscrowTransactional(
     amount,
     validPriorStates: validStates,
     rawPayload,
+    tenantId,
   });
 }
 
@@ -678,14 +797,12 @@ export async function fundEscrowTransactional(
  */
 export async function releaseFundsTransactional(
   contractId: string,
-  rawPayload: Record<string, unknown>
+  rawPayload: Record<string, unknown>,
+  tenantId: string
 ): Promise<EscrowLifecycleResult> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { getValidPriorStates } = require('../../../crates/escrow-state-machine') as {
-    getValidPriorStates: (to: string, event: string) => string;
-  };
-  const validStates: string[] = JSON.parse(
-    getValidPriorStates(EscrowStatus.Completed, EscrowEventType.FundsReleased) as string
+  const validStates = getValidPriorStates(
+    EscrowStatus.Completed,
+    EscrowEventType.FundsReleased
   );
 
   return executeEscrowLifecycleTransition({
@@ -696,6 +813,7 @@ export async function releaseFundsTransactional(
     amount: 0,
     validPriorStates: validStates,
     rawPayload,
+    tenantId,
   });
 }
 

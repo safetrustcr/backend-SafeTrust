@@ -2,7 +2,9 @@
 
 import { NextFunction, Request, RequestHandler, Response, Router } from 'express'
 import { requireRole } from '../../middleware/require-role'
+import { validate } from '../../middleware/validate'
 import { ValidationError } from '../../utils/errors'
+import { updateBidRequestSchema } from '../../validation'
 import { createBidRequestHandler, isValidCalendarDate } from './create.handler'
 import { updateBidRequestHandler } from './update.handler'
 
@@ -34,7 +36,12 @@ export function validateCreateBidRequest(req: Request, res: Response, next: Next
   next()
 }
 
-router.patch('/:id', requireRole(['host', 'admin']), updateBidRequestHandler as unknown as RequestHandler)
+router.patch(
+  '/:id',
+  requireRole(['host', 'admin']),
+  validate(updateBidRequestSchema),
+  updateBidRequestHandler as unknown as RequestHandler
+)
 router.post(
   '/',
   requireRole(['guest', 'host']),

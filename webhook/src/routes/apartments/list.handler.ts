@@ -1,5 +1,5 @@
 import { Request, Response } from 'express'
-import type { Apartment, ApartmentListQuery, ApartmentListResponse } from '@safetrust/types'
+import type { Apartment, ApartmentListQuery, ApartmentListResponse } from '../../domain'
 import { AuthenticatedRequest } from '../../middleware/auth.middleware'
 import { AuthError, NotFoundError, ValidationError } from '../../utils/errors'
 import {
@@ -88,7 +88,7 @@ export const listApartments = async (
 
   // Dates held by someone else (pending_payment or active) are unavailable.
   let stay: { checkIn: string; checkOut: string } | undefined
-  if (checkIn || checkOut) {
+  if (checkIn !== undefined || checkOut !== undefined) {
     const dateRe = /^\d{4}-\d{2}-\d{2}$/
     if (
       typeof checkIn !== 'string' || typeof checkOut !== 'string' ||

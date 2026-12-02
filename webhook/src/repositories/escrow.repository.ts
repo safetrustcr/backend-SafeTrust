@@ -33,6 +33,9 @@
  */
 
 import { hasuraRequest } from '../services/hasura'
+import { hasuraTenantRequest } from '../services/tenant-scoped-hasura'
+import { getPlatformTenantId } from '../config/tenant'
+import { logger } from '../middleware/logger'
 import { PoolClient } from 'pg'
 import { query, connect, withTransaction, type Queryable } from '../services/db'
 import {
@@ -47,30 +50,15 @@ import {
   StateConflictError,
   StaleStateError,
 } from '../lib/escrow-transitions'
-import { EscrowStatus as CanonicalStatus, EscrowEventType } from '../types/escrow.types'
+import { EscrowStatus, isEscrowStatus, EscrowEventType } from '../domain'
 
 export { StateConflictError, StaleStateError }
+export type { EscrowStatus }
 
-/**
- * True only for PostgreSQL errors where retrying against the unqualified table
- * name is a legitimate recovery: `42P01` (undefined_table) or `3F000`
- * (invalid_schema_name). Any other error (lock/statement timeout, deadlock,
- * constraint violation) must propagate so the original cause is not masked by a
- * misleading "relation does not exist" from the fallback query.
- */
 function isUndefinedTableError(err: unknown): boolean {
   const code = (err as { code?: string } | null | undefined)?.code
   return code === '42P01' || code === '3F000'
 }
-
-export type EscrowStatus =
-  | 'created'
-  | 'funded'
-  | 'milestone_approved'
-  | 'completed'
-  | 'disputed'
-  | 'resolved'
-  | string
 
 export interface TrustlessWorkEscrow {
   id: string
@@ -166,6 +154,11 @@ export async function getEscrowByContractId(
 
   const escrow = data?.trustless_work_escrows?.[0]
   if (!escrow) {
+    return null
+  }
+
+  if (!isEscrowStatus(escrow.status)) {
+    logger.warn('escrow.repository.unknown_status', { status: escrow.status, contractId })
     return null
   }
 
@@ -270,7 +263,7 @@ export async function createEscrow(
   return {
     id: inserted.id,
     contractId: inserted.contractId,
-    status: inserted.status,
+    status: inserted.status as EscrowStatus,
     createdAt: inserted.createdAt,
   }
 }
@@ -365,30 +358,38 @@ export async function approveEscrowStatus(
 export async function fundEscrow(
   contractId: string,
   amount: number,
-  validStates: string[]
+  validStates: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow | null>
 export async function fundEscrow(
   db: Queryable,
   contractId: string,
   amount: number,
-  validStates: string[]
+  validStates: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow | null>
 export async function fundEscrow(
   dbOrContractId: Queryable | string,
   contractIdOrAmount: string | number,
   amountOrValidStates: number | string[],
-  maybeValidStates?: string[]
+  validStatesOrTenantId?: string[] | string,
+  maybeTenantId?: string
 ): Promise<TrustlessWorkEscrow | null> {
   if (typeof dbOrContractId === 'string') {
     const contractId = dbOrContractId
     const amount = contractIdOrAmount as number
     const validStates = amountOrValidStates as string[]
+    const tenantId =
+      typeof validStatesOrTenantId === 'string'
+        ? validStatesOrTenantId
+        : getPlatformTenantId()
 
     const mutation = `
-    mutation FundEscrow($contractId: String!, $amount: numeric!, $validStates: [String!]!) {
+    mutation FundEscrow($contractId: String!, $amount: numeric!, $validStates: [String!]!, $tenantId: String!) {
       update_trustless_work_escrows(
         where: {
           contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
           status: { _in: $validStates }
         }
         _set: {
@@ -410,7 +411,7 @@ export async function fundEscrow(
       update_trustless_work_escrows?: {
         returning: Array<{ id: string; contractId: string; status: string; balance: number }>
       }
-    }>(mutation, { contractId, amount, validStates })
+    }>(mutation, { contractId, amount, validStates, tenantId })
 
     const updated = data?.update_trustless_work_escrows?.returning?.[0]
     if (!updated) {
@@ -420,7 +421,7 @@ export async function fundEscrow(
     return {
       id: updated.id,
       contractId: updated.contractId,
-      status: updated.status,
+      status: updated.status as EscrowStatus,
       balance: updated.balance,
     }
   }
@@ -428,7 +429,8 @@ export async function fundEscrow(
   const db = dbOrContractId as Queryable
   const contractId = contractIdOrAmount as string
   const amount = amountOrValidStates as number
-  const validStates = maybeValidStates as string[]
+  const validStates = validStatesOrTenantId as string[]
+  const tenantId = maybeTenantId ?? getPlatformTenantId()
 
   const result = await db.query<{
     id: string
@@ -439,10 +441,10 @@ export async function fundEscrow(
     `UPDATE safetrust.trustless_work_escrows
      SET status = 'funded', balance = $1, updated_at = NOW()
      WHERE contract_id = $2
-       AND tenant_id = 'safetrust'
+       AND tenant_id = $4
        AND status = ANY($3::varchar[])
      RETURNING id, contract_id, status, balance`,
-    [amount, contractId, validStates]
+    [amount, contractId, validStates, tenantId]
   )
 
   const updated = result.rows[0]
@@ -450,7 +452,40 @@ export async function fundEscrow(
     ? {
         id: updated.id,
         contractId: updated.contract_id,
-        status: updated.status,
+        status: 'funded',
+        balance: updated.balance,
+      }
+    : null
+}
+
+export async function fundEscrowInTransaction(
+  client: PoolClient,
+  contractId: string,
+  amount: number,
+  validStates: string[],
+  tenantId: string = getPlatformTenantId()
+): Promise<TrustlessWorkEscrow | null> {
+  const result = await client.query<{
+    id: string
+    contract_id: string
+    status: string
+    balance: number
+  }>(
+    `UPDATE safetrust.trustless_work_escrows
+     SET status = 'funded', balance = $1, updated_at = NOW()
+     WHERE contract_id = $2
+       AND tenant_id = $4
+       AND status = ANY($3::varchar[])
+     RETURNING id, contract_id, status, balance`,
+    [amount, contractId, validStates, tenantId]
+  )
+
+  const updated = result.rows[0]
+  return updated
+    ? {
+        id: updated.id,
+        contractId: updated.contract_id,
+        status: updated.status as EscrowStatus,
         balance: updated.balance,
       }
     : null
@@ -462,35 +497,44 @@ export async function fundEscrow(
  */
 export async function releaseFunds(
   contractId: string,
-  validStates?: string[]
+  validStates?: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow>
 export async function releaseFunds(
   db: Queryable,
   contractId: string,
-  validStates?: string[]
+  validStates?: string[],
+  tenantId?: string
 ): Promise<TrustlessWorkEscrow>
 export async function releaseFunds(
   dbOrContractId: Queryable | string,
   contractIdOrValidStates?: string | string[],
-  maybeValidStates?: string[]
+  validStatesOrTenantId?: string[] | string,
+  maybeTenantId?: string
 ): Promise<TrustlessWorkEscrow> {
   const isQueryable = typeof dbOrContractId !== 'string'
 
   let db: Queryable | undefined
   let contractId: string
   let validStates: string[] | undefined
+  let tenantId: string
 
   if (isQueryable) {
     db = dbOrContractId as Queryable
     contractId = contractIdOrValidStates as string
-    validStates = maybeValidStates
+    validStates = validStatesOrTenantId as string[] | undefined
+    tenantId = maybeTenantId ?? getPlatformTenantId()
   } else {
     contractId = dbOrContractId as string
     validStates = contractIdOrValidStates as string[] | undefined
+    tenantId =
+      typeof validStatesOrTenantId === 'string'
+        ? validStatesOrTenantId
+        : getPlatformTenantId()
   }
 
   const canonicalPriorStates = getValidPriorStates(
-    CanonicalStatus.Completed,
+    EscrowStatus.Completed,
     EscrowEventType.FundsReleased
   )
   const allowedPriorStates =
@@ -500,10 +544,11 @@ export async function releaseFunds(
 
   if (!isQueryable || !db) {
     const mutation = `
-    mutation ReleaseFunds($contractId: String!, $validStates: [String!]!) {
+    mutation ReleaseFunds($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
       update_trustless_work_escrows(
         where: {
           contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
           status: { _in: $validStates }
         }
         _set: {
@@ -520,7 +565,7 @@ export async function releaseFunds(
       update_trustless_work_escrows?: {
         returning: Array<{ id: string; contractId: string; status: string; balance: number }>
       }
-    }>(mutation, { contractId, validStates: allowedPriorStates })
+    }>(mutation, { contractId, validStates: allowedPriorStates, tenantId })
 
     const updated = data?.update_trustless_work_escrows?.returning?.[0]
     if (!updated) {
@@ -532,7 +577,7 @@ export async function releaseFunds(
     return {
       id: updated.id,
       contractId: updated.contractId,
-      status: updated.status,
+      status: updated.status as EscrowStatus,
       balance: updated.balance,
     }
   }
@@ -546,10 +591,10 @@ export async function releaseFunds(
     `UPDATE safetrust.trustless_work_escrows
      SET status = 'completed', balance = 0, updated_at = NOW()
      WHERE contract_id = $1
-       AND tenant_id = 'safetrust'
+       AND tenant_id = $3
        AND status = ANY($2::varchar[])
      RETURNING id, contract_id, status, balance`,
-    [contractId, allowedPriorStates]
+    [contractId, allowedPriorStates, tenantId]
   )
 
   const updated = result.rows[0]
@@ -558,13 +603,44 @@ export async function releaseFunds(
       `Escrow cannot transition to completed: contractId '${contractId}' not found or current status not in [${allowedPriorStates.join(', ')}]`
     )
   }
-
   return {
     id: updated.id,
     contractId: updated.contract_id,
-    status: updated.status,
+    status: updated.status as EscrowStatus,
     balance: updated.balance,
   }
+}
+
+export async function releaseFundsInTransaction(
+  client: PoolClient,
+  contractId: string,
+  validStates: string[],
+  tenantId: string = getPlatformTenantId()
+): Promise<TrustlessWorkEscrow | null> {
+  const result = await client.query<{
+    id: string
+    contract_id: string
+    status: string
+    balance: number
+  }>(
+    `UPDATE safetrust.trustless_work_escrows
+     SET status = 'completed', balance = 0, updated_at = NOW()
+     WHERE contract_id = $1
+       AND tenant_id = $3
+       AND status = ANY($2::varchar[])
+     RETURNING id, contract_id, status, balance`,
+    [contractId, validStates, tenantId]
+  )
+
+  const updated = result.rows[0]
+  return updated
+    ? {
+        id: updated.id,
+        contractId: updated.contract_id,
+        status: 'completed',
+        balance: updated.balance,
+      }
+    : null
 }
 
 /**
@@ -576,13 +652,15 @@ export async function releaseFunds(
  */
 export async function disputeEscrow(
   contractId: string,
-  validStates: string[]
+  validStates: string[],
+  tenantId: string = getPlatformTenantId()
 ): Promise<TrustlessWorkEscrow | null> {
   const mutation = `
-    mutation DisputeEscrow($contractId: String!, $validStates: [String!]!) {
+    mutation DisputeEscrow($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
       update_trustless_work_escrows(
         where: {
           contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
           status: { _in: $validStates }
         }
         _set: {
@@ -594,11 +672,11 @@ export async function disputeEscrow(
     }
   `
 
-  const data = await hasuraRequest<{
+  const data = await hasuraTenantRequest<{
     update_trustless_work_escrows?: {
       returning: Array<{ id: string; contractId: string; status: string }>
     }
-  }>(mutation, { contractId, validStates })
+  }>(tenantId, mutation, { contractId, validStates, tenantId })
 
   const updated = data?.update_trustless_work_escrows?.returning?.[0]
   if (!updated) {
@@ -608,7 +686,7 @@ export async function disputeEscrow(
   return {
     id: updated.id,
     contractId: updated.contractId,
-    status: updated.status,
+    status: updated.status as EscrowStatus,
   }
 }
 
@@ -621,13 +699,15 @@ export async function disputeEscrow(
  */
 export async function resolveDispute(
   contractId: string,
-  validStates: string[]
+  validStates: string[],
+  tenantId: string = getPlatformTenantId()
 ): Promise<TrustlessWorkEscrow | null> {
   const mutation = `
-    mutation ResolveDispute($contractId: String!, $validStates: [String!]!) {
+    mutation ResolveDispute($contractId: String!, $validStates: [String!]!, $tenantId: String!) {
       update_trustless_work_escrows(
         where: {
           contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
           status: { _in: $validStates }
         }
         _set: {
@@ -640,11 +720,11 @@ export async function resolveDispute(
     }
   `
 
-  const data = await hasuraRequest<{
+  const data = await hasuraTenantRequest<{
     update_trustless_work_escrows?: {
       returning: Array<{ id: string; contractId: string; status: string; balance: number }>
     }
-  }>(mutation, { contractId, validStates })
+  }>(tenantId, mutation, { contractId, validStates, tenantId })
 
   const updated = data?.update_trustless_work_escrows?.returning?.[0]
   if (!updated) {
@@ -654,7 +734,7 @@ export async function resolveDispute(
   return {
     id: updated.id,
     contractId: updated.contractId,
-    status: updated.status,
+    status: updated.status as EscrowStatus,
     balance: updated.balance,
   }
 }
@@ -668,12 +748,16 @@ export async function resolveDispute(
  */
 export async function appendResolutionNote(
   contractId: string,
-  note: Record<string, unknown>
+  note: Record<string, unknown>,
+  tenantId: string = getPlatformTenantId()
 ): Promise<boolean> {
   const mutation = `
-    mutation AppendResolutionNote($contractId: String!, $note: jsonb!) {
+    mutation AppendResolutionNote($contractId: String!, $note: jsonb!, $tenantId: String!) {
       update_trustless_work_escrows(
-        where: { contractId: { _eq: $contractId } }
+        where: {
+          contractId: { _eq: $contractId }
+          tenantId: { _eq: $tenantId }
+        }
         _append: { escrowMetadata: $note }
       ) {
         affected_rows
@@ -681,9 +765,9 @@ export async function appendResolutionNote(
     }
   `
 
-  const data = await hasuraRequest<{
+  const data = await hasuraTenantRequest<{
     update_trustless_work_escrows?: { affected_rows: number }
-  }>(mutation, { contractId, note })
+  }>(tenantId, mutation, { contractId, note, tenantId })
 
   return Boolean(data?.update_trustless_work_escrows?.affected_rows)
 }

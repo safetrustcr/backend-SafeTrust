@@ -11,23 +11,53 @@ import {
   processExternalSubmission,
   processPendingConfirmationRetries,
   calculateBackoffMs,
+  validateSignedXdr,
   MAX_ATTEMPTS,
 } from '../confirmation.service'
 import { assertSignedXdrCannotAdvanceStatus, EscrowValidationError } from '../escrow.service'
 import db from '../db'
-import { Account, Keypair, Networks, Operation, TransactionBuilder } from '@stellar/stellar-sdk'
+import {
+  Keypair,
+  Account,
+  TransactionBuilder,
+  Networks,
+  Operation,
+  Asset,
+  xdr,
+  Address,
+} from '@stellar/stellar-sdk'
 
-function buildSignedXdr(): { xdr: string; hash: string } {
-  const kp = Keypair.random()
-  const tx = new TransactionBuilder(new Account(kp.publicKey(), '1'), {
+function buildSignedXdr(options: {
+  action?: 'deploy' | 'fund' | 'release'
+  contractId?: string
+  keypair?: Keypair
+} = {}): { xdr: string; hash: string; keypair: Keypair } {
+  const kp = options.keypair ?? Keypair.random()
+  const account = new Account(kp.publicKey(), '1')
+  const builder = new TransactionBuilder(account, {
     fee: '100',
     networkPassphrase: Networks.TESTNET,
   })
-    .addOperation(Operation.bumpSequence({ bumpTo: '5' }))
-    .setTimeout(0)
-    .build()
+
+  const contractAddress = options.contractId ?? 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'
+  const fnName = options.action === 'fund' ? 'fund' : 'initialize'
+
+  builder.addOperation(
+    Operation.invokeHostFunction({
+      func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(contractAddress).toScAddress(),
+          functionName: fnName,
+          args: [],
+        })
+      ),
+      auth: [],
+    })
+  )
+
+  const tx = builder.setTimeout(0).build()
   tx.sign(kp)
-  return { xdr: tx.toXDR(), hash: tx.hash().toString('hex') }
+  return { xdr: tx.toXDR(), hash: Buffer.from(tx.hash()).toString('hex'), keypair: kp }
 }
 
 jest.mock('../db', () => {
@@ -99,7 +129,7 @@ describe('Confirmation Service - Issue #660', () => {
         })
 
       global.fetch = mockFetch
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'fund' })
       mockFetch.mockReset()
       mockFetch
         .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ txHash: signed.hash }) })
@@ -113,7 +143,7 @@ describe('Confirmation Service - Issue #660', () => {
               id: 'retry-uuid-1',
               txHash: signed.hash,
               escrowId: ESCROW_ID,
-              action: 'deploy',
+              action: 'fund',
               network: 'testnet',
               submissionPath: 'helper',
               status: 'retrying',
@@ -127,8 +157,9 @@ describe('Confirmation Service - Issue #660', () => {
       const result = await processHelperSubmission({
         signedXdr: signed.xdr,
         escrowId: ESCROW_ID,
-        action: 'deploy',
+        action: 'fund',
         network: 'testnet',
+        expectedSourceAccounts: [signed.keypair.publicKey()],
       })
 
       expect(result.success).toBe(true)
@@ -137,7 +168,7 @@ describe('Confirmation Service - Issue #660', () => {
       expect(result.ledger).toBe(1234567)
       expect(result.twIndexed).toBe(true)
 
-      // Ensure helper endpoint was called with signedXdr
+      // Ensure helper endpoint was called with signedXdr and network
       expect(mockFetch).toHaveBeenNthCalledWith(
         1,
         expect.stringContaining('/helper/send-transaction'),
@@ -156,7 +187,7 @@ describe('Confirmation Service - Issue #660', () => {
     })
 
     it('records a retry record (pending_confirmation) when the helper send times out, without resending', async () => {
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'deploy' })
       const mockFetch = jest.fn().mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
       global.fetch = mockFetch as any
       mockedDbQuery.mockResolvedValueOnce({ rows: [{ id: 'retry-uuid-2' }] } as any)
@@ -179,7 +210,7 @@ describe('Confirmation Service - Issue #660', () => {
     })
 
     it('keeps xdr_issued and writes no retry record when the helper rejects with a 4xx', async () => {
-      const signed = buildSignedXdr()
+      const signed = buildSignedXdr({ action: 'deploy' })
       global.fetch = jest.fn().mockResolvedValue({
         ok: false,
         status: 400,
@@ -209,6 +240,80 @@ describe('Confirmation Service - Issue #660', () => {
       expect(result.stage).toBe('xdr_issued')
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockedDbQuery).not.toHaveBeenCalled()
+    })
+
+    it('dead-letters the retry and returns a terminal stage when the transaction failed on-ledger', async () => {
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ txHash: VALID_TX_HASH }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ successful: false, ledger: 987654 }),
+        })
+
+      global.fetch = mockFetch
+      const signed = buildSignedXdr({ action: 'fund' })
+
+      mockedDbQuery
+        .mockResolvedValueOnce({ rows: [{ id: 'retry-dead-1', status: 'retrying' }] } as any)
+        .mockResolvedValueOnce({ rows: [] } as any) // updateRetryRecordStatus -> dead_letter
+
+      const result = await processHelperSubmission({
+        signedXdr: signed.xdr,
+        escrowId: ESCROW_ID,
+        action: 'fund',
+        network: 'testnet',
+      })
+
+      expect(result.success).toBe(false)
+      // A terminal stage makes the route answer 400 instead of 202.
+      expect(result.stage).toBe('dead_letter')
+      expect(result.retryRecordId).toBe('retry-dead-1')
+      expect(mockedDbQuery).toHaveBeenLastCalledWith(
+        expect.stringContaining('UPDATE safetrust.escrow_confirmation_retries'),
+        ['dead_letter', 1, expect.stringContaining('failed'), 0, 'retry-dead-1', 'safetrust']
+      )
+    })
+
+    it('keeps an unconfirmed transaction retryable and reports pending_confirmation', async () => {
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ txHash: VALID_TX_HASH }),
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+        })
+
+      global.fetch = mockFetch
+      const signed = buildSignedXdr({ action: 'fund' })
+
+      mockedDbQuery
+        .mockResolvedValueOnce({ rows: [{ id: 'retry-pending-1', status: 'retrying' }] } as any)
+        .mockResolvedValueOnce({ rows: [] } as any) // updateRetryRecordStatus -> retrying
+
+      const result = await processHelperSubmission({
+        signedXdr: signed.xdr,
+        escrowId: ESCROW_ID,
+        action: 'fund',
+        network: 'testnet',
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.stage).toBe('pending_confirmation')
+      expect(mockedDbQuery).toHaveBeenLastCalledWith(
+        expect.stringContaining('UPDATE safetrust.escrow_confirmation_retries'),
+        ['retrying', 1, expect.any(String), expect.any(Number), 'retry-pending-1', 'safetrust']
+      )
     })
   })
 
@@ -372,11 +477,21 @@ describe('Confirmation Service - Issue #660', () => {
   // ── 5. Deployment vs. Funding separation ──────────────────────────────────
   describe('Criterion 5: Strict separation of Deployment vs Funding', () => {
     it('promotes deployment to created status without setting balance or marking funded', async () => {
+      mockedDbQuery.mockResolvedValue({
+        rows: [{
+          id: 'escrow-uuid-1',
+          tenant_id: 'safetrust',
+          contract_id: ESCROW_ID,
+          amount: '100',
+          marker: 'marker',
+          approver: 'approver',
+        }],
+      } as any)
       await promoteEscrowStatus(ESCROW_ID, 'deploy', VALID_TX_HASH, 'testnet')
 
       expect(mockedDbQuery).toHaveBeenCalledWith(
         expect.stringContaining("status = 'created'"),
-        [VALID_TX_HASH, 'testnet', ESCROW_ID]
+        [VALID_TX_HASH, 'testnet', ESCROW_ID, 'safetrust']
       )
       expect(mockedDbQuery).not.toHaveBeenCalledWith(
         expect.stringContaining("status = 'funded'"),
@@ -385,11 +500,21 @@ describe('Confirmation Service - Issue #660', () => {
     })
 
     it('promotes funding to funded status and updates balance', async () => {
+      mockedDbQuery.mockResolvedValue({
+        rows: [{
+          id: 'escrow-uuid-1',
+          tenant_id: 'safetrust',
+          contract_id: ESCROW_ID,
+          amount: '100',
+          marker: 'marker',
+          approver: 'approver',
+        }],
+      } as any)
       await promoteEscrowStatus(ESCROW_ID, 'fund', VALID_TX_HASH, 'testnet')
 
       expect(mockedDbQuery).toHaveBeenCalledWith(
         expect.stringContaining("status = 'funded'"),
-        [VALID_TX_HASH, 'testnet', ESCROW_ID]
+        [VALID_TX_HASH, 'testnet', ESCROW_ID, 'safetrust']
       )
     })
   })
@@ -438,7 +563,7 @@ describe('Confirmation Service - Issue #660', () => {
       // Verify retry was updated with status 'retrying' and attempt 1
       expect(mockedDbQuery).toHaveBeenCalledWith(
         expect.stringContaining("status = $1"),
-        ['retrying', 1, expect.stringContaining('503'), expect.any(Number), 'retry-temp-fail']
+        ['retrying', 1, expect.stringContaining('503'), expect.any(Number), 'retry-temp-fail', 'safetrust']
       )
     })
 
@@ -510,14 +635,14 @@ describe('Confirmation Service - Issue #660', () => {
 
       expect(mockedDbQuery).toHaveBeenCalledWith(
         expect.stringContaining("status = $1"),
-        ['dead_letter', 5, expect.stringContaining('Exceeded maximum'), 0, 'retry-dead-letter-1']
+        ['dead_letter', 5, expect.stringContaining('Exceeded maximum'), 0, 'retry-dead-letter-1', 'safetrust']
       )
     })
   })
 
   // ── 7. Idempotency ────────────────────────────────────────────────────────
   describe('Criterion 7: Strict Idempotency', () => {
-    it('uses ON CONFLICT (tx_hash, escrow_action) to guarantee idempotency upon duplicate submissions', async () => {
+    it('uses a tenant-scoped conflict key to guarantee idempotency within a tenant', async () => {
       mockedDbQuery.mockResolvedValue({
         rows: [
           {
@@ -539,6 +664,7 @@ describe('Confirmation Service - Issue #660', () => {
         action: 'deploy',
         network: 'testnet',
         submissionPath: 'external',
+        tenantId: 'tenant-a',
       })
 
       const record2 = await upsertRetryRecord({
@@ -547,14 +673,119 @@ describe('Confirmation Service - Issue #660', () => {
         action: 'deploy',
         network: 'testnet',
         submissionPath: 'external',
+        tenantId: 'tenant-a',
       })
 
       expect(record1.txHash).toBe(record2.txHash)
       expect(mockedDbQuery).toHaveBeenCalledTimes(2)
       expect(mockedDbQuery).toHaveBeenCalledWith(
-        expect.stringContaining('ON CONFLICT (tx_hash, escrow_action)'),
-        expect.anything()
+        expect.stringContaining('ON CONFLICT (tenant_id, tx_hash, escrow_action)'),
+        expect.arrayContaining(['tenant-a'])
       )
+    })
+  })
+
+  // ── 8. validateSignedXdr Security & Correctness ──────────────────────────
+  describe('validateSignedXdr Security and Integrity', () => {
+    const CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'
+
+    function buildValidTx(options: {
+      keypair?: Keypair
+      networkPassphrase?: string
+      funcName?: string
+      contractId?: string
+      addSignatures?: boolean
+    } = {}): { xdr: string; keypair: Keypair } {
+      const kp = options.keypair ?? Keypair.random()
+      const account = new Account(kp.publicKey(), '100')
+      const builder = new TransactionBuilder(account, {
+        fee: '100',
+        networkPassphrase: options.networkPassphrase ?? Networks.TESTNET,
+      })
+
+      if (options.funcName && options.contractId) {
+        builder.addOperation(
+          Operation.invokeHostFunction({
+            func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+              new xdr.InvokeContractArgs({
+                contractAddress: Address.fromString(options.contractId).toScAddress(),
+                functionName: options.funcName,
+                args: [],
+              })
+            ),
+            auth: [],
+          })
+        )
+      } else {
+        builder.addOperation(
+          Operation.payment({
+            destination: kp.publicKey(),
+            asset: Asset.native(),
+            amount: '10',
+          })
+        )
+      }
+
+      const tx = builder.setTimeout(30).build()
+      if (options.addSignatures !== false) {
+        tx.sign(kp)
+      }
+      return { xdr: tx.toXDR(), keypair: kp }
+    }
+
+    it('rejects mock string bypasses (VALID_SIGNED_XDR)', () => {
+      const result = validateSignedXdr('VALID_SIGNED_XDR', 'testnet')
+      expect(result.valid).toBe(false)
+      expect(result.error).toContain('Failed to decode signed XDR')
+    })
+
+    it('rejects unsigned transaction envelopes (empty signatures list)', () => {
+      const { xdr } = buildValidTx({ addSignatures: false })
+      const result = validateSignedXdr(xdr, 'testnet')
+      expect(result.valid).toBe(false)
+      expect(result.error).toContain('Signed XDR contains no signatures')
+    })
+
+    it('accepts validly signed payment XDR matching expected source account', () => {
+      const { xdr, keypair } = buildValidTx()
+      const result = validateSignedXdr(xdr, 'testnet', undefined, 'fund', [keypair.publicKey()])
+      expect(result.valid).toBe(true)
+      expect(result.sourceAccount).toBe(keypair.publicKey())
+    })
+
+    it('rejects signed XDR from unauthorized source party', () => {
+      const { xdr, keypair } = buildValidTx()
+      const result = validateSignedXdr(xdr, 'testnet', undefined, 'fund', ['GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'])
+      expect(result.valid).toBe(false)
+      expect(result.error).toContain('Unauthorized transaction source')
+    })
+
+    it('validates contract invocation using SDK 17 HostFunction properties and allows authorized function', () => {
+      const { xdr } = buildValidTx({ funcName: 'fund', contractId: CONTRACT_ID })
+      const result = validateSignedXdr(xdr, 'testnet', CONTRACT_ID, 'fund')
+      expect(result.valid).toBe(true)
+    })
+
+    it('rejects unauthorized contract function invocation', () => {
+      const { xdr } = buildValidTx({ funcName: 'unauthorized_dangerous_fn', contractId: CONTRACT_ID })
+      const result = validateSignedXdr(xdr, 'testnet', CONTRACT_ID, 'fund')
+      expect(result.valid).toBe(false)
+      expect(result.error).toContain('Unauthorized contract function invocation')
+    })
+
+    it('rejects action mismatch when funding transaction invokes deploy function', () => {
+      const { xdr } = buildValidTx({ funcName: 'initialize', contractId: CONTRACT_ID })
+      const result = validateSignedXdr(xdr, 'testnet', CONTRACT_ID, 'fund')
+      expect(result.valid).toBe(false)
+      expect(result.error).toContain('Action mismatch')
+    })
+
+    it('rejects contract address mismatch', () => {
+      const { xdr } = buildValidTx({ funcName: 'fund', contractId: CONTRACT_ID })
+      const DIFFERENT_CONTRACT = 'CBIELTK6YBZJU5UP2WWQEUCYJLPU6QXN54EXSKRMGQGELN7B57H7W5S3'
+      const result = validateSignedXdr(xdr, 'testnet', DIFFERENT_CONTRACT, 'fund')
+      expect(result.valid).toBe(false)
+      expect(result.error).toContain('Contract address mismatch')
     })
   })
 })
