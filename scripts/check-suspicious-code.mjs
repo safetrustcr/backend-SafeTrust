@@ -27,9 +27,6 @@ const BASE64_DECODER_REGEX = new RegExp(
 );
 
 const PIPE_TO_SHELL_REGEX = /\b(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b/;
-const DOWNLOAD_CMD_REGEX = /\b(?:curl|wget)\b/;
-const CHMOD_EXEC_REGEX = /\bchmod\s+\+x\b/;
-const CHECKSUM_VERIFY_REGEX = /\b(?:sha256sum|shasum|md5sum)\b|--checksum\b/;
 
 const DANGEROUS_SQL_PATTERNS = [
   { name: 'SECURITY DEFINER', regex: /\bSECURITY\s+DEFINER\b/i },
@@ -50,18 +47,36 @@ function isBinaryContent(content) {
 }
 
 function stripJsStringLiterals(lines) {
-  // Replace single-quoted, double-quoted, and template literals with spaces
-  // so zero-width chars inside intentional string literals are ignored while
-  // identifiers and comments remain checked.
+  let mode = 'code';
   let quote = null;
   let escaped = false;
+  const templateExpressions = [];
 
   return lines.map((line) => {
     let out = '';
     let i = 0;
     while (i < line.length) {
       const ch = line[i];
-      if (quote !== null) {
+      const next = line[i + 1];
+
+      if (mode === 'lineComment') {
+        out += line.slice(i);
+        break;
+      }
+
+      if (mode === 'blockComment') {
+        if (ch === '*' && next === '/') {
+          out += '*/';
+          i += 2;
+          mode = 'code';
+        } else {
+          out += ch;
+          i += 1;
+        }
+        continue;
+      }
+
+      if (mode === 'single' || mode === 'double') {
         out += ' ';
         if (escaped) {
           escaped = false;
@@ -69,24 +84,79 @@ function stripJsStringLiterals(lines) {
           escaped = true;
         } else if (ch === quote) {
           quote = null;
+          mode = 'code';
         }
         i += 1;
         continue;
       }
 
-      if (ch === "'" || ch === '"' || ch === '`') {
+      if (mode === 'template') {
+        out += ' ';
+        if (escaped) {
+          escaped = false;
+          i += 1;
+        } else if (ch === '\\') {
+          escaped = true;
+          i += 1;
+        } else if (ch === '`') {
+          mode = 'code';
+          i += 1;
+        } else if (ch === '$' && next === '{') {
+          out += ' ';
+          templateExpressions.push(1);
+          mode = 'code';
+          i += 2;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+
+      if (ch === '/' && next === '/') {
+        mode = 'lineComment';
+        out += line.slice(i);
+        break;
+      }
+      if (ch === '/' && next === '*') {
+        mode = 'blockComment';
+        out += '/*';
+        i += 2;
+        continue;
+      }
+
+      if (ch === "'" || ch === '"') {
         quote = ch;
+        mode = ch === "'" ? 'single' : 'double';
+        out += ' ';
+      } else if (ch === '`') {
+        mode = 'template';
         out += ' ';
       } else {
+        if (templateExpressions.length > 0) {
+          const currentExpression = templateExpressions.length - 1;
+          if (ch === '{') templateExpressions[currentExpression] += 1;
+          if (ch === '}') {
+            templateExpressions[currentExpression] -= 1;
+            if (templateExpressions[currentExpression] === 0) {
+              templateExpressions.pop();
+              mode = 'template';
+            }
+          }
+        }
         out += ch;
       }
       i += 1;
     }
 
-    if (quote !== '`' && quote !== null) {
-      if (!escaped) quote = null;
+    if (mode === 'lineComment') {
+      mode = 'code';
+    } else if (mode === 'single' || mode === 'double') {
+      if (!escaped) {
+        quote = null;
+        mode = 'code';
+      }
       escaped = false;
-    } else if (quote === '`') {
+    } else if (mode === 'template') {
       escaped = false;
     }
     return out;
@@ -96,6 +166,46 @@ function stripJsStringLiterals(lines) {
 function stripSqlComments(line) {
   // Remove -- comments and single-line /* ... */ comments.
   return line.replace(/\/\*.*?\*\//g, ' ').replace(/--.*$/, '');
+}
+
+function findSqlStatementEnd(sqlText, startOffset) {
+  let quote = null;
+  let dollarQuote = null;
+
+  for (let i = startOffset; i < sqlText.length; i += 1) {
+    const ch = sqlText[i];
+    const next = sqlText[i + 1];
+
+    if (dollarQuote) {
+      if (sqlText.startsWith(dollarQuote, i)) {
+        i += dollarQuote.length - 1;
+        dollarQuote = null;
+      }
+      continue;
+    }
+
+    if (quote) {
+      if (ch === quote && next === quote) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else if (ch === '\\') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '$') {
+      dollarQuote = sqlText.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/)?.[0] ?? null;
+      if (dollarQuote) i += dollarQuote.length - 1;
+    } else if (ch === ';') {
+      return i + 1;
+    }
+  }
+
+  return sqlText.length;
 }
 
 function isSensitiveNoticePath(normPath) {
@@ -138,6 +248,125 @@ function isStandaloneSecurityReviewMarker(line) {
   return /^\s*#\s*security-reviewed:\s*\S+/i.test(line);
 }
 
+function tokenizeShellCommands(line) {
+  const commands = [];
+  let words = [];
+  let word = '';
+  let wordStarted = false;
+  let quote = null;
+  let escaped = false;
+  let separatorBefore = '';
+
+  const pushWord = () => {
+    if (!wordStarted) return;
+    words.push(word);
+    word = '';
+    wordStarted = false;
+  };
+  const pushCommand = (separator = separatorBefore) => {
+    pushWord();
+    if (words.length > 0) commands.push({ words, separatorBefore: separator });
+    words = [];
+    separatorBefore = '';
+  };
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (escaped) {
+        word += ch;
+        escaped = false;
+      } else if (ch === '\\' && quote !== "'") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        word += ch;
+      }
+      wordStarted = true;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < line.length) {
+      word += line[i + 1];
+      wordStarted = true;
+      i += 1;
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      wordStarted = true;
+    } else if (ch === '#' && !wordStarted) {
+      break;
+    } else if (/\s/.test(ch)) {
+      pushWord();
+    } else if (ch === ';' || ch === '|' || ch === '&') {
+      pushCommand();
+      if (line[i + 1] === ch && (ch === '|' || ch === '&')) i += 1;
+      separatorBefore = ch;
+    } else if (ch === '>' && !wordStarted) {
+      pushWord();
+      words.push(line[i + 1] === '>' ? '>>' : '>');
+      if (line[i + 1] === '>') i += 1;
+      wordStarted = false;
+    } else {
+      word += ch;
+      wordStarted = true;
+    }
+  }
+  pushCommand();
+
+  return commands.map((command) => {
+    if (command.words[0]?.toUpperCase() === 'RUN') {
+      command.words.shift();
+    }
+    return command;
+  }).filter((command) => command.words.length > 0);
+}
+
+function commandName(words) {
+  let index = 0;
+  while (['command', 'env', 'sudo'].includes(path.posix.basename(words[index] ?? ''))) {
+    index += 1;
+  }
+  return path.posix.basename(words[index] ?? '').toLowerCase();
+}
+
+function normalizeArtifactPath(value) {
+  return path.posix.normalize(value.replaceAll('\\', '/').replace(/^['"]|['"]$/g, ''));
+}
+
+function downloadArtifactPath(words) {
+  for (let i = 1; i < words.length; i += 1) {
+    const word = words[i];
+    if (['-o', '--output', '-O', '--output-document'].includes(word)) {
+      return words[i + 1] ? normalizeArtifactPath(words[i + 1]) : null;
+    }
+    if (word.startsWith('--output=')) {
+      return normalizeArtifactPath(word.slice('--output='.length));
+    }
+    if (word.startsWith('-o') && word.length > 2) {
+      return normalizeArtifactPath(word.slice(2));
+    }
+    if (word === '>' || word === '>>') {
+      return words[i + 1] ? normalizeArtifactPath(words[i + 1]) : null;
+    }
+  }
+
+  const url = words.find((word) => /^https?:\/\//i.test(word));
+  if (!url) return null;
+  try {
+    return normalizeArtifactPath(path.posix.basename(new URL(url).pathname));
+  } catch {
+    return normalizeArtifactPath(path.posix.basename(url.split(/[?#]/, 1)[0]));
+  }
+}
+
+function checksumArtifactPaths(words) {
+  return words
+    .map((word) => word.match(/(?:^|\s)[A-Za-z0-9+/=]{3,}\s+\*?([^\s]+)\s*$/)?.[1])
+    .filter(Boolean)
+    .map(normalizeArtifactPath);
+}
+
 function checkDownloadChmodOperations(
   normPath,
   entries,
@@ -145,51 +374,63 @@ function checkDownloadChmodOperations(
   notices,
   precedingLine = '',
 ) {
-  const pendingDownloads = [];
+  const downloads = new Map();
   let previousLine = precedingLine;
 
   for (const entry of entries) {
-    if (entry.text.trim().startsWith('#')) {
-      previousLine = entry.text;
-      continue;
-    }
+    const commands = tokenizeShellCommands(entry.text);
 
-    const operations = [];
-    const addOperations = (regex, type, priority) => {
-      const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
-      for (const match of entry.text.matchAll(new RegExp(regex.source, flags))) {
-        operations.push({ index: match.index, type, priority });
-      }
-    };
+    for (let i = 0; i < commands.length; i += 1) {
+      const { words, separatorBefore } = commands[i];
+      const executable = commandName(words);
 
-    addOperations(DOWNLOAD_CMD_REGEX, 'download', 0);
-    addOperations(CHECKSUM_VERIFY_REGEX, 'checksum', 1);
-    addOperations(CHMOD_EXEC_REGEX, 'chmod', 2);
-    operations.sort((a, b) => a.index - b.index || a.priority - b.priority);
-
-    for (const operation of operations) {
-      if (operation.type === 'download') {
-        pendingDownloads.push({
-          checksumVerified: false,
+      if (executable === 'curl' || executable === 'wget') {
+        const artifact = downloadArtifactPath(words);
+        if (!artifact) continue;
+        downloads.set(artifact, {
+          checksumVerified: words.includes('--checksum'),
           reviewed:
             isSecurityReviewedLine(entry.text) ||
             isStandaloneSecurityReviewMarker(previousLine),
         });
-      } else if (operation.type === 'checksum') {
-        const download = pendingDownloads[pendingDownloads.length - 1];
-        if (download) download.checksumVerified = true;
-      } else {
-        const download = pendingDownloads.pop();
-        if (!download || download.checksumVerified) continue;
+        continue;
+      }
+
+      if (['sha256sum', 'shasum', 'md5sum'].includes(executable)) {
+        const checkMode = words.includes('-c') || words.includes('--check');
+        const previous = commands[i - 1];
+        if (checkMode && separatorBefore === '|' && previous) {
+          for (const artifact of checksumArtifactPaths(previous.words)) {
+            const download = downloads.get(artifact);
+            if (download) download.checksumVerified = true;
+          }
+        }
+        continue;
+      }
+
+      if (executable !== 'chmod' || !words.includes('+x')) continue;
+      const modeIndex = words.indexOf('+x');
+      const targets = words
+        .slice(modeIndex + 1)
+        .filter((word) => !word.startsWith('-') && word !== '>' && word !== '>>')
+        .map(normalizeArtifactPath);
+
+      for (const target of targets) {
+        const download = downloads.get(target);
+        if (!download) continue;
+        downloads.delete(target);
 
         if (
+          download.checksumVerified ||
           download.reviewed ||
           isSecurityReviewedLine(entry.text) ||
           isStandaloneSecurityReviewMarker(previousLine)
         ) {
-          notices.push(
-            `${normPath}:${entry.lineNumber}: security-reviewed download chmod +x allowed`,
-          );
+          if (!download.checksumVerified) {
+            notices.push(
+              `${normPath}:${entry.lineNumber}: security-reviewed download chmod +x allowed`,
+            );
+          }
         } else {
           findings.push({
             file: normPath,
@@ -307,25 +548,48 @@ function checkHasuraPermissions(normPath, lines, findings, notices) {
 
     const roleMatch = lines
       .slice(idx, itemEnd)
-      .map((line) =>
-        line.match(/^\s*(?:-\s*)?role:\s*['"]?([A-Za-z0-9_.-]+)['"]?\s*(?:#.*)?$/),
-      )
+      .map((line) => {
+        const match = line.match(
+          /^(\s*)(-\s*)?role:\s*['"]?([A-Za-z0-9_.-]+)['"]?\s*(?:#.*)?$/,
+        );
+        if (!match) return null;
+        const roleIndent = match[1].length;
+        const isCurrentItemRole = match[2]
+          ? roleIndent === itemIndent
+          : roleIndent === itemIndent + 2;
+        return isCurrentItemRole ? match : null;
+      })
       .find(Boolean);
-    if (!roleMatch || roleMatch[1] === 'admin') continue;
+    if (!roleMatch || roleMatch[3] === 'admin') continue;
 
     for (let entryLine = idx; entryLine < itemEnd; entryLine += 1) {
       const line = lines[entryLine];
+      const childItem = entryLine > idx && line.match(/^(\s*)-\s+/);
+      if (childItem && childItem[1].length > itemIndent) {
+        const childIndent = childItem[1].length;
+        entryLine += 1;
+        while (entryLine < itemEnd) {
+          if (!/^\s*(?:#.*)?$/.test(lines[entryLine])) {
+            const indent = lines[entryLine].match(/^(\s*)/)[1].length;
+            if (indent <= childIndent) break;
+          }
+          entryLine += 1;
+        }
+        entryLine -= 1;
+        continue;
+      }
+
       if (/^\s*(?:filter|check):\s*\{\s*\}/.test(line)) {
         if (/#\s*security-reviewed:\s*\S+/i.test(line)) {
           notices.push(
-            `${normPath}:${entryLine + 1}: security-reviewed empty permission for role "${roleMatch[1]}" allowed`,
+            `${normPath}:${entryLine + 1}: security-reviewed empty permission for role "${roleMatch[3]}" allowed`,
           );
         } else {
           findings.push({
             file: normPath,
             line: entryLine + 1,
             rule: 'hasura-empty-permission',
-            message: `Non-admin role "${roleMatch[1]}" uses empty permission ({})`,
+            message: `Non-admin role "${roleMatch[3]}" uses empty permission ({})`,
           });
         }
       }
@@ -444,9 +708,9 @@ export function checkFileContent(filePath, content) {
       const regex = new RegExp(rule.regex.source, `${rule.regex.flags}g`);
       for (const match of sqlText.matchAll(regex)) {
         const startOffset = match.index;
-        const endOffset = startOffset + match[0].length;
         const lineNumber = sqlText.slice(0, startOffset).split('\n').length;
-        const endLineNumber = sqlText.slice(0, endOffset).split('\n').length;
+        const statementEndOffset = findSqlStatementEnd(sqlText, startOffset);
+        const endLineNumber = sqlText.slice(0, statementEndOffset).split('\n').length;
         const reviewMatch = lines
           .slice(lineNumber - 1, endLineNumber)
           .map((line) => line.match(/--\s*security-reviewed:\s*(.+)$/i))

@@ -31,6 +31,18 @@ export interface AuditReport {
   }>
 }
 
+export function logInvalidEscrowDetails(report: AuditReport): void {
+  for (const detail of report.details) {
+    if (detail.valid) continue
+    logger.warn('audit.escrows.invalid', {
+      contractId: detail.contractId,
+      reservationId: detail.reservationId,
+      status: detail.status,
+      mismatches: detail.mismatches,
+    })
+  }
+}
+
 export function isMissingAuditTableError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -218,7 +230,10 @@ export async function runEscrowAudit(): Promise<AuditReport> {
 
 if (require.main === module) {
   runEscrowAudit()
-    .then(() => process.exit(0))
+    .then((report) => {
+      logInvalidEscrowDetails(report)
+      process.exit(0)
+    })
     .catch((err) => {
       logger.error('audit.escrows.failed', { error: err })
       process.exit(1)
