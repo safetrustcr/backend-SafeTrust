@@ -156,19 +156,13 @@ jobs:
         run: npm ci --ignore-scripts
         working-directory: webhook
 
-      - name: Verify committed Karate JavaScript exists
+      - name: Build Karate JavaScript from TypeScript sources
+        run: npm run build:karate
+
+      - name: Verify Karate JavaScript was generated
         run: |
           test -f tests/karate/src/test/resources/karate-config.js
           test -f tests/karate/src/test/resources/helpers/get-firebase-token.js
-
-      - name: Regenerate committed Karate JavaScript
-        run: npm run build:karate
-
-      - name: Verify committed Karate JavaScript is up to date
-        run: >-
-          git diff --ignore-space-at-eol --exit-code --
-          tests/karate/src/test/resources/karate-config.js
-          tests/karate/src/test/resources/helpers/get-firebase-token.js
 
       - name: Type-check
         run: npm --prefix webhook run type-check

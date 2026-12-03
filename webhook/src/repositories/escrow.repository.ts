@@ -33,7 +33,7 @@
  */
 
 import { query, withTransaction, type Queryable } from '../db/pool'
-import { requireTenant } from '../db/tenant'
+import { requireTenant, TenantMismatchError } from '../db/tenant'
 import {
   evaluateFreshness,
   FreshnessOutcome,
@@ -115,12 +115,13 @@ interface InitializedEscrowDbRow {
 /**
  * Insert a newly initialized escrow (status `created`, balance 0) for
  * `tenantId`, or return the existing row unchanged when `contractId` is
- * already stored, whatever its tenant. Callers compare the returned
- * `tenantId` with their own before linking anything to it.
+ * already stored for the same tenant (a retry).
  *
  * `ON CONFLICT … DO UPDATE SET contract_id = EXCLUDED.contract_id` is a no-op
- * write that makes RETURNING yield the existing row, like the former Hasura
- * `on_conflict { update_columns: [contractId] }`.
+ * write that makes RETURNING yield the existing row. Its `WHERE` clause limits
+ * that write to rows of `tenantId`: when the contract belongs to another
+ * tenant, PostgreSQL skips the update, RETURNING yields no row, and this
+ * function throws `TenantMismatchError` without touching that row.
  */
 export async function upsertInitializedEscrow(
   input: InitializedEscrowInput,
@@ -134,6 +135,7 @@ export async function upsertInitializedEscrow(
      )
      VALUES ($1, $2, $3, $4, $5, $6, 'created', $7, $8, $9, 0, $10, $11::jsonb)
      ON CONFLICT (contract_id) DO UPDATE SET contract_id = EXCLUDED.contract_id
+       WHERE safetrust.trustless_work_escrows.tenant_id = EXCLUDED.tenant_id
      RETURNING id, contract_id, status, created_at, tenant_id, amount::text AS amount,
                marker, approver, releaser, resolver, asset_code, asset_issuer,
                escrow_metadata`,
@@ -152,9 +154,13 @@ export async function upsertInitializedEscrow(
     ]
   )
 
+  // An insert always returns its row, so no row means the conflict update was
+  // skipped because the stored escrow belongs to another tenant.
   const row = result.rows[0]
   if (!row) {
-    throw new Error('Failed to insert escrow record')
+    throw new TenantMismatchError(
+      `Escrow ${input.contractId} does not belong to tenant ${tenantId}`
+    )
   }
 
   return {

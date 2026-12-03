@@ -127,9 +127,11 @@ function that touches tenant data takes the tenant as a parameter and puts it in
 the SQL ([`webhook/src/db/tenant.ts`](../../webhook/src/db/tenant.ts)).
 
 Hasura is the frontend's API, with user tokens and role permissions. The backend
-does not send it GraphQL and has no admin secret, so a backend write can join a
-`pg` transaction and cannot bypass Hasura permissions. The only Hasura secret the
-backend reads is `HASURA_EVENT_SECRET`, which authenticates the cron triggers
+does not send it GraphQL and has no admin secret. Backend writes do not pass
+through Hasura permissions: they are authorized by the PostgreSQL privileges of
+the backend's database role and by the explicit tenant checks in the SQL
+repositories. A backend write can therefore join a `pg` transaction with other
+writes. The only Hasura secret the backend reads is `HASURA_EVENT_SECRET`, which authenticates the cron triggers
 Hasura sends to it. `routes/__tests__/hasura-graphql-boundary.test.ts` fails if
 any source file under `webhook/src` calls Hasura GraphQL.
 

@@ -124,19 +124,23 @@ describe('escrow.repository (SQL)', () => {
       })
     })
 
-    it('returns the stored tenant, so callers can reject another tenant\'s escrow', async () => {
-      mockedQuery.mockResolvedValueOnce(rows([{ ...storedRow, tenant_id: 'tenant-other' }]))
+    it('limits the conflict update to rows of the same tenant', async () => {
+      mockedQuery.mockResolvedValueOnce(rows([storedRow]))
 
-      const result = await upsertInitializedEscrow(input, 'tenant-a')
+      await upsertInitializedEscrow(input, 'tenant-a')
 
-      expect(result.tenantId).toBe('tenant-other')
+      const sql = mockedQuery.mock.calls[0][0] as string
+      expect(sql).toMatch(
+        /ON CONFLICT \(contract_id\) DO UPDATE SET contract_id = EXCLUDED\.contract_id\s+WHERE safetrust\.trustless_work_escrows\.tenant_id = EXCLUDED\.tenant_id/
+      )
     })
 
-    it('throws when no row is returned', async () => {
+    it('throws TenantMismatchError when the contract belongs to another tenant', async () => {
+      // The tenant predicate skips the conflict update, so RETURNING is empty.
       mockedQuery.mockResolvedValueOnce(rows([]))
 
-      await expect(upsertInitializedEscrow(input, 'tenant-a')).rejects.toThrow(
-        'Failed to insert escrow record'
+      await expect(upsertInitializedEscrow(input, 'tenant-a')).rejects.toBeInstanceOf(
+        TenantMismatchError
       )
     })
 
