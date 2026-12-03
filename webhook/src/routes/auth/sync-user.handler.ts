@@ -2,7 +2,10 @@ import { Response } from 'express'
 import { AuthenticatedRequest } from '../../middleware/auth.middleware'
 import { logger } from '../../middleware/logger'
 import { syncUser } from '../../repositories/user.repository'
+import { syncClaims } from '../../services/claims'
 import { AuthError } from '../../utils/errors'
+
+const HASURA_CLAIMS_KEY = 'https://hasura.io/jwt/claims'
 
 /**
  * Compatibility & Reconciliation Policy:
@@ -35,9 +38,14 @@ export const syncUserHandler = async (
   }
 
   const user = await syncUser(uid, email)
+  const claimsUpdated = await syncClaims(user.id, {
+    firebaseUid: user.firebase_uid,
+    tokenClaims: req.user?.[HASURA_CLAIMS_KEY] ?? null,
+  })
 
-  logger.info('auth.sync_user.succeeded', { uid: user.firebase_uid })
+  logger.info('auth.sync_user.succeeded', { uid: user.firebase_uid, claimsUpdated })
   return res.status(200).json({
+    claimsUpdated,
     user: {
       id: user.id,
       email: user.email,

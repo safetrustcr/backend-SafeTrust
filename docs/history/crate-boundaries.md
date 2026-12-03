@@ -1,5 +1,7 @@
 # Rust Crate Boundaries and Integration Quarantine
 
+> **Historical.** No Rust code or Cargo workspace remains in this repository; this page records how the crates were replaced.
+
 The Cargo workspace contains no functional Rust crate, only the
 `safetrust-native-gates` feature-gate package. Six crates were replaced with
 TypeScript in #755, and `x402-processor` was replaced with the official
@@ -43,8 +45,7 @@ toolchain or `.node` artifact. x402 now runs in TypeScript:
 |---|---|---|
 | x402 (TypeScript) | Official `@x402/express`, `@x402/core`, and `@x402/stellar` packages protect escrow initialization. | `webhook/src/config/x402.ts` → `webhook/src/routes/escrows/initialize.route.ts`, gated by `X402_ENABLED`. |
 
-The empty workspace and its feature map are in
-[`crates/Cargo.toml`](../../crates/Cargo.toml).
+The empty workspace (`crates/Cargo.toml`) and the Rust CI job were removed afterwards, so the repository no longer contains any Cargo files.
 
 ---
 

@@ -31,6 +31,7 @@ jest.mock('../../middleware/rate-limit', () => {
     apiIpRateLimit: passThrough,
     apiRouteIpRateLimit: passThrough,
     apiRateLimit: passThrough,
+    claimsWebhookRateLimit: passThrough,
     authIpRateLimit: passThrough,
     authRateLimit: passThrough,
     publicRateLimit: passThrough,
@@ -340,6 +341,7 @@ describe('public route boundary', () => {
       '/health:healthRateLimit',
       '/reconciliation:publicRateLimit',
       '/reconciliation:reconciliationRoutes',
+      '/webhooks:claimsWebhookRoutes',
     ])
 
     const bareUses = [...appSource.matchAll(/app\.use\(\s*([A-Za-z_$][\w$]*)\s*\)/g)]
@@ -378,6 +380,9 @@ describe('public route boundary', () => {
       'utf8'
     )
     expect(declaredPaths(reconciliation)).toEqual(['/sync-escrows', '/prune-retention'])
+    expect(declaredPaths(routeSource('webhooks/sync-claims.route.ts'))).toEqual([
+      '/sync-claims',
+    ])
   })
 
   it('requires role middleware on every write route except the public allowlist', () => {
@@ -385,6 +390,7 @@ describe('public route boundary', () => {
       'escrows/initialize.route.ts:/api/escrows/initialize',
       'reconciliation/index.ts:/sync-escrows',
       'reconciliation/index.ts:/prune-retention',
+      'webhooks/sync-claims.route.ts:/sync-claims',
     ])
     const violations = routeSourceFiles(join(__dirname, '..'))
       .flatMap((file) => {

@@ -21,10 +21,6 @@ on:
       - 'webhook/package*.json'
       - 'webhook/Dockerfile'
       - 'package.json'
-      # Copied into the image and compiled by the crates tsconfig, so a change
-      # here must rebuild CI even though it lives outside webhook/.
-      - 'tsconfig.crates.json'
-      - 'crates/**'
       - 'tests/karate/**'
       - '.github/workflows/webhook-build.yml'
   pull_request:
@@ -35,8 +31,6 @@ on:
       - 'webhook/package*.json'
       - 'webhook/Dockerfile'
       - 'package.json'
-      - 'tsconfig.crates.json'
-      - 'crates/**'
       - 'tests/karate/**'
       - '.github/workflows/webhook-build.yml'
 
@@ -135,28 +129,6 @@ jobs:
           src/lib/__tests__/escrow-state-machine.test.ts
           src/lib/__tests__/stellar-wallet.test.ts
           src/lib/__tests__/hmac-signature.test.ts
-
-  cargo-test:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - name: Cache Cargo build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/Cargo.lock') }}
-
-      - name: Run workspace unit tests
-        run: cargo test --workspace
-        working-directory: crates
 
   # TypeScript gate for the webhook service: `npm run type-check` plus the Jest
   # suite. Both steps fail the build on any type error or test failure.

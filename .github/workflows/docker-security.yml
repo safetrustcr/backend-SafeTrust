@@ -72,7 +72,7 @@ jobs:
       HASURA_METADATA_DB_PASSWORD: ci-hasura-metadata-password
       WEBHOOK_DB_PASSWORD: ci-webhook-password
       HASURA_ADMIN_SECRET: ci-hasura-admin-secret
-      HASURA_EVENT_SECRET: ci-event-secret
+      HASURA_EVENT_SECRET: ci-hasura-event-secret
       TEST_ADMIN_SECRET: ci-test-admin-secret
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

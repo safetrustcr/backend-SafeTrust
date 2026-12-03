@@ -65,7 +65,9 @@ export function requireHasuraEventSecret(): void {
   if (process.env.NODE_ENV === 'production') {
     throw new Error(msg)
   }
-  logger.warn('hasura.event_secret_missing', { reason: msg })
+  logger.warn('reconciliation.event_secret_missing', {
+    reason: `${msg} — reconciliation endpoint is unauthenticated (non-production)`,
+  })
 }
 
 // ── Core request ───────────────────────────────────────────────────────────────

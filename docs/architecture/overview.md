@@ -7,7 +7,7 @@
 SafeTrust connects a Next.js frontend, an Express backend, Hasura, PostgreSQL,
 and the Stellar blockchain through Trustless Work. The backend is TypeScript;
 the only native code left is the quarantined `x402-processor` Neon addon (see
-[Rust crates in SafeTrust](./rust-crates.md)).
+[Rust crates in SafeTrust](../history/rust-crates.md)).
 
 ## System diagram
 

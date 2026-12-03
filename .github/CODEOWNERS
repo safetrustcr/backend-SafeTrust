@@ -10,5 +10,11 @@
 /Dockerfile*               @sotoJ24
 /webhook/Dockerfile*       @sotoJ24
 /docker-compose*.yml       @sotoJ24
+/docker/                   @sotoJ24
+/.dockerignore             @sotoJ24
+/.gitleaks.toml            @sotoJ24
+/.trivyignore.yaml         @sotoJ24
+/agent/package.json        @sotoJ24
+/agent/package-lock.json   @sotoJ24
 /start.sh                  @sotoJ24
 /config.yaml               @sotoJ24

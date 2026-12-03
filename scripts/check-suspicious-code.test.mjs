@@ -130,7 +130,6 @@ test('detects curl | sh and unchecked download + chmod +x', () => {
     'RUN curl -fL https://example.com/tool -o /usr/local/bin/tool \\\n  && echo "abc  /usr/local/bin/tool" | sha256sum -c - \\\n  && chmod +x /usr/local/bin/tool\n',
   );
   assert.equal(verified.findings.length, 0);
-
   const separateOperations = checkFileContent(
     'bin/install.sh',
     [
@@ -184,7 +183,6 @@ test('detects dangerous SQL in migrations and respects security-reviewed overrid
     'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";\n',
   );
   assert.equal(createExt.findings.length, 0);
-
   const multiline = checkFileContent(
     'migrations/safetrust/1799999999_multiline/up.sql',
     '-- separate statement lines\nALTER\n  ROLE app_user SUPERUSER;\n',
@@ -217,7 +215,6 @@ test('detects non-admin filter: {} or check: {} in Hasura metadata', () => {
   assert.equal(bad.findings.length, 2);
   assert.equal(bad.findings[0].rule, 'hasura-empty-permission');
   assert.equal(bad.findings[1].rule, 'hasura-empty-permission');
-
   const reordered = checkFileContent(
     'metadata/tenants/safetrust/databases/tables/public_users.yaml',
     [

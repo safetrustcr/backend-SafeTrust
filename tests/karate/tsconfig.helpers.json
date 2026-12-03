@@ -1,12 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ES2022",
+    "module": "none",
     "strict": true,
     "alwaysStrict": false,
-    "ignoreDeprecations": "6.0",
     "noEmitOnError": true,
-    "types": [],
+    "types": []
   },
   "files": [
     "src/test/resources/helpers/get-firebase-token.ts"
