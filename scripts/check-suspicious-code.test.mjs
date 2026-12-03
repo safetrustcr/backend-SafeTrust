@@ -57,6 +57,34 @@ test('detects zero-width characters in SQL/YAML/sh and JS outside string literal
   );
   assert.equal(jsInsideString.findings.length, 0);
 
+  const multilineTemplate = checkFileContent(
+    'webhook/src/index.ts',
+    'const html = `first line\nraw \u200B character\n`;\nconst bad = value\u200Bname;\n',
+  );
+  assert.equal(multilineTemplate.findings.length, 1);
+  assert.equal(multilineTemplate.findings[0].line, 4);
+
+  const interpolation = checkFileContent(
+    'webhook/src/index.ts',
+    'const html = `prefix ${\n  user\u200Dname\n}`;\n',
+  );
+  assert.equal(interpolation.findings.length, 1);
+  assert.equal(interpolation.findings[0].line, 2);
+
+  const commentBacktick = checkFileContent(
+    'webhook/src/index.ts',
+    '// a comment with one backtick: `\nconst bad = user\u200Dname;\n',
+  );
+  assert.equal(commentBacktick.findings.length, 1);
+  assert.equal(commentBacktick.findings[0].line, 2);
+
+  const zeroWidthInComment = checkFileContent(
+    'webhook/src/index.ts',
+    '// hidden\u200Dcharacter\n',
+  );
+  assert.equal(zeroWidthInComment.findings.length, 1);
+  assert.equal(zeroWidthInComment.findings[0].line, 1);
+
   const sql = checkFileContent(
     'migrations/safetrust/1799999999_test/up.sql',
     'SELECT 1;\uFEFF\n',
@@ -123,6 +151,75 @@ test('detects curl | sh and unchecked download + chmod +x', () => {
     'RUN curl -fL https://example.com/tool -o /usr/local/bin/tool \\\n  && echo "abc  /usr/local/bin/tool" | sha256sum -c - \\\n  && chmod +x /usr/local/bin/tool\n',
   );
   assert.equal(verified.findings.length, 0);
+  const separateOperations = checkFileContent(
+    'bin/install.sh',
+    [
+      'chmod +x ./local-tool # security-reviewed: built locally',
+      'curl -fL https://example.com/tool -o ./downloaded-tool',
+      'chmod +x ./downloaded-tool',
+    ].join('\n'),
+  );
+  assert.equal(separateOperations.findings.length, 1);
+  assert.equal(separateOperations.findings[0].line, 3);
+
+  const reviewedOperation = checkFileContent(
+    'bin/install.sh',
+    [
+      'curl -fL https://example.com/tool -o ./downloaded-tool',
+      '# security-reviewed: trusted release source',
+      'chmod +x ./downloaded-tool',
+    ].join('\n'),
+  );
+  assert.equal(reviewedOperation.findings.length, 0);
+  assert.equal(
+    reviewedOperation.notices.filter((notice) => notice.includes('security-reviewed')).length,
+    1,
+  );
+
+  const checksumComment = checkFileContent(
+    'bin/install.sh',
+    [
+      'curl -fL https://example.com/tool -o ./tool',
+      'echo "abc  ./tool" | sha256sum -c - # compare curl release checksum',
+      'chmod +x ./tool',
+    ].join('\n'),
+  );
+  assert.equal(checksumComment.findings.length, 0);
+
+  const quotedCommands = checkFileContent(
+    'bin/install.sh',
+    [
+      'echo "curl -fL https://example.com/tool && chmod +x ./fake"',
+      'echo marker#curl',
+    ].join('\n'),
+  );
+  assert.equal(quotedCommands.findings.length, 0);
+
+  const checksumsByArtifact = checkFileContent(
+    'bin/install.sh',
+    [
+      'curl -fL https://example.com/a -o ./tool-a',
+      'curl -fL https://example.com/b -o ./tool-b',
+      'echo "abc  ./tool-a" | sha256sum -c -',
+      'echo "def  ./tool-b" | sha256sum -c -',
+      'chmod +x ./tool-a',
+      'chmod +x ./tool-b',
+    ].join('\n'),
+  );
+  assert.equal(checksumsByArtifact.findings.length, 0);
+
+  const onlyOneArtifactVerified = checkFileContent(
+    'bin/install.sh',
+    [
+      'curl -fL https://example.com/a -o ./tool-a',
+      'curl -fL https://example.com/b -o ./tool-b',
+      'echo "abc  ./tool-a" | sha256sum -c -',
+      'chmod +x ./tool-a',
+      'chmod +x ./tool-b',
+    ].join('\n'),
+  );
+  assert.equal(onlyOneArtifactVerified.findings.length, 1);
+  assert.equal(onlyOneArtifactVerified.findings[0].line, 5);
 });
 
 test('detects dangerous SQL in migrations and respects security-reviewed override and create_extensions path', () => {
@@ -152,6 +249,33 @@ test('detects dangerous SQL in migrations and respects security-reviewed overrid
     'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";\n',
   );
   assert.equal(createExt.findings.length, 0);
+  const multiline = checkFileContent(
+    'migrations/safetrust/1799999999_multiline/up.sql',
+    '-- separate statement lines\nALTER\n  ROLE app_user SUPERUSER;\n',
+  );
+  assert.equal(multiline.findings.length, 1);
+  assert.equal(multiline.findings[0].line, 2);
+
+  const multilineReviewed = checkFileContent(
+    'migrations/safetrust/1799999999_multiline_reviewed/up.sql',
+    'ALTER\n  ROLE app_user SUPERUSER; -- security-reviewed: controlled migration\n',
+  );
+  assert.equal(multilineReviewed.findings.length, 0);
+  assert.equal(multilineReviewed.notices.length, 1);
+
+  const markerOnStatementEnd = checkFileContent(
+    'migrations/safetrust/1799999999_statement_marker/up.sql',
+    'ALTER\n  ROLE app_user\n  SUPERUSER; -- security-reviewed: controlled migration\n',
+  );
+  assert.equal(markerOnStatementEnd.findings.length, 0);
+  assert.equal(markerOnStatementEnd.notices.length, 1);
+
+  const noMarkerOnStatementEnd = checkFileContent(
+    'migrations/safetrust/1799999999_statement_marker_missing/up.sql',
+    'ALTER\n  ROLE app_user\n  SUPERUSER;\n',
+  );
+  assert.equal(noMarkerOnStatementEnd.findings.length, 1);
+  assert.equal(noMarkerOnStatementEnd.findings[0].line, 1);
 });
 
 test('detects non-admin filter: {} or check: {} in Hasura metadata', () => {
@@ -171,6 +295,40 @@ test('detects non-admin filter: {} or check: {} in Hasura metadata', () => {
   assert.equal(bad.findings.length, 2);
   assert.equal(bad.findings[0].rule, 'hasura-empty-permission');
   assert.equal(bad.findings[1].rule, 'hasura-empty-permission');
+  const reordered = checkFileContent(
+    'metadata/tenants/safetrust/databases/tables/public_users.yaml',
+    [
+      'select_permissions:',
+      '  - permission:',
+      '      filter: {}',
+      '    role: guest',
+      '  - permission:',
+      '      filter: {}',
+      '    role: admin',
+    ].join('\n'),
+  );
+  assert.equal(reordered.findings.length, 1);
+  assert.equal(reordered.findings[0].line, 3);
+
+  const nestedAdmin = checkFileContent(
+    'metadata/tenants/safetrust/databases/tables/public_users.yaml',
+    [
+      'permissions:',
+      '  - table:',
+      '      schema: safetrust',
+      '      name: public_users',
+      '    select_permissions:',
+      '      - role: guest',
+      '        permission:',
+      '          filter: {}',
+      '      - role: admin',
+      '        permission:',
+      '          filter: {}',
+    ].join('\n'),
+  );
+  assert.equal(nestedAdmin.findings.length, 1);
+  assert.equal(nestedAdmin.findings[0].line, 8);
+  assert.match(nestedAdmin.findings[0].message, /guest/);
 });
 
 test('emits sensitive-file review notice without failing', () => {

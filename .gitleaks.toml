@@ -4,16 +4,24 @@ title = "SafeTrust Secret Scan Config"
 useDefault = true
 
 [[allowlists]]
-description = "Allow documented local/test defaults, example placeholders, and public Stellar addresses"
-paths = [
-  '''^\.env\.example$''',
-  '''^webhook/\.env\.example$''',
-  '''^\.gitleaks\.toml$''',
-]
+description = "Allow public Stellar account addresses and Soroban contract IDs"
 regexTarget = "match"
 regexes = [
   # Public Stellar account addresses (G...) and Soroban contract IDs (C...) are public identifiers, not secrets.
   '''\b[GC][A-Z2-7]{55}\b''',
+]
+
+[[allowlists]]
+description = "Allow known placeholders in example environment files"
+condition = "AND"
+paths = [
+  '''^\.env\.example$''',
+  '''^webhook/\.env\.example$''',
+]
+regexTarget = "match"
+regexes = [
+  '''change-this-(postgres|hasura|metadata|webhook)-password''',
+  '''G_YOUR_PLATFORM_WALLET_PUBLIC_KEY''',
 ]
 
 [[allowlists]]
