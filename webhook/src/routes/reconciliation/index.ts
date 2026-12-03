@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * @file src/routes/reconciliation/sync-escrows.route.ts
+ * @file src/routes/reconciliation/index.ts
  * @description Express router for POST /reconciliation/sync-escrows.
  *
  * This route is intentionally NOT protected by Firebase auth because it is

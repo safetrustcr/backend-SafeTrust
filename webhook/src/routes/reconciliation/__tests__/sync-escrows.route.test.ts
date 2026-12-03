@@ -1,7 +1,7 @@
 'use strict'
 
 import { Request, Response, NextFunction } from 'express'
-import { hasuraSecretGuard } from '../sync-escrows.route'
+import { hasuraSecretGuard } from '../index'
 import { AuthError } from '../../../utils/errors'
 
 jest.mock('../sync-escrows.handler', () => ({

@@ -1,14 +1,6 @@
 import express from 'express'
 import request from 'supertest'
-import reportRouter from '../report.route'
-
-jest.mock('../../../middleware/auth.middleware', () => ({
-  authMiddleware: (
-    _req: import('express').Request,
-    _res: import('express').Response,
-    next: import('express').NextFunction
-  ) => next(),
-}))
+import apartmentsRouter from '../index'
 
 jest.mock('../report.handler', () => ({
   createReportHandler: (_req: import('express').Request, res: import('express').Response) =>
@@ -22,13 +14,14 @@ describe('apartment report route rate limiting', () => {
     req.context = { uid: 'report-user', tenantId: 'safetrust', roles: ['guest'] }
     next()
   })
-  app.use(reportRouter)
+  app.use('/api/apartments', apartmentsRouter)
 
   it('rejects report requests after the per-IP limit', async () => {
+    const reportPath = '/api/apartments/00000000-0000-4000-8000-000000000001/reports'
     const reportResponses = await Promise.all(
       Array.from({ length: 30 }, () =>
         request(app)
-          .post('/listing-1/reports')
+          .post(reportPath)
           .send({
             category: 'other',
             details: 'This listing has inaccurate information.',
@@ -39,11 +32,11 @@ describe('apartment report route rate limiting', () => {
     expect(reportResponses.every((response) => response.status === 201)).toBe(true)
 
     const response = await request(app)
-      .post('/listing-1/reports')
+      .post(reportPath)
       .send({
-          category: 'other',
-          details: 'This listing has inaccurate information.',
-          clientOpId: '00000000-0000-0000-0000-000000000001',
+        category: 'other',
+        details: 'This listing has inaccurate information.',
+        clientOpId: '00000000-0000-0000-0000-000000000001',
       })
 
     expect(response.status).toBe(429)

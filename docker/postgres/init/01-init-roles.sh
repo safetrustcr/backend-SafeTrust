@@ -60,6 +60,12 @@ ALTER ROLE webhook
 REVOKE ALL ON DATABASE :"app_db" FROM PUBLIC;
 GRANT CONNECT ON DATABASE :"app_db" TO hasura, webhook;
 
+-- Tenant databases are isolated from PUBLIC; only the service roles connect.
+REVOKE CONNECT, TEMPORARY ON DATABASE safetrust FROM PUBLIC;
+REVOKE CONNECT, TEMPORARY ON DATABASE hotel_industry FROM PUBLIC;
+GRANT CONNECT ON DATABASE safetrust TO hasura, webhook;
+GRANT CONNECT ON DATABASE hotel_industry TO hasura, webhook;
+
 -- ── Hasura metadata lives in its own database, owned by hasura_metadata ──────
 SELECT format('CREATE DATABASE %I OWNER %I', 'hasura_metadata', 'hasura_metadata')
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'hasura_metadata')
@@ -86,8 +92,8 @@ GRANT USAGE ON SCHEMA safetrust TO webhook;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust, hotel_industry TO hasura;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust, hotel_industry TO hasura;
 
--- The webhook gets DML on the tables it uses and nothing else: no CREATE, no
--- TRUNCATE, no REFERENCES/TRIGGER, no access to hotel_industry or public.
+-- The webhook gets DML on safetrust tables only: no DML on hotel_industry,
+-- and no CREATE, TRUNCATE, REFERENCES, or TRIGGER privileges.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust TO webhook;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust TO webhook;
 

@@ -7,7 +7,7 @@ import { validate } from '../../middleware/validate'
 import { createEscrowClaimSchema } from '../../validation'
 import { requireRole } from '../../middleware/require-role'
 
-/** Express router for /api/escrow-claims/:escrowId (mounted behind authMiddleware). */
+/** Router for /api/escrow-claims/:escrowId, mounted behind authentication. */
 const router = Router()
 
 router.post(

@@ -1,6 +1,6 @@
 import express from 'express'
 import request from 'supertest'
-import walletChallengeRouter from '../wallet-challenge.route'
+import authRouter from '../index'
 
 jest.mock('../wallet-challenge.handler', () => ({
   createWalletChallengeHandler: (_req: import('express').Request, res: import('express').Response) =>
@@ -16,18 +16,18 @@ describe('wallet challenge route rate limiting', () => {
     req.context = { uid: 'wallet-user', tenantId: 'safetrust', roles: ['guest'] }
     next()
   })
-  app.use(walletChallengeRouter)
+  app.use(authRouter)
 
   it('shares the limit between challenge and verification requests', async () => {
     const challengeResponses = await Promise.all(
       Array.from({ length: 10 }, () =>
-        request(app).post('/challenge').send({ wallet_address: 'GABC' })
+        request(app).post('/wallet/challenge').send({ wallet_address: 'GABC' })
       )
     )
     expect(challengeResponses.every((response) => response.status === 202)).toBe(true)
 
     const response = await request(app)
-      .post('/verify')
+      .post('/wallet/verify')
       .send({
         challengeId: '00000000-0000-0000-0000-000000000001',
         signature: 'a'.repeat(128),
