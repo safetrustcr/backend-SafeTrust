@@ -14,6 +14,8 @@ import {
   syncEscrowsWithIndexer,
   detectStaleEscrows,
   formatReconciliationSummary,
+  recordReconciliationRun,
+  summarizeReconciliationRun,
   SyncSummary,
   ReconciliationResponse,
 } from '../../services/reconciliation.service'
@@ -71,13 +73,17 @@ export const syncEscrowsHandler = async (
   const staleIds: string[] = []
 
   for (const tenantId of tenantIds) {
+    const runStartedAt = new Date()
+    let runRecorded = false
     try {
       const contractIds = await fetchEscrowContractIds(tenantId)
       const sync = await syncEscrowsWithIndexer(contractIds, {
         applyTransitions: true,
         tenantId,
       })
-        const stale = await detectStaleEscrows(STALE_ESCROW_DAYS, tenantId)
+      await recordReconciliationRun(summarizeReconciliationRun(tenantId, runStartedAt, { sync }))
+      runRecorded = true
+      const stale = await detectStaleEscrows(STALE_ESCROW_DAYS, tenantId)
 
       syncTotals.totalEscrows += sync.totalEscrows
       syncTotals.chunks += sync.chunks
@@ -101,6 +107,11 @@ export const syncEscrowsHandler = async (
     } catch (error) {
       const message = (error as Error).message ?? String(error)
       logger.error('reconciliation.sync.tenant_failed', { tenantId, error: message })
+      if (!runRecorded) {
+        await recordReconciliationRun(
+          summarizeReconciliationRun(tenantId, runStartedAt, { error })
+        )
+      }
       syncTotals.errors.push(`tenant ${tenantId}: ${message}`)
     }
   }

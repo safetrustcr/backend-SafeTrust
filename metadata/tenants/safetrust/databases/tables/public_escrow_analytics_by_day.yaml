@@ -8,13 +8,15 @@ select_permissions:
     permission:
       columns:
         - day
-        - webhook_records
         - lifecycle_events
-        - processed_events
+        - escrows_funded
+        - escrows_released
+        - escrows_disputed
+        - escrows_resolved
         - last_active_users
         - escrows_created
         - cohort_active_escrows
         - cohort_active_value_usdc
-      filter: {}
+      filter: {} # security-reviewed: rows come only from get_escrow_analytics_by_day, which filters by the session tenant; root fields are hidden
       query_root_fields: []
       subscription_root_fields: []

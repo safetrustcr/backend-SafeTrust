@@ -112,6 +112,7 @@ jobs:
         run: |
           npx jest --runInBand --runTestsByPath \
             src/repositories/__tests__/reconciliation.repository.integration.test.ts \
+            src/repositories/__tests__/reconciliation-events.integration.test.ts \
             src/repositories/__tests__/reservation.repository.integration.test.ts
 
       - name: Stop test database stack

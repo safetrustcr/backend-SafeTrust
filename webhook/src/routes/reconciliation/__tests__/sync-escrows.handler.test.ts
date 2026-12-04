@@ -9,7 +9,8 @@ jest.mock('../../../services/reconciliation.service', () => ({
   fetchEscrowContractIds: jest.fn(),
   syncEscrowsWithIndexer: jest.fn(),
   detectStaleEscrows: jest.fn(),
-    listReconciliationTenants: jest.fn(),
+  listReconciliationTenants: jest.fn(),
+  recordReconciliationRun: jest.fn(),
 }))
 
 describe('syncEscrowsHandler', () => {
@@ -30,6 +31,7 @@ describe('syncEscrowsHandler', () => {
     })
     ;(reconciliationService.detectStaleEscrows as jest.Mock).mockResolvedValue([])
     ;(reconciliationService.listReconciliationTenants as jest.Mock).mockResolvedValue(['tenant-test'])
+    ;(reconciliationService.recordReconciliationRun as jest.Mock).mockResolvedValue(undefined)
     const module = await import('../sync-escrows.handler')
     syncEscrowsHandler = module.syncEscrowsHandler
   })
@@ -226,6 +228,60 @@ describe('syncEscrowsHandler', () => {
           errors: 1,
         }),
       }
+    )
+
+    const runs = (reconciliationService.recordReconciliationRun as jest.Mock).mock.calls.map(
+      ([run]) => run
+    )
+    expect(runs).toEqual([
+      expect.objectContaining({ tenantId: 'safetrust', status: 'failed', errorCount: 1 }),
+      expect.objectContaining({
+        tenantId: 'hotel_industry',
+        status: 'succeeded',
+        escrowsChecked: 1,
+        escrowsNotSynced: 0,
+      }),
+    ])
+  })
+
+  it('records one run per tenant, even when stale detection fails after the sync', async () => {
+    ;(reconciliationService.syncEscrowsWithIndexer as jest.Mock).mockResolvedValueOnce({
+      totalEscrows: 3,
+      chunks: 1,
+      updated: 1,
+      unchanged: 1,
+      skipped: 1,
+      errors: [],
+      transitions: {
+        detected: 1,
+        applied: 1,
+        duplicates: 0,
+        failed: 0,
+        errors: [],
+        failedContractIds: [],
+      },
+    })
+    ;(reconciliationService.detectStaleEscrows as jest.Mock).mockRejectedValueOnce(
+      new Error('stale query failed')
+    )
+
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    } as unknown as Response
+
+    await syncEscrowsHandler({} as Request, res)
+
+    expect(reconciliationService.recordReconciliationRun).toHaveBeenCalledTimes(1)
+    expect(reconciliationService.recordReconciliationRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'tenant-test',
+        status: 'partial',
+        escrowsChecked: 3,
+        escrowsNotSynced: 1,
+        transitionsApplied: 1,
+        errorCount: 0,
+      })
     )
   })
 })

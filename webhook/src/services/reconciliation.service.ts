@@ -18,7 +18,12 @@ import {
   fetchEscrowTransitionStates,
   fetchTenantIds,
   findStaleEscrows,
+  insertReconciliationRun,
   upsertEscrows,
+} from '../repositories/reconciliation.repository'
+import type {
+  ReconciliationRunInput,
+  ReconciliationRunStatus,
 } from '../repositories/reconciliation.repository'
 import { processPendingConfirmationRetries } from './confirmation.service'
 import type { ProcessRetriesSummary } from './confirmation.service'
@@ -372,7 +377,7 @@ export async function verifyOnChainEscrowTransition(
 export interface ApplyReconciliationTransitionsOptions {
   executeTransition?: (params: EscrowLifecycleParams) => Promise<{
     isDuplicate: boolean
-    eventId: string
+    eventId?: string
     escrowId?: string
   }>
   notify?: typeof notifyHotelEscrowConversation
@@ -467,9 +472,13 @@ export async function applyReconciliationTransitions(
         amount: transition.amount,
         tenantId,
         observedLedgerSeq: transition.observedLedgerSeq,
+        // The event identity is a hash of this payload, so including the
+        // observed ledger makes each applied transition one event row: a rerun
+        // for the same ledger state finds it and writes nothing.
         rawPayload: {
           contractId: transition.contractId,
           status: transition.targetStatus,
+          ledgerSeq: transition.observedLedgerSeq ?? null,
           source: 'reconciliation',
         },
       })
@@ -804,6 +813,71 @@ export async function detectStaleEscrows(
  */
 export async function reconcileConfirmationRetries(): Promise<ProcessRetriesSummary> {
   return processPendingConfirmationRetries()
+}
+
+/**
+ * Builds the run record for one tenant's sync from its summary, or from the
+ * error that stopped it.
+ *
+ * `escrowsNotSynced` counts the escrows this run could not confirm: every
+ * escrow neither written nor confirmed unchanged. That covers a failed chunk,
+ * a skipped or invalid row, an escrow the indexer did not return, and an
+ * escrow whose transition failed (its upsert is withheld, see
+ * `writeIndexerEscrows`). A run with any of them, or with any error, is
+ * `partial`; a run that threw before finishing is `failed`.
+ */
+export function summarizeReconciliationRun(
+  tenantId: string,
+  startedAt: Date,
+  outcome: { sync: SyncSummary } | { error: unknown },
+  finishedAt: Date = new Date()
+): ReconciliationRunInput {
+  if ('error' in outcome) {
+    return {
+      tenantId,
+      startedAt,
+      finishedAt,
+      status: 'failed',
+      escrowsChecked: 0,
+      escrowsNotSynced: 0,
+      transitionsApplied: 0,
+      errorCount: 1,
+    }
+  }
+
+  const { sync } = outcome
+  const transitions = sync.transitions
+  const escrowsNotSynced = Math.max(sync.totalEscrows - sync.updated - sync.unchanged, 0)
+  const errorCount = sync.errors.length + (transitions?.errors.length ?? 0)
+  const status: ReconciliationRunStatus =
+    escrowsNotSynced > 0 || errorCount > 0 ? 'partial' : 'succeeded'
+
+  return {
+    tenantId,
+    startedAt,
+    finishedAt,
+    status,
+    escrowsChecked: sync.totalEscrows,
+    escrowsNotSynced,
+    transitionsApplied: transitions?.applied ?? 0,
+    errorCount,
+  }
+}
+
+/**
+ * Stores a run record. A failure is logged and swallowed: losing one health
+ * row must not fail the sync that already committed its escrow writes.
+ */
+export async function recordReconciliationRun(run: ReconciliationRunInput): Promise<void> {
+  try {
+    await insertReconciliationRun(run)
+  } catch (error) {
+    logger.error('reconciliation.run.record_failed', {
+      tenantId: run.tenantId,
+      status: run.status,
+      error,
+    })
+  }
 }
 
 /**

@@ -8,6 +8,7 @@
 DELETE FROM safetrust.trustless_work_webhook_events WHERE contract_id LIKE 'test-ana-%';
 DELETE FROM safetrust.trustless_work_escrows WHERE contract_id LIKE 'test-ana-%';
 
+-- Events are applied changes, bucketed by processed_at.
 -- Event & Escrow 1: 23:30:00 UTC on 2026-10-20 (17:30 Costa Rica local time on Oct 20)
 INSERT INTO safetrust.trustless_work_webhook_events (
   contract_id, event_type, event_identity, payload, processed, processed_at, created_at, tenant_id
@@ -43,8 +44,8 @@ INSERT INTO safetrust.trustless_work_webhook_events (
   contract_id, event_type, event_identity, payload, processed, processed_at, created_at, tenant_id
 ) VALUES (
   'test-ana-tz-02',
-  'escrow.active',
-  'test-ana-tz-02-active',
+  'escrow.funded',
+  'test-ana-tz-02-funded',
   '{"contract_id": "test-ana-tz-02", "ts": "00:30 UTC"}',
   true,
   '2026-10-21 00:30:00+00',

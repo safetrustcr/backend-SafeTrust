@@ -557,13 +557,23 @@ export interface EscrowLifecycleParams {
 
 export interface EscrowLifecycleResult {
   isDuplicate: boolean;
-  eventId: string;
+  /**
+   * The event row recording this transition. Absent when the escrow was
+   * already at the target status: no transition happened, so none is stored.
+   */
+  eventId?: string;
   escrowId?: string;
 }
 
 /**
- * Executes an atomic escrow lifecycle transition:
- * BEGIN -> claim event -> lock escrow & transition state with prior-state guard -> mirror reservation -> mark event processed -> COMMIT.
+ * Executes an atomic escrow lifecycle transition and records it as exactly one
+ * processed event row:
+ * BEGIN -> skip if already recorded -> lock escrow & check prior state ->
+ * insert event -> transition state -> mirror reservation -> mark processed -> COMMIT.
+ *
+ * The event row is inserted only after the escrow lock shows that the
+ * transition really applies, so analytics count each status change once and
+ * never count a no-op (escrow already at the target status).
  */
 export async function executeEscrowLifecycleTransition(
   params: EscrowLifecycleParams
@@ -610,22 +620,7 @@ export async function executeEscrowLifecycleTransition(
       };
     }
 
-    // 3 — Claim the event within the transaction (uncommitted until all steps succeed)
-    const insertedEvent = await client.query<{ id: string }>(
-      `INSERT INTO safetrust.trustless_work_webhook_events (
-         contract_id,
-         event_type,
-        event_identity,
-        payload,
-        processed,
-        tenant_id
-      ) VALUES ($1, $2, $3, $4, false, $5)
-      RETURNING id`,
-      [contractId, eventType, eventIdentity, JSON.stringify(rawPayload), tenantId]
-    );
-    const eventId = insertedEvent.rows[0].id;
-
-    // 4 — Lock the escrow row and check current status
+    // 3 — Lock the escrow row and check current status
     const escrowResult = await client.query<{
       id: string;
       status: string;
@@ -648,20 +643,12 @@ export async function executeEscrowLifecycleTransition(
     const escrowId = escrow.id;
     const currentStatus = escrow.status;
 
-    // 5 — Idempotent completion check: if already at target status, mark processed and return
+    // 4 — Already at the target status: another writer applied it. Keep the
+    //     reservation mirrored, but store no event: nothing changed here.
     if (currentStatus === targetStatus) {
       await mirrorReservationStatus(escrowId, reservationStatus, tenantId, client);
-      await client.query(
-        `UPDATE safetrust.trustless_work_webhook_events
-         SET processed = true,
-             processed_at = NOW()
-         WHERE id = $1
-           AND tenant_id = $2`,
-        [eventId, tenantId]
-      );
       return {
         isDuplicate: true,
-        eventId,
         escrowId,
       };
     }
@@ -674,7 +661,7 @@ export async function executeEscrowLifecycleTransition(
       );
     }
 
-    // 6 — Prior-state guard: verify current state is legal for this transition
+    // 5 — Prior-state guard: verify current state is legal for this transition
     const allowedStates: string[] =
       validPriorStates ?? getValidPriorStates(targetStatus, eventType);
 
@@ -683,6 +670,21 @@ export async function executeEscrowLifecycleTransition(
         `Escrow is not in a valid state for transition to ${targetStatus}`
       );
     }
+
+    // 6 — Claim the event within the transaction (uncommitted until all steps succeed)
+    const insertedEvent = await client.query<{ id: string }>(
+      `INSERT INTO safetrust.trustless_work_webhook_events (
+         contract_id,
+         event_type,
+         event_identity,
+         payload,
+         processed,
+         tenant_id
+       ) VALUES ($1, $2, $3, $4, false, $5)
+       RETURNING id`,
+      [contractId, eventType, eventIdentity, JSON.stringify(rawPayload), tenantId]
+    );
+    const eventId = insertedEvent.rows[0].id;
 
     // 7 — Update escrow state, balance and accepted ledger in safetrust.trustless_work_escrows
     const now = new Date().toISOString();
@@ -709,7 +711,7 @@ export async function executeEscrowLifecycleTransition(
     // 8 — Mirror status to safetrust.reservations within the SAME transaction client
     await mirrorReservationStatus(escrowId, reservationStatus, tenantId, client);
 
-    // 9 — Mark webhook event as processed within the transaction
+    // 9 — Mark the event processed within the transaction
     await client.query(
       `UPDATE safetrust.trustless_work_webhook_events
        SET processed = true,
