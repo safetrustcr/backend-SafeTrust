@@ -69,8 +69,20 @@ Feature: Restricted reconciliation and confirmation-retry health summary
     # could not confirm 3 escrows.
     * db.execute("INSERT INTO safetrust.reconciliation_runs (tenant_id, started_at, finished_at, status, escrows_checked, escrows_not_synced, transitions_applied, error_count) VALUES ('test-sync-health', NOW() - INTERVAL '31 minutes', NOW() - INTERVAL '30 minutes', 'succeeded', 5, 0, 2, 0), ('test-sync-health', NOW() - INTERVAL '11 minutes', NOW() - INTERVAL '10 minutes', 'partial', 5, 3, 0, 1)")
     # Two retries still retrying (the oldest from 20 minutes ago), one dead letter, one completed.
-    * db.execute("INSERT INTO safetrust.escrow_confirmation_retries (tx_hash, escrow_id, escrow_action, status, created_at, tenant_id) VALUES ('testsynchealth1', 'test-sync-health-e1', 'fund', 'retrying', NOW() - INTERVAL '20 minutes', 'test-sync-health'), ('testsynchealth2', 'test-sync-health-e2', 'fund', 'retrying', NOW() - INTERVAL '5 minutes', 'test-sync-health'), ('testsynchealth3', 'test-sync-health-e3', 'fund', 'dead_letter', NOW() - INTERVAL '1 day', 'test-sync-health'), ('testsynchealth4', 'test-sync-health-e4', 'deploy', 'completed', NOW() - INTERVAL '1 day', 'test-sync-health')")
-    * def rows = db.query("SELECT last_run_status, (last_success_at < last_run_at)::text AS success_before_last_run, (sync_lag_seconds BETWEEN 1790 AND 1900)::text AS lag_is_30_minutes, escrows_not_synced::text, pending_retries::text, dead_letter_retries::text, (oldest_pending_retry_age_minutes BETWEEN 19.5 AND 21)::text AS oldest_retry_is_20_minutes FROM safetrust.get_sync_health_summary('{\"x-hasura-role\": \"host\", \"x-hasura-tenant-id\": \"test-sync-health\"}'::json)")
+    * db.execute("INSERT INTO safetrust.escrow_confirmation_retries (tx_hash, escrow_id, escrow_action, status, created_at, tenant_id) VALUES ('testsynchealth1', 'test-sync-health-e1', 'fund', 'retrying', NOW() - INTERVAL '20 minutes', 'test-sync-health')")
+    * db.execute("INSERT INTO safetrust.escrow_confirmation_retries (tx_hash, escrow_id, escrow_action, status, created_at, tenant_id) VALUES ('testsynchealth2', 'test-sync-health-e2', 'fund', 'retrying', NOW() - INTERVAL '5 minutes', 'test-sync-health')")
+    * db.execute("INSERT INTO safetrust.escrow_confirmation_retries (tx_hash, escrow_id, escrow_action, status, created_at, tenant_id) VALUES ('testsynchealth3', 'test-sync-health-e3', 'fund', 'dead_letter', NOW() - INTERVAL '1 day', 'test-sync-health')")
+    * db.execute("INSERT INTO safetrust.escrow_confirmation_retries (tx_hash, escrow_id, escrow_action, status, created_at, tenant_id) VALUES ('testsynchealth4', 'test-sync-health-e4', 'deploy', 'completed', NOW() - INTERVAL '1 day', 'test-sync-health')")
+    * text syncHealthQuery =
+      """
+      SELECT last_run_status,
+             (last_success_at < last_run_at)::text AS success_before_last_run,
+             (sync_lag_seconds BETWEEN 1790 AND 1900)::text AS lag_is_30_minutes,
+             escrows_not_synced::text, pending_retries::text, dead_letter_retries::text,
+             (oldest_pending_retry_age_minutes BETWEEN 19.5 AND 21)::text AS oldest_retry_is_20_minutes
+        FROM safetrust.get_sync_health_summary('{"x-hasura-role": "host", "x-hasura-tenant-id": "test-sync-health"}'::json)
+      """
+    * def rows = db.query(syncHealthQuery)
     * match rows == '#[1]'
     * match rows[0] == { last_run_status: 'partial', success_before_last_run: 'true', lag_is_30_minutes: 'true', escrows_not_synced: '3', pending_retries: '2', dead_letter_retries: '1', oldest_retry_is_20_minutes: 'true' }
 

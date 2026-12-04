@@ -51,7 +51,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'webhook') THEN
     EXECUTE 'GRANT SELECT, INSERT ON safetrust.reconciliation_runs TO webhook'; -- security-reviewed: the sync job only appends run rows
   ELSE
-    RAISE NOTICE 'role webhook does not exist — skipping reconciliation_runs grant';
+    RAISE NOTICE 'role webhook does not exist — skipping reconciliation_runs privileges';
   END IF;
 END;
 $migration$;
