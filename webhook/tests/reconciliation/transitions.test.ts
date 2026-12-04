@@ -86,6 +86,10 @@ function transition(overrides: Partial<ReconciliationTransition> = {}): Reconcil
 
 beforeEach(() => {
   jest.clearAllMocks()
+  // Drop queued mock*Once values a failed test left behind.
+  for (const mock of [executeMock, notifyMock, statesMock, upsertMock, adapterMock, mirrorMock]) {
+    mock.mockReset()
+  }
   executeMock.mockResolvedValue({ isDuplicate: false, eventId: 'event-1' })
   notifyMock.mockResolvedValue(undefined)
   statesMock.mockResolvedValue([])
@@ -206,6 +210,7 @@ describe('reconciliation transition application', () => {
         rawPayload: {
           contractId: 'C-FUND',
           status: 'funded',
+          ledgerSeq: null,
           source: 'reconciliation',
         },
       })
@@ -226,6 +231,7 @@ describe('reconciliation transition application', () => {
       expect.objectContaining({
         tenantId: 'other-tenant',
         observedLedgerSeq: '99',
+        rawPayload: expect.objectContaining({ ledgerSeq: '99' }),
       })
     )
   })
@@ -312,7 +318,12 @@ describe('atomic lifecycle transaction used by reconciliation', () => {
   }
 
   function mockTransaction(
-    options: { existingEventId?: string; mirrorError?: Error; ledgerSeq?: string } = {}
+    options: {
+      existingEventId?: string
+      mirrorError?: Error
+      ledgerSeq?: string
+      status?: string
+    } = {}
   ) {
     const queries: TxQuery[] = []
     const client = {
@@ -333,7 +344,7 @@ describe('atomic lifecycle transaction used by reconciliation', () => {
             rows: [
               {
                 id: 'escrow-1',
-                status: 'created',
+                status: options.status ?? 'created',
                 balance: 0,
                 ledger_seq: options.ledgerSeq ?? null,
               },
@@ -385,6 +396,71 @@ describe('atomic lifecycle transaction used by reconciliation', () => {
     expect(result).toEqual({ isDuplicate: true, eventId: 'event-existing' })
     expect(queries.some((entry) => entry.sql.startsWith('INSERT INTO'))).toBe(false)
     expect(mirrorMock).not.toHaveBeenCalled()
+  })
+
+  test('stores no event when the escrow is already at the target status', async () => {
+    const { queries } = mockTransaction({ status: 'funded' })
+    const result = await realExecute(params)
+
+    expect(result).toEqual({ isDuplicate: true, escrowId: 'escrow-1' })
+    expect(queries.some((entry) => entry.sql.includes('INSERT INTO safetrust.trustless_work_webhook_events'))).toBe(false)
+    expect(queries.some((entry) => entry.sql.startsWith('UPDATE safetrust.trustless_work_escrows'))).toBe(false)
+    expect(mirrorMock).toHaveBeenCalledWith('escrow-1', 'funded', 'safetrust', expect.anything())
+  })
+
+  test('inserts the event only after the escrow lock passes the state guards', async () => {
+    const { queries } = mockTransaction()
+    await realExecute(params)
+
+    const lockIndex = queries.findIndex((entry) => entry.sql.includes('FOR UPDATE'))
+    const insertIndex = queries.findIndex((entry) =>
+      entry.sql.startsWith('INSERT INTO safetrust.trustless_work_webhook_events')
+    )
+    expect(lockIndex).toBeGreaterThan(-1)
+    expect(insertIndex).toBeGreaterThan(lockIndex)
+    expect(queries.filter((entry) => entry.sql.startsWith('INSERT INTO')).length).toBe(1)
+  })
+
+  test('writes exactly one event per transition: a rerun for the same ledger state writes none', async () => {
+    const ledgerParams = {
+      ...params,
+      observedLedgerSeq: '40',
+      rawPayload: { ...params.rawPayload, ledgerSeq: '40' },
+    }
+
+    const first = mockTransaction()
+    await realExecute(ledgerParams)
+    const firstInsert = first.queries.find((entry) =>
+      entry.sql.startsWith('INSERT INTO safetrust.trustless_work_webhook_events')
+    )
+    expect(firstInsert).toBeDefined()
+
+    // Second run: the committed event row is found by its identity.
+    const second = mockTransaction({ existingEventId: 'event-1', status: 'funded', ledgerSeq: '40' })
+    await expect(realExecute(ledgerParams)).resolves.toEqual({ isDuplicate: true, eventId: 'event-1' })
+    expect(second.queries.some((entry) => entry.sql.startsWith('INSERT INTO'))).toBe(false)
+    const lookup = second.queries.find((entry) => entry.sql.startsWith('SELECT id'))
+    expect(lookup?.params?.[1]).toBe(firstInsert?.params?.[2])
+  })
+
+  test('gives the same transition at a different ledger a different event identity', async () => {
+    const atLedger = (seq: string) => {
+      const { queries } = mockTransaction()
+      return realExecute({
+        ...params,
+        observedLedgerSeq: seq,
+        rawPayload: { ...params.rawPayload, ledgerSeq: seq },
+      }).then(
+        () =>
+          queries.find((entry) => entry.sql.startsWith('INSERT INTO safetrust.trustless_work_webhook_events'))
+            ?.params?.[2]
+      )
+    }
+
+    const identity40 = await atLedger('40')
+    const identity41 = await atLedger('41')
+    expect(identity40).toEqual(expect.any(String))
+    expect(identity41).not.toBe(identity40)
   })
 
   test('rolls back the escrow transition when the reservation mirror fails', async () => {
@@ -534,6 +610,39 @@ describe('reconciliation sync integration', () => {
     expect(upsertMock).toHaveBeenLastCalledWith([
       expect.objectContaining({ contractId: 'C-LEDGER', ledgerSeq: '20', balance: 50 }),
     ])
+  })
+
+  test('a second sync of the same ledger state applies no transition', async () => {
+    // A dispute: on-chain balance verification does not apply to it.
+    adapterMock.mockResolvedValue([
+      {
+        contractId: 'C-RERUN',
+        amount: 100,
+        balance: 100,
+        ledgerSeq: '50',
+        flags: { disputed: true },
+        roles: {},
+      },
+    ])
+    statesMock.mockResolvedValueOnce([{ contract_id: 'C-RERUN', status: 'funded' }])
+    upsertMock.mockResolvedValue({ updated: 1, unchanged: 0, skipped: 0 })
+
+    const first = await syncEscrowsWithIndexer(['C-RERUN'], { applyTransitions: true })
+    expect(first.transitions?.applied).toBe(1)
+    expect(executeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'dispute.raised',
+        rawPayload: expect.objectContaining({ ledgerSeq: '50' }),
+      })
+    )
+
+    // The first run committed `disputed`; the indexer still reports ledger 50.
+    statesMock.mockResolvedValueOnce([{ contract_id: 'C-RERUN', status: 'disputed' }])
+    upsertMock.mockResolvedValue({ updated: 0, unchanged: 1, skipped: 0 })
+
+    const second = await syncEscrowsWithIndexer(['C-RERUN'], { applyTransitions: true })
+    expect(second.transitions).toEqual(expect.objectContaining({ detected: 0, applied: 0 }))
+    expect(executeMock).toHaveBeenCalledTimes(1)
   })
 
   test('leaves legacy sync callers unchanged when transitions are not opted in', async () => {

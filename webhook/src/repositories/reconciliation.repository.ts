@@ -328,3 +328,40 @@ export async function findStaleEscrows(
 
   return rows.map((r) => r.contract_id)
 }
+
+export type ReconciliationRunStatus = 'succeeded' | 'partial' | 'failed'
+
+export interface ReconciliationRunInput {
+  tenantId: string
+  startedAt: Date
+  finishedAt: Date
+  status: ReconciliationRunStatus
+  escrowsChecked: number
+  escrowsNotSynced: number
+  transitionsApplied: number
+  errorCount: number
+}
+
+/**
+ * Records one reconciliation run for one tenant. `get_sync_health_summary`
+ * reads these rows to report the last run, the lag since the last success and
+ * the escrows the run could not confirm.
+ */
+export async function insertReconciliationRun(run: ReconciliationRunInput): Promise<void> {
+  await db.query(
+    `INSERT INTO safetrust.reconciliation_runs (
+       tenant_id, started_at, finished_at, status,
+       escrows_checked, escrows_not_synced, transitions_applied, error_count
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      run.tenantId,
+      run.startedAt,
+      run.finishedAt,
+      run.status,
+      run.escrowsChecked,
+      run.escrowsNotSynced,
+      run.transitionsApplied,
+      run.errorCount,
+    ]
+  )
+}
