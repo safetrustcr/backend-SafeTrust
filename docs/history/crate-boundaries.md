@@ -65,7 +65,7 @@ most 50 escrows per indexer request, once every 15 minutes.
 |---|---|---|
 | `stellar-utils` | `StrKey.isValidEd25519PublicKey`, `Keypair.fromPublicKey(address).verify(data, signature)` from `@stellar/stellar-sdk` | `webhook/src/lib/stellar-wallet.ts` |
 | `escrow-state-machine` | One TypeScript transition table | `webhook/src/lib/escrow-transitions.ts` (used by `escrow.service.ts`, the route handlers, and `escrow-freshness.ts`, whose `CANONICAL_TRANSITIONS` is now derived from it) |
-| `webhook-verifier` | `createHmac` + `timingSafeEqual` from `node:crypto` (the crate's former Node fallback). No runtime caller since the callback routes were removed; kept with its tests as the rollback path. | `webhook/src/lib/hmac-signature.ts` |
+| `webhook-verifier` | `createHmac` + `timingSafeEqual` from `node:crypto` (the crate's former Node fallback). No runtime caller since the callback routes were removed; later removed with its tests, since nothing verifies callback signatures any more. | (removed) |
 | `chunk-processor` | Deleted. The sequential chunk loop was already the default. | `syncAllChunks` in `webhook/src/services/reconciliation.service.ts` |
 | `pg-bulk-upsert` | Deleted. The per-row UPSERT was already the default. | `upsertEscrows` in `webhook/src/repositories/reconciliation.repository.ts` |
 | `soroban-reconciler` | Deleted, with `SOROBAN_*` settings and the `soroban*` fields of the sync response. It was off by default and its reader fabricated state. | — |
@@ -109,8 +109,7 @@ rollback path.
 Every failure path returns `false`: empty secret, malformed signature,
 length mismatch, unsupported payload type, and any exception during
 comparison. Nothing throws and nothing returns `true` on error.
-[`hmac-signature.test.ts`](../../webhook/src/lib/__tests__/hmac-signature.test.ts)
-checks the digests the Rust crate produced for the former parity vectors,
+`hmac-signature.test.ts` (removed later with `hmac-signature.ts`, which had no caller once the callbacks were gone) checked the digests the Rust crate produced for the former parity vectors,
 including invalid UTF-8 and a `Uint8Array` view.
 
 ---
@@ -182,8 +181,8 @@ be restored from an untracked cache.
      reproduces each one byte for byte. `Keypair.verify` runs in strict mode
      (`zip215: false`): like `verify_strict`, it rejects non-canonical `S`
      and small-order public keys, both covered by tests.
-   - [`hmac-signature.test.ts`](../../webhook/src/lib/__tests__/hmac-signature.test.ts)
-     checks the Rust digests and ports the Rust tests.
+   - `hmac-signature.test.ts` checked the Rust digests and ported the Rust tests
+     (removed later with the unused `hmac-signature.ts`).
 4. **Build/deployment.** Members, `copy-native.js` entries, `build:rust`
    invocations, Dockerfile `COPY` lines and the CI build/smoke steps were
    removed; the image smoke test now exercises the compiled TypeScript.
@@ -216,7 +215,7 @@ Run these checks before changing a crate boundary:
 npm --prefix webhook run type-check
 
 # Ported-crate and x402 suites
-npx --prefix webhook jest --runInBand escrow-state-machine stellar-wallet hmac-signature x402
+npx --prefix webhook jest --runInBand escrow-state-machine stellar-wallet x402
 
 # Image smoke test
 docker build -t safetrust-webhook:verify -f webhook/Dockerfile .

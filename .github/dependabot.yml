@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    ignore:
+      # ts-jest 29 supports TypeScript >=4.3 <7; TypeScript 7 makes `npm ci`
+      # fail with ERESOLVE (this bump was merged and reverted twice: #857, #884).
+      - dependency-name: "typescript"
+        versions: [">= 7"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

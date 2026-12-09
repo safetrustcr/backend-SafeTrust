@@ -28,7 +28,7 @@ graph LR
 | `x402-processor` | `webhook/src/config/x402.ts` on the official `@x402` packages (#767) |
 | `stellar-utils` | `webhook/src/lib/stellar-wallet.ts` on `@stellar/stellar-sdk` |
 | `escrow-state-machine` | `webhook/src/lib/escrow-transitions.ts` |
-| `webhook-verifier` | `webhook/src/lib/hmac-signature.ts` on `node:crypto` |
+| `webhook-verifier` | `node:crypto` HMAC (`hmac-signature.ts`), later removed: Trustless Work sends no callbacks |
 | `chunk-processor` | Deleted; reconciliation fetches chunks in turn |
 | `pg-bulk-upsert` | Deleted; reconciliation writes one UPSERT per escrow |
 | `soroban-reconciler` | Deleted; it was off by default and its reader fabricated state |

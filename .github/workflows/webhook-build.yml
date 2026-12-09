@@ -63,7 +63,6 @@ jobs:
           docker run --rm -i -w /app/webhook safetrust-webhook:verify node - <<'EOF'
           const fs = require('node:fs');
           const wallet = require('./dist/lib/stellar-wallet');
-          const hmac = require('./dist/lib/hmac-signature');
           const escrow = require('./dist/lib/escrow-transitions');
           const good = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57';
           // ed25519 signature of 'Hello, SafeTrust!' by seed [7u8; 32], from the former Rust crate.
@@ -74,11 +73,6 @@ jobs:
             badChecksum: wallet.isStellarAccountAddress('GDQERENWDDSQZS7R7WQZKGESDRXL525W65XHIVZO4QPQCHRILIUQ2J7Z') === false,
             signature: wallet.verifyStellarEd25519('Hello, SafeTrust!', sig, good) === true,
             tampered: wallet.verifyStellarEd25519('Hello, SafeTrust?', sig, good) === false,
-            hmac: hmac.verifyHmacSignature(
-              Buffer.from('{"contractId":"escrow-1","status":"funded"}'),
-              'sha256=e258ba1e4532f7ffcb94438be44e8a3671a24988a212b0144ba43fc65fae836a',
-              'dev-secret'
-            ) === true,
             legalTransition: escrow.validateTransition('created', 'funded', 'escrow.funded') === true,
             illegalTransition: escrow.validateTransition('completed', 'created', 'escrow.initialized') === false,
             priorStates: JSON.stringify(escrow.getValidPriorStates('funded', 'escrow.funded')) === '["created","pending_funding"]',
@@ -128,7 +122,6 @@ jobs:
           src/routes/reconciliation/__tests__/sync-escrows.handler.test.ts
           src/lib/__tests__/escrow-state-machine.test.ts
           src/lib/__tests__/stellar-wallet.test.ts
-          src/lib/__tests__/hmac-signature.test.ts
 
   # TypeScript gate for the webhook service: `npm run type-check` plus the Jest
   # suite. Both steps fail the build on any type error or test failure.
