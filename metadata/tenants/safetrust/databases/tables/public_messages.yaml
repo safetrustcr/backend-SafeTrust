@@ -1,0 +1,159 @@
+# Apartment chat messages. Only the two participants of the conversation can
+# read or send; sender_id is always the caller; only the recipient marks a
+# message read. is_automated and event_type are not writable by users.
+table:
+  name: messages
+  schema: safetrust
+configuration:
+  custom_name: safetrust_messages
+  column_config:
+    conversation_id:
+      custom_name: conversationId
+    sender_id:
+      custom_name: senderId
+    is_automated:
+      custom_name: isAutomated
+    event_type:
+      custom_name: eventType
+    read_at:
+      custom_name: readAt
+    created_at:
+      custom_name: createdAt
+    tenant_id:
+      custom_name: tenantId
+object_relationships:
+- name: conversation
+  using:
+    foreign_key_constraint_on: conversation_id
+- name: sender
+  using:
+    foreign_key_constraint_on: sender_id
+insert_permissions:
+- role: guest
+  permission:
+    columns:
+    - conversation_id
+    - body
+    set:
+      sender_id: X-Hasura-User-Id
+    check:
+      conversation:
+        _and:
+        - status:
+            _eq: active
+        - _or:
+          - guest_id:
+              _eq: X-Hasura-User-Id
+          - host_id:
+              _eq: X-Hasura-User-Id
+  comment: Participants send plain messages to active conversations
+- role: host
+  permission:
+    columns:
+    - conversation_id
+    - body
+    set:
+      sender_id: X-Hasura-User-Id
+    check:
+      conversation:
+        _and:
+        - status:
+            _eq: active
+        - _or:
+          - guest_id:
+              _eq: X-Hasura-User-Id
+          - host_id:
+              _eq: X-Hasura-User-Id
+  comment: Participants send plain messages to active conversations
+select_permissions:
+- role: guest
+  permission:
+    columns:
+    - id
+    - conversation_id
+    - sender_id
+    - body
+    - is_automated
+    - event_type
+    - read_at
+    - created_at
+    filter:
+      conversation:
+        _or:
+        - guest_id:
+            _eq: X-Hasura-User-Id
+        - host_id:
+            _eq: X-Hasura-User-Id
+    limit: 200
+  comment: Participants only
+- role: host
+  permission:
+    columns:
+    - id
+    - conversation_id
+    - sender_id
+    - body
+    - is_automated
+    - event_type
+    - read_at
+    - created_at
+    filter:
+      conversation:
+        _or:
+        - guest_id:
+            _eq: X-Hasura-User-Id
+        - host_id:
+            _eq: X-Hasura-User-Id
+    limit: 200
+  comment: Participants only
+update_permissions:
+- role: guest
+  permission:
+    columns:
+    - read_at
+    filter:
+      _and:
+      - sender_id:
+          _neq: X-Hasura-User-Id
+      - conversation:
+          _or:
+          - guest_id:
+              _eq: X-Hasura-User-Id
+          - host_id:
+              _eq: X-Hasura-User-Id
+    check:
+      _and:
+      - sender_id:
+          _neq: X-Hasura-User-Id
+      - conversation:
+          _or:
+          - guest_id:
+              _eq: X-Hasura-User-Id
+          - host_id:
+              _eq: X-Hasura-User-Id
+  comment: Only the recipient marks a message read
+- role: host
+  permission:
+    columns:
+    - read_at
+    filter:
+      _and:
+      - sender_id:
+          _neq: X-Hasura-User-Id
+      - conversation:
+          _or:
+          - guest_id:
+              _eq: X-Hasura-User-Id
+          - host_id:
+              _eq: X-Hasura-User-Id
+    check:
+      _and:
+      - sender_id:
+          _neq: X-Hasura-User-Id
+      - conversation:
+          _or:
+          - guest_id:
+              _eq: X-Hasura-User-Id
+          - host_id:
+              _eq: X-Hasura-User-Id
+  comment: Only the recipient marks a message read

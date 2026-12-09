@@ -1,0 +1,48 @@
+# Display names for the apartment chat. safetrust.users stays self-only for
+# guest and host; this view exposes only first_name, and only to the two
+# participants of each conversation. Email and phone are never exposed.
+table:
+  name: chat_participants
+  schema: safetrust
+configuration:
+  custom_name: safetrust_chat_participants
+  column_config:
+    conversation_id:
+      custom_name: conversationId
+    user_id:
+      custom_name: userId
+    participant_role:
+      custom_name: participantRole
+    first_name:
+      custom_name: firstName
+select_permissions:
+- role: guest
+  permission:
+    columns:
+    - conversation_id
+    - user_id
+    - participant_role
+    - first_name
+    filter:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+    limit: 200
+  comment: Participants see each other's first name only
+- role: host
+  permission:
+    columns:
+    - conversation_id
+    - user_id
+    - participant_role
+    - first_name
+    filter:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+    limit: 200
+  comment: Participants see each other's first name only

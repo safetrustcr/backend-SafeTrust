@@ -51,9 +51,8 @@ Safetrust JWTs use the `guest`, `host`, and `admin` roles. Authenticated
 | `pricing_rules` | All columns and rows | Create pricing rules | Update pricing rules |
 | `pricing_overrides` | All columns and rows | Create overrides | Update overrides |
 
-Admins can invoke `trigger_fund_release` and `process_refund_request`. Guests
-and hosts can invoke `process_refund_request`.
-Admins can also delete user-role assignments.
+The Safetrust tenant defines no Hasura actions; the frontend calls the webhook's
+REST API directly. Admins can delete user-role assignments.
 
 Stellar wallet creation and unlinking are handled by the verified wallet
 challenge flow and IC-09 endpoints, not direct Hasura wallet writes. Apartment
@@ -63,5 +62,29 @@ names are 1–100 trimmed characters, phone numbers 7–32 trimmed characters,
 country codes match `+` followed by 1–4 digits, and locations are 1–255 trimmed
 characters. These fields may be `NULL`.
 
-Conversations, messages, and escrow transactions are not included in Safetrust
-Hasura metadata until their role-scoped permissions are defined.
+## Apartment chat
+
+`safetrust.conversations`, `safetrust.messages` and the `safetrust.chat_participants`
+view are exposed as `safetrust_conversations`, `safetrust_messages` and
+`safetrust_chat_participants`, with the same rules for `guest` and `host`:
+
+| Object | Select | Insert | Update |
+| --- | --- | --- | --- |
+| `safetrust_conversations` | The caller is the conversation's guest or host (limit 100) | `guest` only, column `apartmentId`; `guestId` is preset to the caller, and the apartment must not be deleted | `status` (`active`, `archived`, `blocked`), participants only |
+| `safetrust_messages` | Messages of the caller's conversations (limit 200) | `conversationId`, `body`; `senderId` is preset to the caller; the conversation must be `active` and include the caller | `readAt`, only by the recipient (not the sender) |
+| `safetrust_chat_participants` | `conversationId`, `userId`, `participantRole`, `firstName` of the caller's conversations (limit 200) | none | none |
+
+The database enforces what Hasura permissions cannot express
+(migration `1796200000000_apartment_chat`):
+
+- `host_id` is set from the apartment's `owner_id` on insert, so a guest cannot
+  choose the host; an apartment without an active owner is rejected.
+- The apartment, host and guest of a conversation cannot change after insert.
+- `last_message_at` is maintained by the `conversations_update_last_message`
+  trigger, and `is_automated` / `event_type` are not writable by users.
+
+`safetrust.users` stays self-only, so the `guest`, `host` and `sender`
+relationships return `null` for the other participant; the chat shows names
+from `safetrust_chat_participants`, which exposes the first name only, never
+email or phone. `tests/karate/features/chat/apartment-chat.feature` covers these
+rules.

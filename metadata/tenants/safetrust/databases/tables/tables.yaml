@@ -21,3 +21,6 @@
 - "!include public_escrow_analytics_by_day.yaml"
 - "!include public_escrow_status_summary.yaml"
 - "!include public_sync_health_summary.yaml"
+- "!include public_conversations.yaml"
+- "!include public_messages.yaml"
+- "!include public_chat_participants.yaml"

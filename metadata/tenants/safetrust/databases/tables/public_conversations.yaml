@@ -1,0 +1,140 @@
+# Apartment chat. Only the guest and the host of a conversation can see it.
+# host_id is set by the database from the apartment's owner (trigger
+# conversations_set_host_from_apartment), so a guest cannot choose the host.
+table:
+  name: conversations
+  schema: safetrust
+configuration:
+  custom_name: safetrust_conversations
+  column_config:
+    apartment_id:
+      custom_name: apartmentId
+    host_id:
+      custom_name: hostId
+    guest_id:
+      custom_name: guestId
+    escrow_id:
+      custom_name: escrowId
+    last_message_at:
+      custom_name: lastMessageAt
+    created_at:
+      custom_name: createdAt
+    updated_at:
+      custom_name: updatedAt
+    tenant_id:
+      custom_name: tenantId
+object_relationships:
+- name: apartment
+  using:
+    foreign_key_constraint_on: apartment_id
+- name: guest
+  using:
+    foreign_key_constraint_on: guest_id
+- name: host
+  using:
+    foreign_key_constraint_on: host_id
+- name: escrow
+  using:
+    foreign_key_constraint_on: escrow_id
+array_relationships:
+- name: messages
+  using:
+    foreign_key_constraint_on:
+      column: conversation_id
+      table:
+        name: messages
+        schema: safetrust
+- name: participants
+  using:
+    manual_configuration:
+      remote_table:
+        name: chat_participants
+        schema: safetrust
+      column_mapping:
+        id: conversation_id
+insert_permissions:
+- role: guest
+  permission:
+    columns:
+    - apartment_id
+    set:
+      guest_id: X-Hasura-User-Id
+    check:
+      apartment:
+        deleted_at:
+          _is_null: true
+  comment: A guest starts a conversation about an active apartment; host_id comes from the apartment owner
+select_permissions:
+- role: guest
+  permission:
+    columns:
+    - id
+    - apartment_id
+    - guest_id
+    - host_id
+    - escrow_id
+    - status
+    - last_message_at
+    - created_at
+    filter:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+    limit: 100
+  comment: Participants only
+- role: host
+  permission:
+    columns:
+    - id
+    - apartment_id
+    - guest_id
+    - host_id
+    - escrow_id
+    - status
+    - last_message_at
+    - created_at
+    filter:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+    limit: 100
+  comment: Participants only
+update_permissions:
+- role: guest
+  permission:
+    columns:
+    - status
+    filter:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+    check:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+  comment: Participants can archive or block; last_message_at is kept by a trigger
+- role: host
+  permission:
+    columns:
+    - status
+    filter:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+    check:
+      _or:
+      - guest_id:
+          _eq: X-Hasura-User-Id
+      - host_id:
+          _eq: X-Hasura-User-Id
+  comment: Participants can archive or block; last_message_at is kept by a trigger
