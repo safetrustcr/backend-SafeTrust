@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/safetrust-logo.png" alt="SafeTrust logo" width="120" />
+  <img src="docs/img/safetrust-logo.png" alt="SafeTrust logo" width="120" />
 
   # 🛡️ backend-SafeTrust
   **⚡ Hasura GraphQL · 🐘 PostgreSQL · 🪝 Webhook Service · 🏢 Multi-tenant**
