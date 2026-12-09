@@ -67,7 +67,7 @@
   "dependencies": {
     "@stellar/stellar-sdk": "^17.5.0",
     "@x402/core": "^2.33.0",
-    "@x402/express": "^2.31.0",
+    "@x402/express": "^2.33.0",
     "@x402/stellar": "^2.33.0",
     "axios": "^1.20.0",
     "cors": "^2.8.6",
