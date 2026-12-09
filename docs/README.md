@@ -2,7 +2,7 @@
 
 Reference documentation for the **SafeTrust** backend — Hasura GraphQL, PostgreSQL, the multi-tenant engine, smart contract escrow lifecycle, and operational tooling.
 
-> **Documentation rule:** Pages under `docs/` describe the code as it is today. History lives in git, PRs, ADRs ([`adr/`](#architecture-decision-records-adrs)), and [`history/`](#history). Any PR that changes behavior must update the corresponding page in the same PR.
+> **Documentation rule:** Pages under `docs/` describe the code as it is today. History lives in git, PRs, and [`history/`](#history). Any PR that changes behavior must update the corresponding page in the same PR.
 
 For setup and day-to-day commands, start with the [root README](../README.md).
 
@@ -49,12 +49,6 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | [Backups](infra/backups.md) | PostgreSQL backup scope, retention, encryption, and restore guidance |
 | [bin/start Guide](infra/bin-start.md) | Container startup orchestration, database health checks, and tenant initialization |
 | [Backup and Restore Guide](infra/backups.md) | Encrypted database backups, retention, restore verification, and recovery procedures |
-
-### 📜 Architecture Decision Records (ADRs)
-<a id="architecture-decision-records-adrs"></a>
-| Document | Description |
-|---|---|
-| [ADR-0001: ZK Eligibility Statement and Trust Model](adr/0001-zk-eligibility-statement-and-trust-model.md) | *(Superseded by #753)* Predicate specification, trust boundaries, feasibility trade-offs, and verification key pinning for escrow admission |
 
 ### 🕰️ History
 <a id="history"></a>
