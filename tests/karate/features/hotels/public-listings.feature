@@ -85,6 +85,17 @@ Feature: Hotel permissions: public listings, private bookings and chat
     * match startChat('guest', guestId, strangerId, guestId).errors == '#notnull'
     * match startChat('host', strangerId, strangerId, guestId).errors == '#notnull'
     * match startChat('host', ownerId, ownerId, strangerId).errors == '#notnull'
+    # The database refuses it too, whoever writes it.
+    * def wrongGuest =
+      """
+      (function() {
+        try {
+          hotelDb.execute("INSERT INTO hotel_industry.conversations (reservation_id, host_id, guest_id) VALUES ('" + bookingId + "', '" + ownerId + "', '" + strangerId + "')");
+          return 'saved';
+        } catch (e) { return 'rejected'; }
+      })()
+      """
+    * match wrongGuest == 'rejected'
 
     * def chat = startChat('guest', guestId, ownerId, guestId)
     * match chat.errors == '#notpresent'

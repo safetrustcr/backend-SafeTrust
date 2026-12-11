@@ -64,10 +64,10 @@ export async function resolveHotelEscrowParties(
      FROM hotel_industry.escrow_transactions escrow
      JOIN hotel_industry.escrow_transaction_users host
        ON host.escrow_transaction_id = escrow.id
-      AND UPPER(host.role) IN ('OWNER', 'HOST')
+      AND host.role = 'OWNER'
      JOIN hotel_industry.escrow_transaction_users guest
        ON guest.escrow_transaction_id = escrow.id
-      AND UPPER(guest.role) IN ('RENTER', 'GUEST')
+      AND guest.role = 'RENTER'
      WHERE escrow.contract_id = $1
      ORDER BY host.is_primary DESC NULLS LAST, guest.is_primary DESC NULLS LAST,
               host.user_id, guest.user_id

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-# bin/backup — logical backup of the SafeTrust PostgreSQL database.
+# bin/backup — logical backup of the SafeTrust tenant databases.
 #
-# Both tenants (safetrust and hotel_industry) are schemas in one physical
-# database, so a single pg_dump covers both. The dump is written in custom
-# format (-Fc) and paired with a .sha256 sidecar so bin/restore can verify it.
+# Each tenant has its own database (safetrust, hotel_industry), so each gets
+# its own dump: <database>-<UTC timestamp>.dump in custom format (-Fc), paired
+# with a .sha256 sidecar so bin/restore can verify it. hasura_metadata is dumped
+# too: it holds Hasura's record of applied migrations, without which a restored
+# stack would try to apply every migration again.
 #
 # Usage:
 #   bin/backup [--help]
@@ -13,7 +15,7 @@
 #   POSTGRES_HOST            → PGHOST     (default localhost)
 #   POSTGRES_PORT            → PGPORT     (default 5433)
 #   POSTGRES_USER            → PGUSER     (default postgres)
-#   POSTGRES_DB              → PGDATABASE (default postgres)
+#   BACKUP_DATABASES         databases to dump (default "safetrust hotel_industry hasura_metadata")
 #   POSTGRES_PASSWORD        → PGPASSWORD (required, no default)
 #   BACKUP_DIR               destination directory (default ./backups)
 #   BACKUP_RETENTION_DAYS    delete dumps older than N days (optional)
@@ -28,8 +30,9 @@ usage() {
   cat <<'USAGE'
 Usage: bin/backup [--help]
 
-Take a logical pg_dump (-Fc) backup of both tenant schemas
-(safetrust, hotel_industry) and write a matching .sha256 checksum sidecar.
+Take a logical pg_dump (-Fc) backup of each tenant database (safetrust,
+hotel_industry) and of Hasura's catalog (hasura_metadata), each with a
+matching .sha256 checksum sidecar.
 
 Options:
   -h, --help   Show this help.
@@ -38,7 +41,7 @@ Environment:
   POSTGRES_HOST           Postgres host       (default: localhost)
   POSTGRES_PORT           Postgres port       (default: 5433)
   POSTGRES_USER           Postgres user       (default: postgres)
-  POSTGRES_DB             Database name       (default: postgres)
+  BACKUP_DATABASES        Databases to dump   (default: "safetrust hotel_industry hasura_metadata")
   POSTGRES_PASSWORD       Postgres password   (required)
   BACKUP_DIR              Output directory    (default: ./backups)
   BACKUP_RETENTION_DAYS   Delete dumps older than N days (optional)
@@ -78,9 +81,9 @@ resolve_config() {
   export PGHOST="${POSTGRES_HOST:-localhost}"
   export PGPORT="${POSTGRES_PORT:-5433}"
   export PGUSER="${POSTGRES_USER:-postgres}"
-  export PGDATABASE="${POSTGRES_DB:-postgres}"
   export PGPASSWORD="${POSTGRES_PASSWORD:-}"
   BACKUP_DIR="${BACKUP_DIR:-./backups}"
+  read -r -a DATABASES <<< "${BACKUP_DATABASES:-safetrust hotel_industry hasura_metadata}"
 }
 
 validate() {
@@ -89,6 +92,13 @@ validate() {
     echo "   Set POSTGRES_PASSWORD in .env or the environment before backing up." >&2
     exit 1
   fi
+  if [[ ${#DATABASES[@]} -eq 0 ]]; then
+    die "BACKUP_DATABASES is empty; nothing to back up."
+  fi
+  local db
+  for db in "${DATABASES[@]}"; do
+    [[ "$db" =~ ^[a-z_][a-z0-9_]*$ ]] || die "invalid database name in BACKUP_DATABASES: $db"
+  done
   if ! command -v pg_dump >/dev/null 2>&1; then
     echo "❌ Error: pg_dump is not installed." >&2
     echo "   Install the PostgreSQL 15 client (e.g. postgresql-client-15) and retry." >&2
@@ -134,27 +144,28 @@ main() {
 
   mkdir -p "$BACKUP_DIR"
 
-  local timestamp dump_name dump_path
+  # One timestamp for the whole run, so the dumps of one backup sort together.
+  local timestamp db dump_path
+  local -a dump_paths=()
   timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  dump_name="safetrust-${timestamp}.dump"
-  dump_path="$BACKUP_DIR/$dump_name"
 
-  echo "📦 Backing up safetrust + hotel_industry"
-  echo "   From: ${PGHOST}:${PGPORT}/${PGDATABASE} (user ${PGUSER})"
-  echo "   To:   $dump_path"
+  for db in "${DATABASES[@]}"; do
+    dump_path="$BACKUP_DIR/${db}-${timestamp}.dump"
+    echo "📦 Backing up ${PGHOST}:${PGPORT}/${db} (user ${PGUSER})"
+    echo "   To: $dump_path"
+    pg_dump -Fc --no-owner -d "$db" -f "$dump_path"
+    write_checksum "$dump_path"
+    dump_paths+=("$dump_path")
+  done
 
-  pg_dump -Fc --no-owner --schema=safetrust --schema=hotel_industry -f "$dump_path"
-
-  write_checksum "$dump_path"
-
-  echo "✅ Dump written:    $dump_path"
-  echo "✅ Checksum written: $dump_path.sha256"
+  echo "✅ Dumps written, each with a .sha256 sidecar:"
+  printf '   %s\n' "${dump_paths[@]}"
 
   prune_old_backups
 
   echo ""
   echo "👉 To restore into a non-production target:"
-  echo "   ALLOW_RESTORE=yes bin/restore \"$dump_path\""
+  echo "   ALLOW_RESTORE=yes bin/restore ${dump_paths[*]}"
 }
 
 main "$@"

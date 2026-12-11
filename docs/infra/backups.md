@@ -1,17 +1,17 @@
 # Backups
 
-SafeTrust runs a single PostgreSQL 15 + PostGIS instance. Both tenants
-(`safetrust` and `hotel_industry`) live as schemas in one physical database, so
-a single logical dump covers both. This document describes how backups are
-taken, protected, retained, and restored.
+SafeTrust runs a single PostgreSQL 15 + PostGIS instance with one database per
+tenant (`safetrust` and `hotel_industry`) plus `hasura_metadata`, Hasura's
+catalog. `bin/backup` takes one logical dump of each. This document describes
+how backups are taken, protected, retained, and restored.
 
 ## Flow
 
 ```mermaid
 flowchart TD
     A([bin/backup]) --> B[Resolve POSTGRES_* from env / .env]
-    B --> C[pg_dump -Fc\n--schema=safetrust --schema=hotel_industry]
-    C --> D[Write safetrust-<TIMESTAMP>.dump]
+    B --> C[For each database:\npg_dump -Fc -d database]
+    C --> D[Write database-TIMESTAMP.dump]
     D --> E[Write .dump.sha256 sidecar]
     E --> F{ BACKUP_RETENTION_DAYS set? }
     F -->|yes| G[find ... -mtime +N -delete]
@@ -21,21 +21,32 @@ flowchart TD
 
 ## What is backed up
 
-A logical dump of every table in both tenant schemas:
+One logical dump per database, all sharing the run's timestamp:
 
 ```bash
-pg_dump -Fc --no-owner --schema=safetrust --schema=hotel_industry \
-  -f "$BACKUP_DIR/safetrust-<UTC timestamp>.dump"
+for db in safetrust hotel_industry hasura_metadata; do
+  pg_dump -Fc --no-owner -d "$db" -f "$BACKUP_DIR/$db-<UTC timestamp>.dump"
+done
 ```
+
+| Dump | Holds | Why it is needed |
+| --- | --- | --- |
+| `safetrust-…` | the `safetrust` tenant database | apartments, users, escrows |
+| `hotel_industry-…` | the `hotel_industry` tenant database | hotels, bookings, hotel chat |
+| `hasura_metadata-…` | Hasura's catalog | the record of applied migrations; without it a restored stack tries to apply every migration again |
 
 - `-Fc` produces PostgreSQL's custom archive format, which is compressed and
   can be restored selectively with `pg_restore`.
-- `--no-owner` keeps the dump portable, so it can be restored by a different
-  database user or role.
-- `--schema=safetrust --schema=hotel_industry` limits the dump to the two
-  tenant schemas and excludes PostGIS system objects that the managed engine
-  recreates on its own.
+- `--no-owner` keeps the dump portable; `bin/restore` recreates objects as the
+  target database's owner instead.
+- Set `BACKUP_DATABASES` to back up a different list.
 - `bin/backup` uses `date -u +%Y%m%dT%H%M%SZ` for a UTC, sortable filename.
+
+Each database is dumped consistently on its own, but the three dumps are taken
+one after another, not at a single instant. Writes that land between them can
+leave, for example, a hotel booking without the Hasura state of a migration
+that ran in that gap. Take dumps while migrations are not running, and prefer
+managed point-in-time recovery in production (below).
 
 ## Backup cadence and frequency
 
@@ -109,6 +120,9 @@ Restore requires:
   manager in production.
 - Read access to the dump and its `.sha256` sidecar.
 
+- An existing target database for each dump. `bin/start` and the Compose
+  init script create all three.
+
 Because `pg_restore` uses `--clean --if-exists`, the operator must explicitly
 confirm the target is not production by setting `ALLOW_RESTORE=yes`. Restoring
 is intentionally a deliberate, two-signal action: the dump path *and* the
@@ -116,36 +130,45 @@ confirmation flag.
 
 ## Restore procedure
 
-Use `bin/restore`. It resolves the same `POSTGRES_*` variables as `bin/backup`,
-verifies the `.sha256` sidecar when present, and refuses to run unless
-`ALLOW_RESTORE=yes`:
+Use `bin/restore` with all the dumps of one backup. It resolves the same
+`POSTGRES_*` variables as `bin/backup`, restores each dump into the database
+its file name starts with, and refuses to run unless `ALLOW_RESTORE=yes`:
 
 ```bash
-# Verify and restore a dump into a NON-production database
-ALLOW_RESTORE=yes bin/restore ./backups/safetrust-20261128T120000Z.dump
+# Verify and restore one backup into a NON-production stack
+ALLOW_RESTORE=yes bin/restore ./backups/*-20261128T120000Z.dump
 ```
 
-Under the hood:
+Under the hood, for each dump:
 
 ```bash
-pg_restore --no-owner --clean --if-exists -d "$PGDATABASE" "$dump_path"
+pg_restore --no-owner --role="<database owner>" --clean --if-exists --exit-on-error \
+  -d "<database>" "<database>-<timestamp>.dump"
 ```
 
-- If a `<dump>.sha256` sidecar exists, `sha256sum -c` (or `shasum -a 256 -c`)
-  verifies it first; the restore is refused on mismatch.
-- If no sidecar is present, a warning is printed and verification is skipped.
+- Every dump's `.sha256` sidecar is checked with `sha256sum -c` (or
+  `shasum -a 256 -c`) before any database is touched; one mismatch refuses
+  the whole restore.
+- If a sidecar is missing, a warning is printed and verification is skipped.
+- `--role` recreates objects as the database's owner (`hasura_metadata` owns
+  its catalog, `postgres` the tenants), so the services keep their access.
 - `--clean --if-exists` drops existing objects in the target before recreating
   them, so the target's current data is replaced.
+- `--exit-on-error` stops at the first error instead of leaving a partial
+  restore that reports success.
+- `RESTORE_DATABASE` restores a single dump whose file was renamed.
 
-After a restore, bring the stack back up and re-run the automated checks:
+After a restore, restart the services so Hasura reloads its catalog, then
+re-run the automated checks:
 
 ```bash
-bin/start safetrust hotel_industry
+bin/start --restart safetrust hotel_industry
 bin/test
 ```
 
-`bin/start` reapplies migrations, metadata, and seeds (idempotently) so Hasura
-and the webhook see the restored schema and data.
+`--restart` skips migrations and seeds, so the restored data is left as it is.
+If the code is newer than the backup, run `bin/start safetrust hotel_industry`
+afterwards: it applies only the migrations the backup does not have.
 
 ## Restore drill (recorded in the hardening PR)
 
@@ -156,16 +179,16 @@ environment only — it is destructive by design.
 ```bash
 # 1. Produce a backup of the running stack.
 POSTGRES_PASSWORD="$POSTGRES_PASSWORD" bin/backup
-#    → ./backups/safetrust-<TIMESTAMP>.dump + .sha256
+#    → ./backups/{safetrust,hotel_industry,hasura_metadata}-<TIMESTAMP>.dump + .sha256
 
 # 2. Reset the stack to a clean, empty database.
 bin/start --reset safetrust hotel_industry
 
-# 3. Restore the dump into the empty stack.
-ALLOW_RESTORE=yes bin/restore ./backups/safetrust-<TIMESTAMP>.dump
+# 3. Restore the backup into the empty stack.
+ALLOW_RESTORE=yes bin/restore ./backups/*-<TIMESTAMP>.dump
 
-# 4. Bring the stack up against the restored data and run the tests.
-bin/start safetrust hotel_industry
+# 4. Restart against the restored data and run the tests.
+bin/start --restart safetrust hotel_industry
 bin/test
 ```
 
