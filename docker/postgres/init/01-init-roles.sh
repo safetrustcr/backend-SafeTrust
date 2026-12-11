@@ -11,7 +11,9 @@
 #   hasura           Hasura data source — tenant schemas (safetrust,
 #                    hotel_industry) only; never superuser
 #   hasura_metadata  owns the separate hasura_metadata database (Hasura catalog)
-#   webhook          webhook — SELECT/INSERT/UPDATE/DELETE on safetrust only,
+#   webhook          webhook — SELECT/INSERT/UPDATE/DELETE on safetrust; on
+#                    hotel_industry only what booking messages need (granted
+#                    by that tenant's migrations);
 #                    no CREATE, no superuser, no COPY … PROGRAM
 #
 # Passwords always come from the environment (Compose env or *_FILE secret);

@@ -101,6 +101,7 @@ jobs:
         env:
           RECONCILIATION_DB_TEST: 'true'
           RESERVATION_DB_TEST: 'true'
+          HOTEL_DB_TEST: 'true'
           POSTGRES_HOST: localhost
           POSTGRES_PORT: '5434'
           POSTGRES_DB: postgres
@@ -113,7 +114,8 @@ jobs:
           npx jest --runInBand --runTestsByPath \
             src/repositories/__tests__/reconciliation.repository.integration.test.ts \
             src/repositories/__tests__/reconciliation-events.integration.test.ts \
-            src/repositories/__tests__/reservation.repository.integration.test.ts
+            src/repositories/__tests__/reservation.repository.integration.test.ts \
+            src/services/__tests__/hotel-conversation-notify.integration.test.ts
 
       - name: Stop test database stack
         if: always()

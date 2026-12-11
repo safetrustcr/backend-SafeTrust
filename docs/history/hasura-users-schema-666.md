@@ -26,7 +26,7 @@ What was missing is the **GraphQL name**. Hasura exposes a table outside the `pu
 
 ### Same defect, deliberately not changed here
 
-These tables are also tracked from `safetrust` with no `custom_name`, so their root fields are currently `safetrust_<table>`: `apartments`, `apartment_images`, `bid_requests`, `bid_status_histories`, `user_wallets`, `user_roles`, `pricing_rules`, `pricing_overrides`, `trustless_work_webhook_events`, `escrow_pending_approvals`, `escrow_analytics_by_day`, `escrow_status_summary`. (`reservations` uses `safetrust_reservations` on purpose.) Each one needs a decision — restore the old name, or migrate clients to the prefixed name — and some are used as function return types, so they were left out of this narrowly scoped recovery. **Client migration is tracked here:** open a follow-up per table, starting with `apartments` (`tests/karate/features/apartments/apartment.feature` queries `apartments(...)`).
+These tables are also tracked from `safetrust` with no `custom_name`, so their root fields are currently `safetrust_<table>`: `apartments`, `apartment_images`, `bid_requests`, `bid_status_histories`, `user_wallets`, `user_roles`, `pricing_rules`, `pricing_overrides`, `trustless_work_webhook_events`, `escrow_pending_approvals`, `escrow_analytics_by_day`, `escrow_status_summary`. (`reservations` uses `safetrust_reservations` on purpose.) Each one needs a decision — restore the old name, or migrate clients to the prefixed name — and some are used as function return types, so they were left out of this narrowly scoped recovery. **Client migration is tracked here:** open a follow-up per table, starting with `apartments`.
 
 ## Runbook for the live deployment (run by someone with access)
 

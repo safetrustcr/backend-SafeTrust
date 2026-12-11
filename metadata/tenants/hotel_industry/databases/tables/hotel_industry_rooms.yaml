@@ -1,3 +1,4 @@
+# Everyone sees rooms that can be booked; hotel members also see inactive ones.
 table:
   name: rooms
   schema: hotel_industry
@@ -23,8 +24,57 @@ array_relationships:
           schema: hotel_industry
           name: reservations
         column: room_id
+select_permissions:
+  - role: anonymous
+    permission:
+      columns:
+        - id
+        - hotel_id
+        - room_number
+        - room_type_id
+        - price_night
+        - capacity
+        - is_active
+        - created_at
+      filter:
+        is_active:
+          _eq: true
+  - role: guest
+    permission:
+      columns:
+        - id
+        - hotel_id
+        - room_number
+        - room_type_id
+        - price_night
+        - capacity
+        - is_active
+        - created_at
+      filter:
+        is_active:
+          _eq: true
+  - role: host
+    permission:
+      columns:
+        - id
+        - hotel_id
+        - room_number
+        - room_type_id
+        - price_night
+        - capacity
+        - is_active
+        - created_at
+      filter:
+        _or:
+          - is_active:
+              _eq: true
+          - hotel:
+              members:
+                user:
+                  firebase_uid:
+                    _eq: X-Hasura-User-Id
 update_permissions:
-  - role: user
+  - role: host
     permission:
       columns:
         - room_number
@@ -35,8 +85,9 @@ update_permissions:
       filter:
         hotel:
           members:
-            user_id:
-              _eq: x-hasura-user-id
+            user:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
             role:
               _in:
                 - OWNER
@@ -44,8 +95,9 @@ update_permissions:
       check:
         hotel:
           members:
-            user_id:
-              _eq: x-hasura-user-id
+            user:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
             role:
               _in:
                 - OWNER

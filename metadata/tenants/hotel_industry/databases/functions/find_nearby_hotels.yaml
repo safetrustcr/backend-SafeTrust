@@ -1,0 +1,8 @@
+# The SQL lives in migrations/hotel_industry.
+function:
+  name: find_nearby_hotels
+  schema: hotel_industry
+permissions:
+  - role: anonymous
+  - role: guest
+  - role: host

@@ -112,7 +112,8 @@ PostgreSQL (single instance)
 │   └── trustless_work_webhook_events
 └── hotel_industry schema
     ├── users, users_wallets
-    ├── hotels, room_types, rooms, room_images
+    ├── hotels, hotel_members, hotel_images
+    ├── room_types, rooms, room_images
     ├── reservations
     ├── pricing_rules
     ├── conversations, messages
@@ -124,8 +125,8 @@ PostgreSQL (single instance)
 
 ## Row-level security decision
 
-**Decision: PostgreSQL row-level security (RLS) is not enabled for now — 0 of
-38 tables carry an RLS policy today.**
+**Decision: PostgreSQL row-level security (RLS) is not enabled for now — no
+table carries an RLS policy today.**
 
 Tenants are isolated by schema: `safetrust` and `hotel_industry` are separate
 schemas, each mapped to its own Hasura source, so a query on one schema's

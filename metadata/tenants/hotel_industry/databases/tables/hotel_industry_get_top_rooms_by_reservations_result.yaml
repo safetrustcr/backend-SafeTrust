@@ -1,3 +1,5 @@
+# Return type of get_top_rooms_by_reservations; holds no rows. Admin only: the
+# result adds up revenue across every hotel.
 table:
   name: get_top_rooms_by_reservations_result
   schema: hotel_industry

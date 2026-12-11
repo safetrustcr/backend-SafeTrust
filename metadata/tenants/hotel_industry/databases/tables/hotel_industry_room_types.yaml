@@ -16,3 +16,25 @@ array_relationships:
           schema: hotel_industry
           name: pricing_rules
         column: room_type_id
+select_permissions:
+  - role: anonymous
+    permission:
+      columns:
+        - id
+        - name
+        - description
+      filter: {} # security-reviewed: public hotel listing fields
+  - role: guest
+    permission:
+      columns:
+        - id
+        - name
+        - description
+      filter: {} # security-reviewed: public hotel listing fields
+  - role: host
+    permission:
+      columns:
+        - id
+        - name
+        - description
+      filter: {} # security-reviewed: public hotel listing fields

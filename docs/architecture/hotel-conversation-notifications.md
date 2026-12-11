@@ -28,6 +28,14 @@ committed and does not await it. A failure or timeout is logged and the
 polling summary is unaffected, so reconciliation never depends on messaging.
 The tests in `webhook/tests/reconciliation/transitions.test.ts` cover this.
 
+## Database access
+
+The webhook connects to the `hotel_industry` database as the `webhook` role.
+Migration `1796300000000_fix_hotel_access` grants that role only what this path
+needs: read `escrow_transactions` and `escrow_transaction_users`, and read and
+write `conversations` and `messages`. `tests/db/assert-webhook-role.sh` checks
+that it cannot read hotel users or change reservations.
+
 ## Time budget
 
 `NOTIFICATION_TIMEOUT_MS` (3 seconds) caps how long the notifier waits for the

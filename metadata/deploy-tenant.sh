@@ -255,52 +255,14 @@ process_metadata_tables() {
         fi
     fi
 
-    # Track table select permissions. `admin` is Hasura's built-in full-access
-    # role, so YAML may list it for documentation but it is skipped here.
-
-    local desired_table_perms
-    desired_table_perms=$(echo "$raw_tables_json" | jq --arg source "$tenant_name" \
-        '[.[] | select(.select_permissions != null and (.select_permissions | length) > 0) | . as $tbl | .select_permissions[] | select(.role != "admin") | { source: $source, table: { name: $tbl.table.name, schema: ($tbl.table.schema // "public") }, role: .role, permission: .permission }]' 2>/dev/null || echo "[]")
-
-    if [ -n "$desired_table_perms" ] && [ "$desired_table_perms" != "[]" ] && [ "$desired_table_perms" != "null" ]; then
-        local current_meta
-        current_meta=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
-            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
-            -H "Content-Type: application/json" \
-            -d '{"type":"export_metadata","args":{}}') || current_meta="{}"
-
-        local table_perms_to_create
-        table_perms_to_create=$(jq -cn --arg source "$tenant_name" \
-            --argjson metadata "$current_meta" --argjson desired "$desired_table_perms" \
-            '[$metadata | (.metadata // .).sources[]? | select(.name == $source) | .tables[]? | .table as $t | (.select_permissions // [])[]? | {table: $t, role: .role}] as $tracked | $desired | map(select(. as $d | $tracked | any(.table == $d.table and .role == $d.role) | not))' 2>/dev/null || echo "[]")
-
-        if [ -n "$table_perms_to_create" ] && [ "$table_perms_to_create" != "[]" ] && [ "$table_perms_to_create" != "null" ]; then
-            echo "🔎 Creating table select permissions for $tenant_name..."
-            local table_perms_payload
-            table_perms_payload=$(jq -cn --argjson perms "$table_perms_to_create" \
-                '{type:"bulk", args:($perms | map({type:"pg_create_select_permission", args:.}))}')
-            # A bulk request is atomic: one invalid permission rejects them all,
-            # so an error here means no select permission was created.
-            local table_perms_response
-            table_perms_response=$(curl -sS -X POST "${hasura_endpoint}/v1/metadata" \
-                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
-                -H "Content-Type: application/json" \
-                -d "$table_perms_payload") || return 1
-            if echo "$table_perms_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
-                echo "❌ Error creating table select permissions for $tenant_name: $table_perms_response" >&2
-                return 1
-            fi
-            echo "✅ Table select permissions updated for $tenant_name"
-        fi
-    fi
-
-    # Reconcile insert/update permissions as well as select permissions. These
-    # are declared in tenant metadata but must be applied explicitly because the
-    # metadata deployer tracks tables and relationships individually.
+    # Reconcile select, insert and update permissions: create what the YAML adds,
+    # replace what it changes and drop what it removes. `admin` is Hasura's
+    # built-in full-access role, so YAML may list it but it is skipped here.
+    local current_meta
     local managed_table_write_kinds
     managed_table_write_kinds=$(echo "$raw_tables_json" | jq -c '
         [.[] as $tbl
-         | ["insert", "update"][] as $kind
+         | ["select", "insert", "update"][] as $kind
          | select($tbl[($kind + "_permissions")] != null)
          | { table: { name: $tbl.table.name, schema: ($tbl.table.schema // "public") }, kind: $kind }]
     ') || return 1
@@ -309,7 +271,7 @@ process_metadata_tables() {
         local desired_table_write_perms current_table_write_perms
         desired_table_write_perms=$(echo "$raw_tables_json" | jq -c --arg source "$tenant_name" '
             [.[] as $tbl
-             | ["insert", "update"][] as $kind
+             | ["select", "insert", "update"][] as $kind
              | ($tbl[($kind + "_permissions")] // [])[]?
              | select(.role != "admin")
              | { source: $source,
@@ -328,7 +290,7 @@ process_metadata_tables() {
              | select(.name == $source)
              | .tables[]? as $entry
              | $entry.table as $table
-             | ["insert", "update"][] as $kind
+             | ["select", "insert", "update"][] as $kind
              | $entry[($kind + "_permissions")][]? as $permission
              | { table: $table, kind: $kind, role: $permission.role, permission: $permission.permission }]
         ') || return 1
@@ -339,6 +301,8 @@ process_metadata_tables() {
             --argjson current "$current_table_write_perms" \
             --argjson desired "$desired_table_write_perms" \
             --argjson managed "$managed_table_write_kinds" '
+            # Hasura exports neither comments nor a missing check the way YAML has them.
+            def norm: del(.comment) | with_entries(select(.value != null));
             [$current[] as $permission
              | select($permission.role != "admin")
              | select(any($managed[]; .table == $permission.table and .kind == $permission.kind))
@@ -346,19 +310,20 @@ process_metadata_tables() {
                  .table == $permission.table and
                  .kind == $permission.kind and
                  .role == $permission.role and
-                 .permission == $permission.permission
+                 (.permission | norm) == ($permission.permission | norm)
                ) | not)
              | { source: $source, table: $permission.table, kind: $permission.kind, role: $permission.role }]
         ') || return 1
         table_write_perms_to_create=$(jq -cn \
             --argjson current "$current_table_write_perms" \
             --argjson desired "$desired_table_write_perms" '
+            def norm: del(.comment) | with_entries(select(.value != null));
             [$desired[] as $permission
              | select(any($current[];
                  .table == $permission.table and
                  .kind == $permission.kind and
                  .role == $permission.role and
-                 .permission == $permission.permission
+                 (.permission | norm) == ($permission.permission | norm)
                ) | not)
              | $permission]
         ') || return 1
@@ -381,23 +346,23 @@ process_metadata_tables() {
         ') || return 1
 
         if [ "$table_write_perms_payload" != '{"type":"bulk","args":[]}' ]; then
-            echo "🔎 Reconciling table insert/update permissions for $tenant_name..."
+            echo "🔎 Reconciling table permissions for $tenant_name..."
             if ! table_write_perms_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
                 -H "X-Hasura-Admin-Secret: ${admin_secret}" \
                 -H "Content-Type: application/json" \
                 -d "$table_write_perms_payload"); then
-                echo "❌ Failed to reconcile table insert/update permissions for $tenant_name: $table_write_perms_response" >&2
+                echo "❌ Failed to reconcile table permissions for $tenant_name: $table_write_perms_response" >&2
                 return 1
             fi
             if ! echo "$table_write_perms_response" | jq -e 'type == "object" or type == "array"' >/dev/null 2>&1; then
-                echo "❌ Invalid response reconciling table insert/update permissions for $tenant_name: $table_write_perms_response" >&2
+                echo "❌ Invalid response reconciling table permissions for $tenant_name: $table_write_perms_response" >&2
                 return 1
             fi
             if echo "$table_write_perms_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
-                echo "❌ Error reconciling table insert/update permissions for $tenant_name: $table_write_perms_response" >&2
+                echo "❌ Error reconciling table permissions for $tenant_name: $table_write_perms_response" >&2
                 return 1
             fi
-            echo "✅ Table insert/update permissions reconciled for $tenant_name"
+            echo "✅ Table permissions reconciled for $tenant_name"
         fi
     fi
 
@@ -513,6 +478,33 @@ process_metadata_functions() {
         -H "X-Hasura-Admin-Secret: ${admin_secret}" \
         -H "Content-Type: application/json" \
         -d '{"type":"export_metadata","args":{}}') || return 1
+
+    # Drop function permissions the YAML no longer grants, so that removing a
+    # role from a function file also removes it from a deployed Hasura.
+    local perms_to_drop
+    perms_to_drop=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson functions "$raw_functions_json" \
+        '[$metadata | (.metadata // .).sources[]? | select(.name == $source) | .functions[]?
+          | .function as $f
+          | ($functions | map(select(.function == $f)) | first) as $declared
+          | select($declared != null)
+          | (.permissions // [])[]?.role as $role
+          | select(($declared.permissions // []) | any(.role == $role) | not)
+          | {type: "pg_drop_function_permission", args: {source: $source, function: $f, role: $role}}]') || return 1
+
+    if [ "$perms_to_drop" != "[]" ]; then
+        echo "🔎 Dropping function permissions no longer declared for $tenant_name..."
+        local drop_payload drop_response
+        drop_payload=$(jq -cn --argjson actions "$perms_to_drop" '{type:"bulk", args:$actions}')
+        drop_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d "$drop_payload") || {
+            echo "❌ Error dropping function permissions for $tenant_name: $drop_response" >&2
+            return 1
+        }
+        echo "✅ Dropped function permissions no longer declared for $tenant_name"
+    fi
 
     # Track function permissions
     local desired_perms

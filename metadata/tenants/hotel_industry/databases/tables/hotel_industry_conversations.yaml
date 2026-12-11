@@ -1,5 +1,6 @@
-# hotel_industry tables have no tenant_id column: the schema is the tenant
-# boundary (its own Hasura source), and rows are scoped to participants.
+# Scoped to the two participants. Users are matched by firebase_uid, because
+# X-Hasura-User-Id is the Firebase UID and the ids here are UUIDs.
+# Both sides must really belong to the booking: its guest, and a member of its hotel.
 table:
   name: conversations
   schema: hotel_industry
@@ -13,7 +14,17 @@ object_relationships:
   - name: guest
     using:
       foreign_key_constraint_on: guest_id
-
+  - name: escrow_transaction
+    using:
+      foreign_key_constraint_on: escrow_transaction_id
+array_relationships:
+  - name: messages
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: messages
+        column: conversation_id
 select_permissions:
   - role: guest
     permission:
@@ -27,10 +38,12 @@ select_permissions:
         - created_at
       filter:
         _or:
-          - guest_id:
-              _eq: X-Hasura-User-Id
-          - host_id:
-              _eq: X-Hasura-User-Id
+          - guest:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
+          - host:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
   - role: host
     permission:
       columns:
@@ -43,56 +56,73 @@ select_permissions:
         - created_at
       filter:
         _or:
-          - guest_id:
-              _eq: X-Hasura-User-Id
-          - host_id:
-              _eq: X-Hasura-User-Id
-  - role: admin
-    permission:
-      columns: "*"
-      filter: {}
-
+          - guest:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
+          - host:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
 insert_permissions:
   - role: guest
     permission:
       check:
-        guest_id:
-          _eq: X-Hasura-User-Id
-      set:
-        guest_id: X-Hasura-User-Id
+        _and:
+          - guest:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
+          - reservation:
+              _and:
+                - guest:
+                    firebase_uid:
+                      _eq: X-Hasura-User-Id
+                - room:
+                    hotel:
+                      members:
+                        user_id:
+                          _ceq:
+                            - "$"
+                            - host_id
       columns:
         - reservation_id
+        - guest_id
         - host_id
   - role: host
     permission:
       check:
-        host_id:
-          _eq: X-Hasura-User-Id
-      set:
-        host_id: X-Hasura-User-Id
+        _and:
+          - host:
+              firebase_uid:
+                _eq: X-Hasura-User-Id
+          - reservation:
+              _and:
+                - guest_user_id:
+                    _ceq:
+                      - "$"
+                      - guest_id
+                - room:
+                    hotel:
+                      members:
+                        user:
+                          firebase_uid:
+                            _eq: X-Hasura-User-Id
       columns:
         - reservation_id
         - guest_id
-
+        - host_id
 update_permissions:
   - role: guest
     permission:
       columns:
-        - last_message_at
         - status
       filter:
-        guest_id:
-          _eq: X-Hasura-User-Id
+        guest:
+          firebase_uid:
+            _eq: X-Hasura-User-Id
   - role: host
     permission:
       columns:
-        - last_message_at
         - status
       filter:
-        host_id:
-          _eq: X-Hasura-User-Id
-
-delete_permissions:
-  - role: admin
-    permission:
-      filter: {}
+        host:
+          firebase_uid:
+            _eq: X-Hasura-User-Id

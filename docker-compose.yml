@@ -109,6 +109,8 @@ services:
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: ${HASURA_GRAPHQL_ENABLED_LOG_TYPES:-startup, http-log, webhook-log, websocket-log}
       HASURA_GRAPHQL_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env or the environment}
       HASURA_GRAPHQL_JWT_SECRET: ${HASURA_GRAPHQL_JWT_SECRET}
+      # Signed-out requests run as this role, which only reads public hotel listings.
+      HASURA_GRAPHQL_UNAUTHORIZED_ROLE: anonymous
       HASURA_EVENT_SECRET: ${HASURA_EVENT_SECRET:?HASURA_EVENT_SECRET must be set in .env or the environment}
       WEBHOOK_URL: ${WEBHOOK_URL:-http://safetrust-webhook:${WEBHOOK_PORT:-3000}}
     depends_on:

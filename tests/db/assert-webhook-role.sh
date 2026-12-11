@@ -57,6 +57,12 @@ expect_denied "COPY … FROM PROGRAM" "COPY safetrust.users FROM PROGRAM 'true';
 # The DML it actually needs still works.
 expect_allowed "read safetrust.users" "SELECT count(*) FROM safetrust.users;"
 
+# Booking notifications read hotel escrows and write hotel messages; nothing else.
+PGDATABASE=hotel_industry expect_allowed "read hotel escrows" "SELECT count(*) FROM hotel_industry.escrow_transactions;"
+PGDATABASE=hotel_industry expect_allowed "read hotel messages" "SELECT count(*) FROM hotel_industry.messages;"
+PGDATABASE=hotel_industry expect_denied "read hotel users" "SELECT count(*) FROM hotel_industry.users;"
+PGDATABASE=hotel_industry expect_denied "change hotel reservations" "DELETE FROM hotel_industry.reservations;"
+
 # Tenant databases are not connectable or temporary-workspace targets for PUBLIC.
 tenant_scope="$(psql -X -tA -v ON_ERROR_STOP=1 -c "
     SELECT

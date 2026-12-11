@@ -1,5 +1,3 @@
--- seeds/hotel_industry/1778300000000_hotel_conversations_seed.sql
-
 DO $$
 DECLARE
   v_host_id   UUID;
