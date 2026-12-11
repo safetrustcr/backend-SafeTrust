@@ -16,7 +16,7 @@ Background:
   * hotelDb.execute("DO $$ BEGIN INSERT INTO hotel_industry.rooms (hotel_id, room_number, room_type_id, price_night, capacity) VALUES ('" + hotelId + "', '902', '" + roomTypeId + "', 100, 0); RAISE EXCEPTION 'capacity check did not reject zero'; EXCEPTION WHEN check_violation THEN NULL; END $$")
   * hotelDb.execute("INSERT INTO hotel_industry.room_images (room_id, image_url) VALUES ('" + roomId + "', '" + longImageUrl + "')")
   * hotelDb.execute("INSERT INTO hotel_industry.hotel_images (hotel_id, image_url) VALUES ('" + hotelId + "', '" + longImageUrl + "')")
-  * hotelDb.execute("INSERT INTO hotel_industry.reservations (id, room_id, total_amount) VALUES ('" + reservationId + "', '" + roomId + "', 9000000)")
+  * hotelDb.execute("INSERT INTO hotel_industry.reservations (id, room_id, wallet_address, check_in, check_out, capacity, total_amount) VALUES ('" + reservationId + "', '" + roomId + "', 'GTEST', '2030-01-01', '2030-01-03', 2, 9000000)")
   * hotelDb.execute("INSERT INTO hotel_industry.pricing_rules (hotel_id, room_type_id, rule_name, rule_type, currency) VALUES ('" + hotelId + "', '" + roomTypeId + "', 'Cascade test rule', 'TEST', 'USD')")
 
 Scenario: Deleting a hotel cascades its catalog while preserving reservations

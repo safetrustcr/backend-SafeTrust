@@ -17,12 +17,18 @@ const getUser = jest.fn()
 const setCustomUserClaims = jest.fn()
 const lockQuery = jest.fn()
 
-function claims(userId: string, defaultRole: string, allowedRoles: string[]) {
+function claims(
+  userId: string,
+  defaultRole: string,
+  allowedRoles: string[],
+  firebaseUid = 'firebase-uid-1'
+) {
   return {
     [CLAIMS_KEY]: {
       'x-hasura-default-role': defaultRole,
       'x-hasura-allowed-roles': allowedRoles,
       'x-hasura-user-id': userId,
+      'x-hasura-firebase-uid': firebaseUid,
     },
   }
 }

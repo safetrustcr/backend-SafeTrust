@@ -112,7 +112,8 @@ PostgreSQL (single instance)
 │   └── trustless_work_webhook_events
 └── hotel_industry schema
     ├── users, users_wallets
-    ├── hotels, room_types, rooms, room_images
+    ├── hotels, hotel_members, hotel_images
+    ├── room_types, rooms, room_images
     ├── reservations
     ├── pricing_rules
     ├── conversations, messages
@@ -124,8 +125,8 @@ PostgreSQL (single instance)
 
 ## Row-level security decision
 
-**Decision: PostgreSQL row-level security (RLS) is not enabled for now — 0 of
-38 tables carry an RLS policy today.**
+**Decision: PostgreSQL row-level security (RLS) is not enabled for now — no
+table carries an RLS policy today.**
 
 Tenants are isolated by schema: `safetrust` and `hotel_industry` are separate
 schemas, each mapped to its own Hasura source, so a query on one schema's
@@ -138,6 +139,13 @@ expressed as Hasura table permissions driven by JWT claims (for example
 handles. Every application request reaches Postgres through Hasura or the
 webhook, so those two layers are the enforcement point today; a direct SQL
 connection is not part of the request path.
+
+The two tenants identify the caller differently. `safetrust` rules compare
+`X-Hasura-User-Id`, the `safetrust.users.id`. Hotel users have UUID ids and are
+linked by `firebase_uid`, so `hotel_industry` rules compare
+`X-Hasura-Firebase-Uid`. The webhook writes both claims (`syncClaims`), because
+a reconciled legacy account can keep a `safetrust.users.id` that is not its
+Firebase UID.
 
 ### Why not RLS yet
 

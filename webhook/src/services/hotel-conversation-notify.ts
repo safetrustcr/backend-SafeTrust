@@ -8,7 +8,6 @@ import { logger } from '../middleware/logger'
 
 interface HotelEscrowParties {
   reservationId: string
-  apartmentId:   string
   hostId:        string
   guestId:       string
   escrowId:      string
@@ -48,53 +47,39 @@ class NotificationTimeoutError extends Error {
 export async function resolveHotelEscrowParties(
   contractId: string
 ): Promise<HotelEscrowParties | null> {
-  // Hotel escrows are rows of hotel_industry.escrow_transactions (they carry
-  // reservation_id; safetrust.escrow_transactions has no such column), so the
-  // whole lookup stays inside the hotel_industry database. A contract id that
-  // only exists in safetrust is not a hotel escrow and resolves to null.
+  // Hotel escrows are rows of hotel_industry.escrow_transactions, so the whole
+  // lookup stays inside the hotel_industry database. A contract id that only
+  // exists in safetrust is not a hotel escrow and resolves to null.
   const result = await hotelQuery<{
     reservation_id:        string
     escrow_transaction_id: string
-    apartment_id:          string
     host_id:               string
     guest_id:              string
   }>(
     `SELECT
-       res.id          AS reservation_id,
-       et.id           AS escrow_transaction_id,
-       r.apartment_id,
-       host_u.id       AS host_id,
-       guest_u.id      AS guest_id
-     FROM hotel_industry.escrow_transactions et
-     JOIN hotel_industry.reservations res
-       ON et.reservation_id = res.id
-     JOIN hotel_industry.rooms r
-       ON res.room_id = r.id
-     LEFT JOIN hotel_industry.escrow_transaction_users host_etu
-       ON host_etu.escrow_transaction_id = et.id
-      AND UPPER(host_etu.role) IN ('OWNER', 'HOST')
-     LEFT JOIN hotel_industry.users host_u
-       ON host_u.id = host_etu.user_id
-     LEFT JOIN hotel_industry.escrow_transaction_users guest_etu
-       ON guest_etu.escrow_transaction_id = et.id
-      AND UPPER(guest_etu.role) IN ('RENTER', 'GUEST')
-     LEFT JOIN hotel_industry.users guest_u
-       ON guest_u.email = guest_etu.user_email
-     WHERE et.contract_id = $1
-       ON guest_u.id = guest_etu.user_id
-     WHERE twe.contract_id = $1
+       escrow.reservation_id,
+       escrow.id       AS escrow_transaction_id,
+       host.user_id    AS host_id,
+       guest.user_id   AS guest_id
+     FROM hotel_industry.escrow_transactions escrow
+     JOIN hotel_industry.escrow_transaction_users host
+       ON host.escrow_transaction_id = escrow.id
+      AND UPPER(host.role) IN ('OWNER', 'HOST')
+     JOIN hotel_industry.escrow_transaction_users guest
+       ON guest.escrow_transaction_id = escrow.id
+      AND UPPER(guest.role) IN ('RENTER', 'GUEST')
+     WHERE escrow.contract_id = $1
+     ORDER BY host.is_primary DESC NULLS LAST, guest.is_primary DESC NULLS LAST,
+              host.user_id, guest.user_id
      LIMIT 1`,
     [contractId]
   )
 
   const row = result.rows[0]
-  if (!row?.reservation_id || !row?.apartment_id || !row?.host_id || !row?.guest_id) {
-    return null
-  }
+  if (!row) return null
 
   return {
     reservationId: row.reservation_id,
-    apartmentId:   row.apartment_id,
     hostId:        row.host_id,
     guestId:       row.guest_id,
     escrowId:      row.escrow_transaction_id,

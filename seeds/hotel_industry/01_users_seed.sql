@@ -1,7 +1,5 @@
 -- seeds/hotel_industry/01_users_seed.sql
 
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
 INSERT INTO hotel_industry.users (id, email, first_name, last_name, phone_number)
 VALUES
   (uuid_generate_v4(), 'alice.renter@example.com',    'Alice',   'Renter',  '111-111-1111'),

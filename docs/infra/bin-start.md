@@ -68,7 +68,7 @@ or are interrupted with Ctrl+C:
     PostgreSQL       ✅ accepting connections (localhost:5433)
     Webhook          ✅ live · ⚠️  not ready: firebase unavailable (HTTP 503)
     safetrust        23 tables · 14 with select perms · 16 relationships · 7 functions · 6 function perms
-    hotel_industry   14 tables · 4 with select perms · 13 relationships · 2 functions · 4 function perms
+    hotel_industry   16 tables · 13 with select perms · 36 relationships · 2 functions · 3 function perms
 ════════════════════════════════════════════════════════════════════════
 ```
 
@@ -158,7 +158,7 @@ manual step or a volume reset.
 | `postgres` | migrations only (`bin/start`, `migrate-test`) | superuser, never used by a running service |
 | `hasura` | Hasura data source | `USAGE` + table privileges on the `safetrust` and `hotel_industry` schemas; `CREATE` only inside the migration run; no superuser, no access to the catalog database |
 | `hasura_metadata` | Hasura metadata | owns the separate `hasura_metadata` database |
-| `webhook` | webhook | `SELECT/INSERT/UPDATE/DELETE` on `safetrust`; no `CREATE`, no `TRUNCATE`, no `COPY … PROGRAM` |
+| `webhook` | webhook | `SELECT/INSERT/UPDATE/DELETE` on `safetrust`; on `hotel_industry` only reads escrows and reads/writes conversations and messages; no `CREATE`, no `TRUNCATE`, no `COPY … PROGRAM` |
 
 Migrations run through the Hasura data source, so they are the only step that
 needs DDL. The init script never grants `CREATE`: the migration step itself —

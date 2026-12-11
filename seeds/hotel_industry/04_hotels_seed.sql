@@ -1,6 +1,3 @@
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS postgis;
-
 -- Demo hotels. Both are owned by Bob (bob.owner@example.com, seeded in
 -- 01_users_seed.sql), who is also the OWNER party on every seeded escrow
 -- (09_escrow_transaction_users.sql).

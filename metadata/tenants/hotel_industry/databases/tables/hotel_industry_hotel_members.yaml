@@ -9,23 +9,25 @@ object_relationships:
     using:
       foreign_key_constraint_on: user_id
 insert_permissions:
-  - role: user
+  - role: host
     permission:
       check:
         _and:
-          - user_id:
-              _eq: x-hasura-user-id
+          - user:
+              firebase_uid:
+                _eq: X-Hasura-Firebase-Uid
           - role:
               _eq: OWNER
           - hotel:
-              created_by_user_id:
-                _eq: x-hasura-user-id
+              created_by:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
       columns:
         - hotel_id
         - user_id
         - role
 select_permissions:
-  - role: user
+  - role: host
     permission:
       columns:
         - hotel_id
@@ -33,5 +35,6 @@ select_permissions:
         - role
         - created_at
       filter:
-        user_id:
-          _eq: x-hasura-user-id
+        user:
+          firebase_uid:
+            _eq: X-Hasura-Firebase-Uid

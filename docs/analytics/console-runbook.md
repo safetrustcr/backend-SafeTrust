@@ -42,11 +42,11 @@ Escrow status changes are stored as one processed row each in `safetrust.trustle
 ### Framework Evaluation
 | Framework | Evaluation & Rationale | Selected? |
 | :--- | :--- | :---: |
-| **Karate** | **Existing pattern** in `tests/karate/features/hotels/top_rooms_function.feature`. Natively handles GraphQL HTTP POSTs, JSON schema assertions, role impersonation headers (`x-hasura-role`), and direct database fixture seeding via JDBC (`db.execute`). Runs inside Docker Compose without extra host dependencies. | **Yes (Chosen)** |
+| **Karate** | **Existing pattern** in `tests/karate/features/analytics/escrow-status-summary.feature`. Natively handles GraphQL HTTP POSTs, JSON schema assertions, role impersonation headers (`x-hasura-role`), and direct database fixture seeding via JDBC (`db.execute`). Runs inside Docker Compose without extra host dependencies. | **Yes (Chosen)** |
 | **pgTAP** | Unit tests SQL inside Postgres, but cannot validate Hasura metadata tracking, GraphQL schema generation, or GraphQL HTTP role rejection. | No |
 | **Node.js Integration** | Capable of HTTP and DB queries, but introduces duplicate test runner infrastructure alongside the existing Karate suite. | No |
 
-**Decision**: We use **Karate** to remain 100% consistent with the existing hotel ranking test suite and to validate both the database layer and the GraphQL engine contract in a single test run.
+**Decision**: We use **Karate** to remain 100% consistent with the existing API test suite and to validate both the database layer and the GraphQL engine contract in a single test run.
 
 ---
 

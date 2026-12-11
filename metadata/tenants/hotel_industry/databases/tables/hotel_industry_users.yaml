@@ -1,3 +1,4 @@
+# Each user reads only their own row.
 table:
   name: users
   schema: hotel_industry
@@ -9,3 +10,40 @@ array_relationships:
           schema: hotel_industry
           name: hotel_members
         column: user_id
+  - name: reservations
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: reservations
+        column: guest_user_id
+  - name: wallets
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: users_wallets
+        column: user_id
+select_permissions:
+  - role: guest
+    permission:
+      columns:
+        - id
+        - email
+        - first_name
+        - last_name
+        - phone_number
+      filter:
+        firebase_uid:
+          _eq: X-Hasura-Firebase-Uid
+  - role: host
+    permission:
+      columns:
+        - id
+        - email
+        - first_name
+        - last_name
+        - phone_number
+      filter:
+        firebase_uid:
+          _eq: X-Hasura-Firebase-Uid

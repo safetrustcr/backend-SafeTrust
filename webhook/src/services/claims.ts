@@ -59,6 +59,9 @@ export async function syncClaims(
         'x-hasura-default-role': highestRole,
         'x-hasura-allowed-roles': allowedRoles,
         'x-hasura-user-id': userId,
+        // Hotel users are keyed by Firebase UID, which can differ from userId
+        // for reconciled legacy accounts; hotel_industry rules match on this.
+        'x-hasura-firebase-uid': firebaseUid,
       }
 
       const auth = await getFirebaseAuth()
