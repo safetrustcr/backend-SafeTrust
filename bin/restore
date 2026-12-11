@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-# bin/restore — restore a dump produced by bin/backup.
+# bin/restore — restore dumps produced by bin/backup.
 #
-# Restoring is destructive: pg_restore runs with --clean --if-exists, dropping
-# and recreating schema objects in the target database. To avoid an accidental
+# bin/backup writes one dump per database, named <database>-<UTC timestamp>.dump;
+# each dump is restored into the database its name starts with, as that
+# database's owner. Restoring is destructive: pg_restore runs with --clean
+# --if-exists, dropping and recreating objects. To avoid an accidental
 # production restore, the script refuses to run unless ALLOW_RESTORE=yes is set.
 #
 # Usage:
-#   bin/restore <path-to-dump> [--help]
+#   bin/restore <dump> [<dump>...] [--help]
 #
 # Environment (all optional, with defaults):
 #   POSTGRES_HOST      → PGHOST     (default localhost)
 #   POSTGRES_PORT      → PGPORT     (default 5433)
 #   POSTGRES_USER      → PGUSER     (default postgres)
-#   POSTGRES_DB        → PGDATABASE (default postgres)
+#   RESTORE_DATABASE   target database, for a single dump whose name does
+#                      not start with it (default: taken from the file name)
 #   POSTGRES_PASSWORD  → PGPASSWORD (required, no default)
 #   ALLOW_RESTORE      must be "yes" to confirm a non-production target
 # ─────────────────────────────────────────────────────────────────────────────
@@ -23,15 +26,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-DUMP_PATH=""
+DUMP_PATHS=()
 
 usage() {
   cat <<'USAGE'
-Usage: bin/restore <path-to-dump> [--help]
+Usage: bin/restore <dump> [<dump>...] [--help]
 
-Restore a pg_dump (-Fc) backup produced by bin/backup into the configured
-database. If a <path-to-dump>.sha256 sidecar exists, its checksum is verified
-before restoring and the restore is refused on mismatch.
+Restore pg_dump (-Fc) backups produced by bin/backup. Each dump goes into the
+database named at the start of its file name (safetrust-<timestamp>.dump into
+safetrust). Every dump's .sha256 sidecar, when present, is verified before
+anything is restored, and the restore is refused on a mismatch.
 
 Options:
   -h, --help   Show this help.
@@ -40,12 +44,13 @@ Environment:
   POSTGRES_HOST      Postgres host      (default: localhost)
   POSTGRES_PORT      Postgres port      (default: 5433)
   POSTGRES_USER      Postgres user      (default: postgres)
-  POSTGRES_DB        Database name      (default: postgres)
+  RESTORE_DATABASE   Target database for a single dump (default: from its name)
   POSTGRES_PASSWORD  Postgres password  (required)
   ALLOW_RESTORE      Set to "yes" to confirm the target is NOT production.
 
 Example:
-  ALLOW_RESTORE=yes bin/restore ./backups/safetrust-20261128T120000Z.dump
+  ALLOW_RESTORE=yes bin/restore ./backups/safetrust-20261128T120000Z.dump \\
+                                ./backups/hotel_industry-20261128T120000Z.dump
 USAGE
 }
 
@@ -70,10 +75,7 @@ parse_args() {
       -h|--help) usage; exit 0 ;;
       -*) die "unknown option: $1 (try 'bin/restore --help')" ;;
       *)
-        if [[ -n "$DUMP_PATH" ]]; then
-          die "unexpected extra argument: $1 (try 'bin/restore --help')"
-        fi
-        DUMP_PATH="$1"
+        DUMP_PATHS+=("$1")
         ;;
     esac
     shift
@@ -84,7 +86,6 @@ resolve_config() {
   export PGHOST="${POSTGRES_HOST:-localhost}"
   export PGPORT="${POSTGRES_PORT:-5433}"
   export PGUSER="${POSTGRES_USER:-postgres}"
-  export PGDATABASE="${POSTGRES_DB:-postgres}"
   export PGPASSWORD="${POSTGRES_PASSWORD:-}"
 }
 
@@ -94,8 +95,8 @@ validate() {
     echo "   Set POSTGRES_PASSWORD in .env or the environment before restoring." >&2
     exit 1
   fi
-  if ! command -v pg_restore >/dev/null 2>&1; then
-    echo "❌ Error: pg_restore is not installed." >&2
+  if ! command -v pg_restore >/dev/null 2>&1 || ! command -v psql >/dev/null 2>&1; then
+    echo "❌ Error: pg_restore or psql is not installed." >&2
     echo "   Install the PostgreSQL 15 client (e.g. postgresql-client-15) and retry." >&2
     exit 1
   fi
@@ -127,41 +128,72 @@ verify_checksum() {
   fi
 }
 
+# The database a dump belongs to: RESTORE_DATABASE for a single dump, otherwise
+# the <database> part of <database>-<YYYYMMDDTHHMMSSZ>.dump.
+target_database() {
+  local base
+  base="$(basename "$1")"
+  if [[ -n "${RESTORE_DATABASE:-}" ]]; then
+    echo "$RESTORE_DATABASE"
+  elif [[ "$base" =~ ^([a-z_][a-z0-9_]*)-[0-9]{8}T[0-9]{6}Z\.dump$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    die "cannot tell the database of $base; name it <database>-<timestamp>.dump or set RESTORE_DATABASE"
+  fi
+}
+
 main() {
   parse_args "$@"
 
-  if [[ -z "$DUMP_PATH" ]]; then
+  if [[ ${#DUMP_PATHS[@]} -eq 0 ]]; then
     usage
     exit 1
+  fi
+  if [[ -n "${RESTORE_DATABASE:-}" && ${#DUMP_PATHS[@]} -gt 1 ]]; then
+    die "RESTORE_DATABASE applies to a single dump; restore the others separately"
   fi
 
   load_env
   resolve_config
   validate
 
-  if [[ ! -f "$DUMP_PATH" ]]; then
-    die "dump file not found: $DUMP_PATH"
-  fi
-
-  verify_checksum "$DUMP_PATH"
+  # Check every dump before restoring any, so a bad file never leaves the
+  # databases half restored.
+  local dump db
+  local -a targets=()
+  for dump in "${DUMP_PATHS[@]}"; do
+    [[ -f "$dump" ]] || die "dump file not found: $dump"
+    verify_checksum "$dump"
+    db="$(target_database "$dump")"
+    [[ "$db" =~ ^[a-z_][a-z0-9_]*$ ]] || die "invalid database name: $db"
+    targets+=("$db")
+  done
 
   if [[ "${ALLOW_RESTORE:-}" != "yes" ]]; then
     echo "❌ Refusing to restore: this operation is destructive." >&2
     echo "   pg_restore runs with --clean --if-exists, dropping and recreating" >&2
-    echo "   schema objects in database '$PGDATABASE' on ${PGHOST}:${PGPORT}." >&2
+    echo "   objects in database(s) ${targets[*]} on ${PGHOST}:${PGPORT}." >&2
     echo "   Set ALLOW_RESTORE=yes to confirm the target is NOT production." >&2
     exit 1
   fi
 
-  echo "♻️  Restoring $DUMP_PATH"
-  echo "   Into: ${PGHOST}:${PGPORT}/${PGDATABASE} (user ${PGUSER})"
-
-  pg_restore --no-owner --clean --if-exists -d "$PGDATABASE" "$DUMP_PATH"
+  local i owner
+  for i in "${!DUMP_PATHS[@]}"; do
+    # Recreate objects as the database's owner (hasura_metadata owns its
+    # catalog, postgres the tenants), so the services keep their access.
+    owner="$(psql -X -At -d postgres -v ON_ERROR_STOP=1 -v db="${targets[$i]}" \
+      <<< "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'db'")"
+    [[ -n "$owner" ]] || die "database ${targets[$i]} does not exist on ${PGHOST}:${PGPORT}"
+    echo "♻️  Restoring ${DUMP_PATHS[$i]}"
+    echo "   Into: ${PGHOST}:${PGPORT}/${targets[$i]} (owner ${owner})"
+    pg_restore --no-owner --role="$owner" --clean --if-exists --exit-on-error \
+      -d "${targets[$i]}" "${DUMP_PATHS[$i]}"
+  done
 
   echo "✅ Restore complete."
   echo "👉 Next steps:"
-  echo "   bin/start safetrust hotel_industry   # reapply migrations, metadata and seeds"
-  echo "   bin/test                             # run the API test suite"
+  echo "   bin/start --restart safetrust hotel_industry   # restart Hasura and the webhook on the restored data"
+  echo "   bin/start safetrust hotel_industry             # then, only if the code has newer migrations"
 }
 
 main "$@"
