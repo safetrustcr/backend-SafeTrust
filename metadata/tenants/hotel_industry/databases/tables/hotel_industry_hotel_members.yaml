@@ -15,13 +15,13 @@ insert_permissions:
         _and:
           - user:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - role:
               _eq: OWNER
           - hotel:
               created_by:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
       columns:
         - hotel_id
         - user_id
@@ -37,4 +37,4 @@ select_permissions:
       filter:
         user:
           firebase_uid:
-            _eq: X-Hasura-User-Id
+            _eq: X-Hasura-Firebase-Uid

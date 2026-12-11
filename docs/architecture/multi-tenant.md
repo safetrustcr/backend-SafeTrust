@@ -140,6 +140,13 @@ handles. Every application request reaches Postgres through Hasura or the
 webhook, so those two layers are the enforcement point today; a direct SQL
 connection is not part of the request path.
 
+The two tenants identify the caller differently. `safetrust` rules compare
+`X-Hasura-User-Id`, the `safetrust.users.id`. Hotel users have UUID ids and are
+linked by `firebase_uid`, so `hotel_industry` rules compare
+`X-Hasura-Firebase-Uid`. The webhook writes both claims (`syncClaims`), because
+a reconciled legacy account can keep a `safetrust.users.id` that is not its
+Firebase UID.
+
 ### Why not RLS yet
 
 - Schema separation (and, after #758, database separation) already gives hard

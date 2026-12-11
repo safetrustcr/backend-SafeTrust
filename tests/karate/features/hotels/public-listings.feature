@@ -2,7 +2,8 @@ Feature: Hotel permissions: public listings, private bookings and chat
 
   Anyone can browse hotels and bookable rooms. Who owns a hotel, who booked a
   room and what they wrote stay visible only to the people involved. Callers are
-  matched by Firebase UID, because hotel user ids are UUIDs.
+  matched by the x-hasura-firebase-uid claim. Their x-hasura-user-id is set to a
+  different value, as for a reconciled legacy account, to prove it is not used.
 
   Background:
     * url baseUrl
@@ -38,7 +39,7 @@ Feature: Hotel permissions: public listings, private bookings and chat
       """
       function(role, userId, query, variables) {
         return karate.call('file:tests/karate/features/chat/graphql.feature', {
-          role: role, userId: 'fb-' + userId, query: query, variables: variables || {}
+          role: role, userId: 'st-' + userId, firebaseUid: 'fb-' + userId, query: query, variables: variables || {}
         }).response;
       }
       """
@@ -104,7 +105,11 @@ Feature: Hotel permissions: public listings, private bookings and chat
         try {
           hotelDb.execute("INSERT INTO hotel_industry.reservations (room_id, guest_user_id, wallet_address, check_in, check_out, capacity, total_amount) VALUES ('" + roomId + "', '" + guestId + "', 'GTEST', '2040-01-04', '2040-01-06', 2, 200)");
           return 'booked';
-        } catch (e) { return 'rejected'; }
+        } catch (e) {
+          // Only the overlap constraint counts; any other error fails the test with its cause.
+          var message = String(e);
+          return message.indexOf('reservations_room_date_overlap') >= 0 ? 'rejected' : message;
+        }
       })()
       """
     * match result == 'rejected'

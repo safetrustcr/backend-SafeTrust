@@ -35,7 +35,7 @@ select_permissions:
         - phone_number
       filter:
         firebase_uid:
-          _eq: X-Hasura-User-Id
+          _eq: X-Hasura-Firebase-Uid
   - role: host
     permission:
       columns:
@@ -46,4 +46,4 @@ select_permissions:
         - phone_number
       filter:
         firebase_uid:
-          _eq: X-Hasura-User-Id
+          _eq: X-Hasura-Firebase-Uid

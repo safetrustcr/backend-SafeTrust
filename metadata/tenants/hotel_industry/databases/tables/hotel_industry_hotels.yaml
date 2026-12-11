@@ -85,7 +85,7 @@ insert_permissions:
       check:
         created_by:
           firebase_uid:
-            _eq: X-Hasura-User-Id
+            _eq: X-Hasura-Firebase-Uid
       columns:
         - name
         - description
@@ -110,7 +110,7 @@ update_permissions:
         members:
           user:
             firebase_uid:
-              _eq: X-Hasura-User-Id
+              _eq: X-Hasura-Firebase-Uid
           role:
             _in:
               - OWNER
@@ -119,7 +119,7 @@ update_permissions:
         members:
           user:
             firebase_uid:
-              _eq: X-Hasura-User-Id
+              _eq: X-Hasura-Firebase-Uid
           role:
             _in:
               - OWNER

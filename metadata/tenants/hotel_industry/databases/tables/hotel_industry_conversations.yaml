@@ -1,5 +1,6 @@
-# Scoped to the two participants. Users are matched by firebase_uid, because
-# X-Hasura-User-Id is the Firebase UID and the ids here are UUIDs.
+# Scoped to the two participants. Hotel users are matched by firebase_uid
+# against X-Hasura-Firebase-Uid: X-Hasura-User-Id is the SafeTrust user id,
+# which can differ from the Firebase UID, and hotel user ids are UUIDs.
 # Both sides must really belong to the booking: its guest, and a member of its hotel.
 table:
   name: conversations
@@ -40,10 +41,10 @@ select_permissions:
         _or:
           - guest:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - host:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
   - role: host
     permission:
       columns:
@@ -58,10 +59,10 @@ select_permissions:
         _or:
           - guest:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - host:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
 insert_permissions:
   - role: guest
     permission:
@@ -69,12 +70,12 @@ insert_permissions:
         _and:
           - guest:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - reservation:
               _and:
                 - guest:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
                 - room:
                     hotel:
                       members:
@@ -92,7 +93,7 @@ insert_permissions:
         _and:
           - host:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - reservation:
               _and:
                 - guest_user_id:
@@ -104,7 +105,7 @@ insert_permissions:
                       members:
                         user:
                           firebase_uid:
-                            _eq: X-Hasura-User-Id
+                            _eq: X-Hasura-Firebase-Uid
       columns:
         - reservation_id
         - guest_id
@@ -117,7 +118,7 @@ update_permissions:
       filter:
         guest:
           firebase_uid:
-            _eq: X-Hasura-User-Id
+            _eq: X-Hasura-Firebase-Uid
   - role: host
     permission:
       columns:
@@ -125,4 +126,4 @@ update_permissions:
       filter:
         host:
           firebase_uid:
-            _eq: X-Hasura-User-Id
+            _eq: X-Hasura-Firebase-Uid

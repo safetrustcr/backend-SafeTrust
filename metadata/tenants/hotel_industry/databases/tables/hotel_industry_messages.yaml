@@ -27,10 +27,10 @@ select_permissions:
           _or:
             - guest:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
             - host:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
   - role: host
     permission:
       columns:
@@ -46,10 +46,10 @@ select_permissions:
           _or:
             - guest:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
             - host:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
 insert_permissions:
   - role: guest
     permission:
@@ -57,15 +57,15 @@ insert_permissions:
         _and:
           - sender:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - conversation:
               _or:
                 - guest:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
                 - host:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
       columns:
         - conversation_id
         - sender_id
@@ -76,15 +76,15 @@ insert_permissions:
         _and:
           - sender:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
           - conversation:
               _or:
                 - guest:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
                 - host:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
       columns:
         - conversation_id
         - sender_id
@@ -99,15 +99,15 @@ update_permissions:
           - _not:
               sender:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
           - conversation:
               _or:
                 - guest:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
                 - host:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
   - role: host
     permission:
       columns:
@@ -117,12 +117,12 @@ update_permissions:
           - _not:
               sender:
                 firebase_uid:
-                  _eq: X-Hasura-User-Id
+                  _eq: X-Hasura-Firebase-Uid
           - conversation:
               _or:
                 - guest:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid
                 - host:
                     firebase_uid:
-                      _eq: X-Hasura-User-Id
+                      _eq: X-Hasura-Firebase-Uid

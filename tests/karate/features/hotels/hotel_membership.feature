@@ -9,7 +9,8 @@ Background:
   * hotelDb.execute("INSERT INTO hotel_industry.users (id, firebase_uid, email) VALUES ('" + ownerId + "', 'firebase-" + ownerId + "', '" + ownerId + "@example.test')")
   * hotelDb.execute("INSERT INTO hotel_industry.users (id, firebase_uid, email) VALUES ('" + otherUserId + "', 'firebase-" + otherUserId + "', '" + otherUserId + "@example.test')")
   * header x-hasura-role = 'host'
-  * header x-hasura-user-id = 'firebase-' + ownerId
+  * header x-hasura-user-id = 'safetrust-' + ownerId
+  * header x-hasura-firebase-uid = 'firebase-' + ownerId
 
 Scenario: Creator becomes owner and another user cannot update the hotel
   * def createQuery = 'mutation CreateHotel($object: hotel_industry_hotels_insert_input!) { insert_hotel_industry_hotels_one(object: $object) { id name members { user_id role } } }'
@@ -23,7 +24,8 @@ Scenario: Creator becomes owner and another user cannot update the hotel
   * def hotelId = response.data.insert_hotel_industry_hotels_one.id
 
   * header x-hasura-role = 'host'
-  * header x-hasura-user-id = 'firebase-' + otherUserId
+  * header x-hasura-user-id = 'safetrust-' + otherUserId
+  * header x-hasura-firebase-uid = 'firebase-' + otherUserId
   * def updateQuery = 'mutation UpdateHotel($id: uuid!) { update_hotel_industry_hotels_by_pk(pk_columns: {id: $id}, _set: {name: "Unauthorized update"}) { id } }'
   Given request { query: '#(updateQuery)', variables: { id: '#(hotelId)' } }
   When method POST
@@ -36,7 +38,8 @@ Scenario: Creator becomes owner and another user cannot update the hotel
   * def ownerlessHotelId = UUID.randomUUID().toString()
   * hotelDb.execute("INSERT INTO hotel_industry.hotels (id, name, address_line) VALUES ('" + ownerlessHotelId + "', 'Legacy hotel', 'Test address')")
   * header x-hasura-role = 'host'
-  * header x-hasura-user-id = 'firebase-' + otherUserId
+  * header x-hasura-user-id = 'safetrust-' + otherUserId
+  * header x-hasura-firebase-uid = 'firebase-' + otherUserId
   * def claimQuery = 'mutation ClaimOwner($object: hotel_industry_hotel_members_insert_input!) { insert_hotel_industry_hotel_members_one(object: $object) { hotel_id user_id role } }'
   * def claimVariables = { object: { hotel_id: '#(ownerlessHotelId)', user_id: '#(otherUserId)', role: 'OWNER' } }
   Given request { query: '#(claimQuery)', variables: '#(claimVariables)' }

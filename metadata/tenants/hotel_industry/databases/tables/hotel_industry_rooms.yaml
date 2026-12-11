@@ -72,7 +72,7 @@ select_permissions:
               members:
                 user:
                   firebase_uid:
-                    _eq: X-Hasura-User-Id
+                    _eq: X-Hasura-Firebase-Uid
 update_permissions:
   - role: host
     permission:
@@ -87,7 +87,7 @@ update_permissions:
           members:
             user:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
             role:
               _in:
                 - OWNER
@@ -97,7 +97,7 @@ update_permissions:
           members:
             user:
               firebase_uid:
-                _eq: X-Hasura-User-Id
+                _eq: X-Hasura-Firebase-Uid
             role:
               _in:
                 - OWNER

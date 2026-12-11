@@ -28,7 +28,7 @@ select_permissions:
         reservation:
           guest:
             firebase_uid:
-              _eq: X-Hasura-User-Id
+              _eq: X-Hasura-Firebase-Uid
   - role: host
     permission:
       columns:
@@ -45,4 +45,4 @@ select_permissions:
               members:
                 user:
                   firebase_uid:
-                    _eq: X-Hasura-User-Id
+                    _eq: X-Hasura-Firebase-Uid
