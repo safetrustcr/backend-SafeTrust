@@ -158,6 +158,29 @@ process_metadata_tables() {
         -H "X-Hasura-Admin-Secret: ${admin_secret}" \
         -H "Content-Type: application/json" \
         -d '{"type":"export_metadata","args":{}}') || return 1
+    # Untrack tables the YAML no longer lists, so a table dropped by a migration
+    # does not leave Hasura with inconsistent metadata. cascade also removes
+    # relationships and permissions that point at it.
+    local tables_to_untrack
+    tables_to_untrack=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \
+        '[$desired[].table] as $wanted
+         | [$metadata | (.metadata // .).sources[]? | select(.name == $source) | .tables[]?.table
+            | select(. as $t | $wanted | index($t) | not)
+            | {type: "pg_untrack_table", args: {source: $source, table: ., cascade: true}}]') || return 1
+
+    if [ "$tables_to_untrack" != "[]" ]; then
+        echo "🔎 Untracking tables no longer in metadata for $tenant_name: $(echo "$tables_to_untrack" | jq -r '[.[].args.table.name] | join(", ")')"
+        local untrack_response
+        untrack_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -cn --argjson actions "$tables_to_untrack" '{type:"bulk", args:$actions}')") || {
+            echo "❌ Error untracking tables for $tenant_name: $untrack_response" >&2
+            return 1
+        }
+    fi
+
     local tables_json
     tables_json=$(jq -cn --arg source "$tenant_name" \
         --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \

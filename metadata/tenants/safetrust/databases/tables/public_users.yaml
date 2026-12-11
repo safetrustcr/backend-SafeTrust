@@ -13,6 +13,28 @@ configuration:
   custom_column_names: {}
   custom_name: users
   custom_root_fields: {}
+array_relationships:
+  - name: apartments
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: safetrust
+          name: apartments
+        column: owner_id
+  - name: wallets
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: safetrust
+          name: user_wallets
+        column: user_id
+  - name: user_roles
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: safetrust
+          name: user_roles
+        column: user_id
 select_permissions:
   - role: guest
     permission:

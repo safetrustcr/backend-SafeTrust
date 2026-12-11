@@ -2,8 +2,8 @@
 --
 -- CI gate that independently asserts the FINAL state of the test database:
 -- every function/procedure in the tenant schemas `safetrust` and
--- `hotel_industry` must have a fixed `search_path` pinned on it, and PUBLIC
--- must not be able to EXECUTE it.
+-- `hotel_industry` must have a fixed `search_path` pinned on it, PUBLIC must
+-- not be able to EXECUTE it, and no application function may sit in `public`.
 --
 -- Run with:
 --   psql -v ON_ERROR_STOP=1 -f /verify-function-hardening.sql
@@ -58,6 +58,23 @@ BEGIN
 
   IF public_executable IS NOT NULL THEN
     RAISE EXCEPTION 'function PUBLIC execute violation: %', public_executable;
+  END IF;
+
+  -- 3. Application functions must live in a tenant schema, where checks 1 and
+  --    2 apply. Functions in `public` that do not belong to an extension
+  --    (PostGIS and the like) escape both checks.
+  SELECT string_agg(format('public.%I', p.proname), ', ' ORDER BY p.proname)
+  INTO public_executable
+  FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace
+    AND p.prokind IN ('f', 'p')
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_depend d
+      WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+    );
+
+  IF public_executable IS NOT NULL THEN
+    RAISE EXCEPTION 'application functions in schema public: %', public_executable;
   END IF;
 END;
 $$;

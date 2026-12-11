@@ -1,6 +1,13 @@
 table:
   name: booking_holds
   schema: safetrust
+object_relationships:
+  - name: apartment
+    using:
+      foreign_key_constraint_on: apartment_id
+  - name: user
+    using:
+      foreign_key_constraint_on: user_id
 select_permissions:
   - role: guest
     permission:

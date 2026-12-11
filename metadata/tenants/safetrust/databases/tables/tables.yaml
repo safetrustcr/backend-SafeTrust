@@ -5,7 +5,6 @@
 - "!include public_booking_holds.yaml"
 - "!include public_escrow_claims.yaml"
 - "!include public_escrow_milestones.yaml"
-- "!include public_escrow_pending_approvals.yaml"
 - "!include public_escrow_transactions.yaml"
 - "!include public_listing_reports.yaml"
 - "!include public_pricing_overrides.yaml"

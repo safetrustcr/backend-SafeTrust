@@ -108,7 +108,6 @@ PostgreSQL (single instance)
 │   ├── trustless_work_escrows          ← blockchain mirror
 │   ├── escrow_milestones               ← release schedule
 │   ├── escrow_transactions             ← business log
-│   ├── escrow_pending_approvals
 │   └── trustless_work_webhook_events
 └── hotel_industry schema
     ├── users, users_wallets
