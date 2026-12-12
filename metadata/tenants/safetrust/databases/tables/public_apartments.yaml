@@ -1,6 +1,32 @@
 table:
   name: apartments
   schema: safetrust
+object_relationships:
+  - name: owner
+    using:
+      foreign_key_constraint_on: owner_id
+array_relationships:
+  - name: images
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: safetrust
+          name: apartment_images
+        column: apartment_id
+  - name: reservations
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: safetrust
+          name: reservations
+        column: apartment_id
+  - name: bid_requests
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: safetrust
+          name: bid_requests
+        column: apartment_id
 select_permissions:
   - role: guest
     permission:

@@ -34,6 +34,9 @@ object_relationships:
   - name: escrow
     using:
       foreign_key_constraint_on: escrow_id
+  - name: booking_hold
+    using:
+      foreign_key_constraint_on: booking_hold_id
 select_permissions:
   - role: guest
     permission:

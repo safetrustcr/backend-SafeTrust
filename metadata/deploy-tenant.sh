@@ -158,6 +158,79 @@ process_metadata_tables() {
         -H "X-Hasura-Admin-Secret: ${admin_secret}" \
         -H "Content-Type: application/json" \
         -d '{"type":"export_metadata","args":{}}') || return 1
+    # Untrack tables the YAML no longer lists, so a table dropped by a migration
+    # does not leave Hasura with inconsistent metadata. cascade also removes
+    # relationships and permissions that point at it.
+    local tables_to_untrack
+    tables_to_untrack=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \
+        '[$desired[].table] as $wanted
+         | [$metadata | (.metadata // .).sources[]? | select(.name == $source) | .tables[]?.table
+            | select(. as $t | $wanted | index($t) | not)]') || return 1
+
+    if [ "$tables_to_untrack" != "[]" ]; then
+        echo "🔎 Untracking tables no longer in metadata for $tenant_name: $(echo "$tables_to_untrack" | jq -r 'map(.schema + "." + .name) | join(", ")')"
+
+        # Once Hasura restarts after a migration drops a table, the table is
+        # still exported but marked inconsistent, and pg_untrack_table refuses it
+        # ("already-untracked"). Those entries are removed from the metadata
+        # instead; tables Hasura still holds go through pg_untrack_table.
+        local inconsistent_metadata
+        inconsistent_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d '{"type":"get_inconsistent_metadata","args":{}}') || return 1
+        local stale_tables
+        stale_tables=$(jq -cn --arg source "$tenant_name" \
+            --argjson inconsistent "$inconsistent_metadata" --argjson untrack "$tables_to_untrack" \
+            '[$inconsistent.inconsistent_objects[]? | select(.type == "table" and (.definition | type) == "object")
+              | select((.name // "") | endswith(" in source " + $source)) | .definition | {schema, name}] as $gone
+             | $untrack | map(select(. as $t | $gone | index($t)))') || return 1
+        local live_untrack_actions
+        live_untrack_actions=$(jq -cn --arg source "$tenant_name" \
+            --argjson untrack "$tables_to_untrack" --argjson stale "$stale_tables" \
+            '$untrack | map(select(. as $t | $stale | index($t) | not)
+             | {type: "pg_untrack_table", args: {source: $source, table: ., cascade: true}})') || return 1
+
+        if [ "$live_untrack_actions" != "[]" ]; then
+            local untrack_response
+            untrack_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d "$(jq -cn --argjson actions "$live_untrack_actions" '{type:"bulk", args:$actions}')") || {
+                echo "❌ Error untracking tables for $tenant_name: $untrack_response" >&2
+                return 1
+            }
+        fi
+
+        if [ "$stale_tables" != "[]" ]; then
+            echo "🔎 Removing tables whose database table no longer exists for $tenant_name: $(echo "$stale_tables" | jq -r 'map(.schema + "." + .name) | join(", ")')"
+            # Export again (after the untracks above) with the resource version,
+            # so a concurrent metadata change makes the replace fail instead of
+            # being overwritten.
+            local current_metadata
+            current_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d '{"type":"export_metadata","version":2,"args":{}}') || return 1
+            local replace_payload
+            replace_payload=$(jq -c --arg source "$tenant_name" --argjson stale "$stale_tables" \
+                '. as $current | {type: "replace_metadata", version: 2, resource_version: $current.resource_version,
+                  args: {allow_inconsistent_metadata: true,
+                         metadata: ($current.metadata | .sources |= map(
+                           if .name == $source then .tables |= map(select(.table as $t | $stale | index($t) | not)) else . end))}}' \
+                <<<"$current_metadata") || return 1
+            local replace_response
+            replace_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                --data-binary @- <<<"$replace_payload") || {
+                echo "❌ Error removing dropped tables for $tenant_name: $replace_response" >&2
+                return 1
+            }
+        fi
+    fi
+
     local tables_json
     tables_json=$(jq -cn --arg source "$tenant_name" \
         --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \
