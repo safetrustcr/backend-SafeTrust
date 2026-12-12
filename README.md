@@ -177,6 +177,325 @@ In-depth guides, covering architecture, escrow lifecycle, APIs, analytics and ba
 
 ---
 
+## Safetrust Tenant ER diagram
+
+```mermaid
+erDiagram
+  users {
+    col id PK
+    col email
+    col first_name
+    col last_name
+    col last_seen
+  }
+  roles {
+    col id PK
+    col name
+  }
+  user_roles {
+    col user_id FK
+    col role_id FK
+  }
+  user_wallets {
+    col id PK
+    col user_id FK
+    col wallet_address
+    col is_primary
+  }
+  wallet_challenges {
+    col user_id FK
+  }
+  apartments {
+    col id PK
+    col owner_id FK
+    col name
+    col price
+    col warranty_deposit
+    col is_available
+    col deleted_at
+  }
+  apartment_images {
+    col id PK
+    col apartment_id FK
+    col image_url
+  }
+  listing_reports {
+    col apartment_id FK
+    col reporter_id FK
+  }
+  bid_requests {
+    col id PK
+    col apartment_id FK
+    col bidder_id FK
+    col current_status
+    col proposed_price
+  }
+  bid_status_histories {
+    col id PK
+    col bid_request_id FK
+    col changed_by FK
+    col status
+  }
+  booking_holds {
+    col id PK
+    col apartment_id FK
+    col user_id FK
+    col status
+    col quote_total
+    col expires_at
+  }
+  reservations {
+    col id PK
+    col apartment_id FK
+    col guest_id FK
+    col escrow_id FK
+    col booking_hold_id FK
+    col cancelled_by FK
+    col status
+    col total_amount
+    col tenant_id
+  }
+  trustless_work_escrows {
+    col id PK
+    col apartment_id FK
+    col contract_id
+    col engagement_id
+    col status
+    col amount
+    col balance
+    col tenant_id
+  }
+  escrow_milestones {
+    col id PK
+    col escrow_id FK
+    col milestone_id
+    col status
+    col amount
+  }
+  escrow_transactions {
+    col id PK
+    col escrow_id FK
+    col kind
+    col tx_hash
+    col status
+  }
+  escrow_claims {
+    col id PK
+    col escrow_id FK
+    col reservation_id FK
+    col author_id FK
+    col status
+  }
+  escrow_verification_events {
+    col escrow_id FK
+    col reservation_id FK
+  }
+  x402_settlements {
+    col hold_id FK
+    col reservation_id FK
+  }
+  conversations {
+    col id PK
+    col apartment_id FK
+    col guest_id FK
+    col host_id FK
+    col escrow_id FK
+    col status
+    col tenant_id
+  }
+  messages {
+    col id PK
+    col conversation_id FK
+    col sender_id FK
+    col body
+    col is_automated
+    col tenant_id
+  }
+  chat_participants {
+    col conversation_id
+    col user_id
+    col participant_role
+  }
+  pricing_rules {
+    col id PK
+    col rule_name
+    col token
+    col is_active
+  }
+  pricing_overrides {
+    col id PK
+    col base_rule_id FK
+    col override_name
+    col is_active
+  }
+  pricing_override_users {
+    col override_id FK
+    col user_id FK
+  }
+ 
+  users ||--o{ user_roles : has
+  roles ||--o{ user_roles : grants
+  users ||--o{ user_wallets : owns
+  users ||--o{ wallet_challenges : requests
+  users ||--o{ apartments : owner_id
+  apartments ||--o{ apartment_images : has
+  apartments ||--o{ listing_reports : reported_in
+  users ||--o{ listing_reports : reporter_id
+  apartments ||--o{ bid_requests : receives
+  users ||--o{ bid_requests : bidder_id
+  bid_requests ||--o{ bid_status_histories : tracks
+  users ||--o{ bid_status_histories : changed_by
+  apartments ||--o{ booking_holds : held_on
+  users ||--o{ booking_holds : user_id
+  booking_holds ||--o| reservations : converts_to
+  apartments ||--o{ reservations : booked_in
+  users ||--o{ reservations : guest_id
+  users |o--o{ reservations : cancelled_by
+  apartments ||--o{ trustless_work_escrows : secures
+  trustless_work_escrows |o--o{ reservations : escrow_id
+  trustless_work_escrows ||--o{ escrow_milestones : has
+  trustless_work_escrows ||--o{ escrow_transactions : has
+  trustless_work_escrows ||--o{ escrow_claims : has
+  reservations ||--o{ escrow_claims : about
+  users ||--o{ escrow_claims : author_id
+  trustless_work_escrows ||--o{ escrow_verification_events : verified_by
+  reservations ||--o{ escrow_verification_events : verified_by
+  booking_holds ||--o{ x402_settlements : paid_by
+  reservations ||--o{ x402_settlements : settles
+  apartments ||--o{ conversations : about
+  trustless_work_escrows |o--o{ conversations : linked_to
+  users ||--o{ conversations : guest_id
+  users ||--o{ conversations : host_id
+  conversations ||--o{ messages : contains
+  users ||--o{ messages : sender_id
+  conversations ||..o{ chat_participants : manual_relationship
+  pricing_rules ||--o{ pricing_overrides : base_rule_id
+  pricing_overrides ||--o{ pricing_override_users : applies_to
+  users ||--o{ pricing_override_users : user_id
+```
+---
+
+## hotel_industry tenant ER diagram
+
+```mermaid
+erDiagram
+  users {
+    col id PK
+    col firebase_uid
+    col email
+    col first_name
+    col last_name
+    col phone_number
+  }
+  users_wallets {
+    col user_id FK
+  }
+  hotels {
+    col id PK
+    col created_by_user_id FK
+    col name
+    col city
+    col country_code
+    col coordinates
+  }
+  hotel_members {
+    col hotel_id PK
+    col user_id PK
+    col role
+  }
+  hotel_images {
+    col id PK
+    col hotel_id FK
+    col image_url
+    col position
+  }
+  room_types {
+    col id PK
+    col name
+    col description
+  }
+  rooms {
+    col id PK
+    col hotel_id FK
+    col room_type_id FK
+    col room_number
+    col price_night
+    col is_active
+  }
+  room_images {
+    col id PK
+    col room_id FK
+    col image_url
+  }
+  pricing_rules {
+    col id PK
+    col hotel_id FK
+    col room_type_id FK
+    col rule_type
+    col base_amount
+    col is_active
+  }
+  reservations {
+    col id PK
+    col room_id FK
+    col guest_user_id FK
+    col check_in
+    col check_out
+    col reservation_status
+    col total_amount
+  }
+  escrow_transactions {
+    col id PK
+    col reservation_id FK
+    col contract_id
+    col escrow_status
+    col type
+  }
+  escrow_transaction_users {
+    col escrow_transaction_id FK
+    col user_id FK
+  }
+  conversations {
+    col id PK
+    col reservation_id FK
+    col escrow_transaction_id FK
+    col guest_id FK
+    col host_id FK
+    col status
+  }
+  messages {
+    col id PK
+    col conversation_id FK
+    col sender_id FK
+    col forwarded_from_id FK
+    col body
+    col is_automated
+  }
+ 
+  users ||--o{ users_wallets : owns
+  users ||--o{ hotels : created_by_user_id
+  hotels ||--o{ hotel_members : staffed_by
+  users ||--o{ hotel_members : member_of
+  hotels ||--o{ hotel_images : has
+  hotels ||--o{ rooms : has
+  hotels ||--o{ pricing_rules : prices
+  room_types ||--o{ rooms : classifies
+  room_types ||--o{ pricing_rules : priced_by
+  rooms ||--o{ room_images : has
+  rooms ||--o{ reservations : booked_in
+  users ||--o{ reservations : guest_user_id
+  reservations ||--o{ escrow_transactions : secured_by
+  escrow_transactions ||--o{ escrow_transaction_users : parties
+  users ||--o{ escrow_transaction_users : party
+  reservations ||--o{ conversations : discussed_in
+  escrow_transactions |o--o{ conversations : linked_to
+  users ||--o{ conversations : guest_id
+  users ||--o{ conversations : host_id
+  conversations ||--o{ messages : contains
+  users ||--o{ messages : sender_id
+  messages |o--o{ messages : forwarded_from
+```
+
 ## 🤝 Contributing
 
 - `bin/start` must finish without errors.
