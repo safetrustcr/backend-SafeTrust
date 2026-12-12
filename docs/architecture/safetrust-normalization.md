@@ -22,12 +22,15 @@ The down migration restores the columns; a restored `users.role` holds only the 
 | `check_active_bids` and `record_bid_status_change` in `public`, executable by anyone | In `safetrust`, with a pinned `search_path` and no `PUBLIC` execute. `verify-function-hardening.sql` now fails on any application function left in `public`. |
 | `public.get_approximate_coordinates` | Dropped; never called. |
 | Nullable `apartments.owner_id`, `bid_requests.apartment_id`/`bidder_id`, `bid_status_histories.bid_request_id` | `NOT NULL`. |
-| `escrow_verification_events.escrow_id`/`reservation_id` with no foreign key | Foreign keys, `ON DELETE SET NULL` so the audit row survives. |
+| `escrow_verification_events.escrow_id`/`reservation_id` with no foreign key | Foreign keys, `ON DELETE SET NULL` so the audit row survives. Added `NOT VALID` and validated by `1796300000001_validate_escrow_verification_events_fkeys`, so the scan of existing rows does not run under the first migration's locks. |
 | Seven indexes duplicating a unique constraint | Dropped. |
 
 The migration stops without changing anything if a step would lose data:
-rows in `escrow_pending_approvals`, values in the dropped escrow columns,
-missing owners or bid links, or verification events pointing at missing rows.
+rows in `escrow_pending_approvals`, values in the dropped escrow columns, or
+missing owners or bid links. It locks the two tables it drops data from before
+checking them, so no row can be written between the check and the drop. The
+validation migration stops the same way on verification events pointing at
+missing rows.
 
 Hasura relationships now cover these foreign keys too: `apartments.owner`,
 `images`, `reservations`, `bid_requests`; `users.apartments`, `wallets`,

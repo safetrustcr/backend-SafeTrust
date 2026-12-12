@@ -12,6 +12,13 @@
 --   7. drops indexes that a unique constraint already provides.
 -- Stops, without changing anything, if a step would lose data.
 
+-- Lock the tables that lose data before checking them, so no other session can
+-- write a row between the check and the drop. ACCESS EXCLUSIVE is what the
+-- drops take anyway; taking it first avoids a lock upgrade, which can deadlock.
+-- The locks are held until this migration's transaction ends.
+LOCK TABLE safetrust.escrow_pending_approvals, safetrust.trustless_work_escrows
+    IN ACCESS EXCLUSIVE MODE;
+
 DO $$
 DECLARE
     problems text[] := ARRAY[]::text[];
@@ -35,15 +42,6 @@ BEGIN
     END IF;
     IF EXISTS (SELECT 1 FROM safetrust.bid_status_histories WHERE bid_request_id IS NULL) THEN
         problems := array_append(problems, 'bid_status_histories without bid_request_id');
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM safetrust.escrow_verification_events v
-        WHERE (v.escrow_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM safetrust.trustless_work_escrows e WHERE e.id = v.escrow_id))
-           OR (v.reservation_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM safetrust.reservations r WHERE r.id = v.reservation_id))
-    ) THEN
-        problems := array_append(problems, 'escrow_verification_events pointing at a missing escrow or reservation');
     END IF;
 
     IF cardinality(problems) > 0 THEN
@@ -133,11 +131,17 @@ ALTER TABLE safetrust.bid_status_histories ALTER COLUMN bid_request_id SET NOT N
 
 -- 6. Verification events are an audit log: they outlive their escrow or
 --    reservation, so the links are cleared rather than the event deleted.
+--    Added NOT VALID: new writes are checked at once, but existing rows are not
+--    scanned while this transaction holds its locks.
+--    `1796300000001_validate_escrow_verification_events_fkeys` checks them in
+--    its own transaction.
 ALTER TABLE safetrust.escrow_verification_events
     ADD CONSTRAINT escrow_verification_events_escrow_id_fkey
-        FOREIGN KEY (escrow_id) REFERENCES safetrust.trustless_work_escrows (id) ON DELETE SET NULL,
+        FOREIGN KEY (escrow_id) REFERENCES safetrust.trustless_work_escrows (id) ON DELETE SET NULL
+        NOT VALID,
     ADD CONSTRAINT escrow_verification_events_reservation_id_fkey
-        FOREIGN KEY (reservation_id) REFERENCES safetrust.reservations (id) ON DELETE SET NULL;
+        FOREIGN KEY (reservation_id) REFERENCES safetrust.reservations (id) ON DELETE SET NULL
+        NOT VALID;
 
 -- 7. Each of these duplicates the index behind a unique constraint that
 --    starts with the same column(s).
