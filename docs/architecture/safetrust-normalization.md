@@ -39,3 +39,27 @@ Hasura relationships now cover these foreign keys too: `apartments.owner`,
 `user`; `pricing_rules.overrides`; `pricing_overrides.override_users`. The
 `bid_requests` relationship to the bidder keeps its old name, `tenant`,
 because the dApp's API queries it.
+
+## Cross-record integrity (`1796400000000_cross_record_integrity`)
+
+Foreign keys show that a linked row exists, not that it belongs with the row
+pointing at it. These rules close that gap:
+
+| Rule | How |
+| --- | --- |
+| A reservation made from a booking hold is for the hold's apartment, and its guest is the person who placed the hold (booking for someone else is not supported). | Foreign key `reservations (booking_hold_id, apartment_id, guest_id)` → `booking_holds (id, apartment_id, user_id)`. |
+| An x402 settlement bound to both a hold and a reservation names the reservation made from that hold. | Foreign key `x402_settlements (reservation_id, hold_id)` → `reservations (id, booking_hold_id)`; deleting the reservation clears `reservation_id` only. |
+| An escrow linked to a reservation is for the reservation's apartment and guest. | Triggers on `reservations` and `trustless_work_escrows`. Escrows created by reconciliation or `/api/escrows/initialize` have no `apartment_id`/`guest_id`, so the values are compared only when both are set, which a foreign key cannot express. |
+
+The hotel_industry tenant gets the same treatment for conversations:
+`conversations (escrow_transaction_id, reservation_id)` →
+`escrow_transactions (id, reservation_id)`
+(`1796500000000_conversation_escrow_reservation`). A forwarded hotel message
+must come from the same conversation:
+`messages (forwarded_from_id, conversation_id)` → `messages (id, conversation_id)`
+(`1796500000002_forward_within_conversation`).
+
+Each migration stops without changing anything if existing rows break its
+rule. The foreign keys are added `NOT VALID` and validated in a separate
+migration (`…0001_validate_…`), so the scan of existing rows does not block
+writes.
