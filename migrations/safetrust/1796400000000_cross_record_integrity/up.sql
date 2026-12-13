@@ -10,6 +10,14 @@
 -- `1796400000001_validate_cross_record_fkeys` checks existing rows in its own
 -- transaction. Stops, without changing anything, if existing rows disagree.
 
+-- Block writes (not reads) to every table involved before checking them, so no
+-- row can change between the check and the moment the rules are in place; the
+-- escrow rule has no later validation step to catch one. Every statement below
+-- needs this lock or a weaker one, so no lock is upgraded mid-migration.
+LOCK TABLE safetrust.reservations, safetrust.trustless_work_escrows,
+           safetrust.booking_holds, safetrust.x402_settlements
+    IN SHARE ROW EXCLUSIVE MODE;
+
 DO $$
 DECLARE
     problems text[] := ARRAY[]::text[];
@@ -44,10 +52,13 @@ BEGIN
 END
 $$;
 
--- 1. Reservation ↔ booking hold. The unique constraint is the target the
---    three-column foreign key needs; id alone is already unique.
-ALTER TABLE safetrust.booking_holds
-    ADD CONSTRAINT booking_holds_id_apartment_user_key UNIQUE (id, apartment_id, user_id);
+-- 1. Reservation ↔ booking hold. The unique index is the target the
+--    three-column foreign key needs; id alone is already unique. A plain index,
+--    not a UNIQUE constraint: adding a constraint would block reads too.
+--    CREATE INDEX CONCURRENTLY is not possible here, because Hasura runs every
+--    migration inside a transaction.
+CREATE UNIQUE INDEX booking_holds_id_apartment_user_key
+    ON safetrust.booking_holds (id, apartment_id, user_id);
 ALTER TABLE safetrust.reservations
     ADD CONSTRAINT reservations_booking_hold_parties_fkey
         FOREIGN KEY (booking_hold_id, apartment_id, guest_id)
@@ -57,8 +68,8 @@ ALTER TABLE safetrust.reservations
 
 -- 2. Settlement ↔ reservation ↔ hold. Checked only when both links are set;
 --    deleting the reservation clears reservation_id alone, as before.
-ALTER TABLE safetrust.reservations
-    ADD CONSTRAINT reservations_id_booking_hold_key UNIQUE (id, booking_hold_id);
+CREATE UNIQUE INDEX reservations_id_booking_hold_key
+    ON safetrust.reservations (id, booking_hold_id);
 ALTER TABLE safetrust.x402_settlements
     ADD CONSTRAINT x402_settlements_reservation_hold_fkey
         FOREIGN KEY (reservation_id, hold_id)

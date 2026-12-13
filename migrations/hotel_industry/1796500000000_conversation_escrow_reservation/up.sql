@@ -5,6 +5,12 @@
 -- rows in its own transaction. Stops, without changing anything, if existing
 -- rows disagree.
 
+-- Block writes (not reads) to both tables before checking them. Every
+-- statement below needs this lock or a weaker one, so no lock is upgraded
+-- mid-migration.
+LOCK TABLE hotel_industry.conversations, hotel_industry.escrow_transactions
+    IN SHARE ROW EXCLUSIVE MODE;
+
 DO $$
 BEGIN
     IF EXISTS (
@@ -17,10 +23,12 @@ BEGIN
 END
 $$;
 
--- The unique constraint is the target the two-column foreign key needs; id
--- alone is already unique.
-ALTER TABLE hotel_industry.escrow_transactions
-    ADD CONSTRAINT escrow_transactions_id_reservation_key UNIQUE (id, reservation_id);
+-- The unique index is the target the two-column foreign key needs; id alone is
+-- already unique. A plain index, not a UNIQUE constraint: adding a constraint
+-- would block reads too. CREATE INDEX CONCURRENTLY is not possible here,
+-- because Hasura runs every migration inside a transaction.
+CREATE UNIQUE INDEX escrow_transactions_id_reservation_key
+    ON hotel_industry.escrow_transactions (id, reservation_id);
 
 -- Deleting the escrow transaction clears escrow_transaction_id alone, as the
 -- existing single-column foreign key does.

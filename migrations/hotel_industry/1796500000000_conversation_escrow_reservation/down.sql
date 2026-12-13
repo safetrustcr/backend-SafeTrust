@@ -1,2 +1,2 @@
 ALTER TABLE hotel_industry.conversations DROP CONSTRAINT IF EXISTS conversations_escrow_reservation_fkey;
-ALTER TABLE hotel_industry.escrow_transactions DROP CONSTRAINT IF EXISTS escrow_transactions_id_reservation_key;
+DROP INDEX IF EXISTS hotel_industry.escrow_transactions_id_reservation_key;
