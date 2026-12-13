@@ -1,0 +1,2 @@
+ALTER TABLE hotel_industry.messages DROP CONSTRAINT IF EXISTS messages_forwarded_same_conversation_fkey;
+DROP INDEX IF EXISTS hotel_industry.messages_id_conversation_key;

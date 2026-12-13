@@ -80,8 +80,12 @@ ALTER TABLE safetrust.x402_settlements
 -- 3. Reservation ↔ escrow. Escrows created by reconciliation or
 --    /api/escrows/initialize have no apartment_id or guest_id, so a foreign key
 --    would reject them; these triggers compare the values only when both are
---    set. Each side locks the row it reads (FOR SHARE), so two transactions
---    changing either side at once cannot both pass on a stale value.
+--    set. Concurrent changes serialize on the escrow row: PostgreSQL locks the
+--    row being updated before running a BEFORE UPDATE row trigger, so the
+--    escrow trigger runs while holding the escrow row, and the reservation
+--    trigger always locks that escrow row (FOR SHARE) before comparing. Whichever
+--    transaction comes second waits for the first to commit, then compares
+--    against the committed values.
 CREATE OR REPLACE FUNCTION safetrust.check_reservation_escrow_parties()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -123,7 +127,6 @@ BEGIN
          WHERE r.escrow_id = NEW.id
            AND ((NEW.apartment_id IS NOT NULL AND NEW.apartment_id <> r.apartment_id)
                 OR (NEW.guest_id IS NOT NULL AND NEW.guest_id <> r.guest_id))
-           FOR SHARE
     ) THEN
         RAISE EXCEPTION 'Escrow % is linked to a reservation for another apartment or guest', NEW.id
             USING ERRCODE = 'foreign_key_violation';

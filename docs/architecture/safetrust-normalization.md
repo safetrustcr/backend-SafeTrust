@@ -54,7 +54,10 @@ pointing at it. These rules close that gap:
 The hotel_industry tenant gets the same treatment for conversations:
 `conversations (escrow_transaction_id, reservation_id)` →
 `escrow_transactions (id, reservation_id)`
-(`1796500000000_conversation_escrow_reservation`).
+(`1796500000000_conversation_escrow_reservation`). A forwarded hotel message
+must come from the same conversation:
+`messages (forwarded_from_id, conversation_id)` → `messages (id, conversation_id)`
+(`1796500000002_forward_within_conversation`).
 
 Each migration stops without changing anything if existing rows break its
 rule. The foreign keys are added `NOT VALID` and validated in a separate
