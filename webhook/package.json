@@ -73,7 +73,7 @@
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.2.1",
-    "express-rate-limit": "^8.7.5",
+    "express-rate-limit": "^8.7.6",
     "firebase-admin": "^14.6.0",
     "helmet": "^9.0.0",
     "pg": "^8.23.1"
