@@ -4,10 +4,14 @@ on:
   push:
     paths:
       - 'agent/**'
+      - 'webhook/src/**'
+      - 'webhook/package-lock.json'
       - '.github/workflows/agent-ci.yml'
   pull_request:
     paths:
       - 'agent/**'
+      - 'webhook/src/**'
+      - 'webhook/package-lock.json'
       - '.github/workflows/agent-ci.yml'
 
 permissions:
@@ -27,11 +31,19 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: agent/package-lock.json
+          cache-dependency-path: |
+            agent/package-lock.json
+            webhook/package-lock.json
 
       - name: Install agent dependencies
         working-directory: agent
         run: npm ci
+
+      # The contract test runs the agent client against the real webhook
+      # Express routes, so the webhook's dependencies are needed too.
+      - name: Install webhook dependencies
+        working-directory: webhook
+        run: npm ci --ignore-scripts
 
       - name: Type-check agent
         working-directory: agent

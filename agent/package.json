@@ -57,7 +57,7 @@
       ]
     },
     "transformIgnorePatterns": [
-      "node_modules/(?!(uint8array-extras|@exodus|@noble)/)"
+      "/node_modules/(?!(@stellar|@noble|@exodus|@x402|uint8array-extras)/)(?!.*/node_modules/)"
     ]
   },
   "engines": {
