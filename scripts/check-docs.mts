@@ -173,7 +173,7 @@ export function runDocsCheck(repoRoot: string = process.cwd()): DocsCheckResult 
   const errors: string[] = [];
   const allDocFiles = walkMarkdownFiles(docsDir);
   const indexableDocs = allDocFiles.filter(
-    (file) => path.resolve(file) !== path.resolve(docsReadmePath),
+    (file: string): boolean => path.resolve(file) !== path.resolve(docsReadmePath),
   );
 
   if (!fs.existsSync(docsReadmePath)) {
@@ -194,8 +194,8 @@ export function runDocsCheck(repoRoot: string = process.cwd()): DocsCheckResult 
     }
   }
 
-  const filesToCheckLinks = [path.join(repoRoot, 'README.md'), ...allDocFiles].filter((f) =>
-    fs.existsSync(f),
+  const filesToCheckLinks = [path.join(repoRoot, 'README.md'), ...allDocFiles].filter(
+    (file: string): boolean => fs.existsSync(file),
   );
 
   for (const filePath of filesToCheckLinks) {
