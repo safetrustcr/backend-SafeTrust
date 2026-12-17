@@ -49,6 +49,7 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 | :--- | :--- | :--- |
 | `STELLAR_SECRET_KEY` | Stellar secret key (`S...`) for the user's wallet | **Required** |
 | `STELLAR_NETWORK` | `testnet` or `mainnet` | `testnet` |
+| `AGENT_PAYMENT_PROTOCOL` | Payment protocol for paid endpoints: `x402` or `mpp` | `x402` |
 | `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3001` |
 | `SAFETRUST_PLATFORM_WALLET` | Expected SafeTrust `payTo` address for x402 fees | Testnet platform wallet |
 | `AGENT_MAX_FEE_PER_CALL` | Max x402 fee per API call (USDC) | `0.10` |

@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import type { MppChallengeInfo } from '@safetrust/mpp';
 import {
   wrapFetchWithPayment,
   x402Client,
@@ -19,6 +21,7 @@ import {
 } from '@x402/stellar';
 
 export type StellarNetworkName = 'testnet' | 'mainnet';
+export type PaymentProtocol = 'x402' | 'mpp';
 
 export interface AgentSpendingConfig {
   /** Maximum fee per call in USDC (default: 0.10) */
@@ -40,6 +43,8 @@ export interface AgentSpendingConfig {
   expectedPayTo: string;
   /** Expected USDC SEP-41 contract address for the configured network */
   expectedAssetContract?: string;
+  /** Active paid-endpoint protocol: 'x402' (default) or 'mpp' */
+  paymentProtocol?: PaymentProtocol;
 }
 
 export interface Raw402Requirement {
@@ -78,17 +83,20 @@ export interface NormalizedPaymentRequirement {
 
 export interface PaidCallRecord {
   id: string;
+  protocol: PaymentProtocol;
   endpoint: string;
   amountUsdc: number;
   amountAtomic: string;
   assetContract: string;
   network: string;
   payTo: string;
+  txHash?: string;
   timestamp: string;
 }
 
 export interface FeeReservation {
   id: string;
+  protocol: PaymentProtocol;
   endpoint: string;
   requirement: NormalizedPaymentRequirement;
   status: 'reserved' | 'settled' | 'released';
@@ -112,6 +120,7 @@ export interface ReconcileFeeReservationResult {
 export class PendingPaymentSettlementError extends Error {
   public readonly code = 'PAYMENT_SETTLEMENT_PENDING' as const;
   public readonly reservationId: string;
+  public readonly protocol: PaymentProtocol;
   public readonly endpoint: string;
   public readonly amountUsdc: number;
   public readonly cause?: unknown;
@@ -129,10 +138,11 @@ export class PendingPaymentSettlementError extends Error {
           : 'unknown transport failure';
     super(
       params.message ??
-        `Paid x402 retry failed with ambiguous settlement (${causeMsg}). Fee reservation "${params.reservation.id}" (${params.reservation.requirement.amountUsdc.toFixed(2)} USDC) remains pending until reconciled.`
+        `Paid ${params.reservation.protocol} retry failed with ambiguous settlement (${causeMsg}). Fee reservation "${params.reservation.id}" (${params.reservation.requirement.amountUsdc.toFixed(2)} USDC) remains pending until reconciled.`
     );
     this.name = 'PendingPaymentSettlementError';
     this.reservationId = params.reservation.id;
+    this.protocol = params.reservation.protocol;
     this.endpoint = params.reservation.endpoint;
     this.amountUsdc = params.reservation.requirement.amountUsdc;
     this.cause = params.cause;
@@ -160,6 +170,7 @@ export interface SpendingSummary {
   maxDepositUsdc: number;
   network: StellarNetworkName;
   caip2Network: string;
+  paymentProtocol: PaymentProtocol;
   expectedPayTo: string;
   expectedAssetContract: string;
   paidCalls: PaidCallRecord[];
@@ -347,6 +358,23 @@ function roundUsdc(amount: number): number {
 }
 
 /**
+ * Parse AGENT_PAYMENT_PROTOCOL from environment variables (defaults to 'x402').
+ */
+export function loadPaymentProtocolFromEnv(
+  env: NodeJS.ProcessEnv = process.env
+): PaymentProtocol {
+  const rawProtocol = (env.AGENT_PAYMENT_PROTOCOL ?? 'x402')
+    .trim()
+    .toLowerCase();
+  if (rawProtocol !== 'x402' && rawProtocol !== 'mpp') {
+    throw new Error(
+      `Invalid AGENT_PAYMENT_PROTOCOL "${env.AGENT_PAYMENT_PROTOCOL}". Must be "x402" or "mpp".`
+    );
+  }
+  return rawProtocol;
+}
+
+/**
  * Parse spending configuration from environment variables with testnet defaults.
  */
 export function loadSpendingConfigFromEnv(
@@ -359,6 +387,7 @@ export function loadSpendingConfigFromEnv(
     );
   }
   const network: StellarNetworkName = rawNetwork;
+  const paymentProtocol = loadPaymentProtocolFromEnv(env);
 
   const parsePositiveNumber = (
     raw: string | undefined,
@@ -422,6 +451,7 @@ export function loadSpendingConfigFromEnv(
     network,
     expectedPayTo,
     expectedAssetContract,
+    paymentProtocol,
   };
 }
 
@@ -610,6 +640,7 @@ export class SpendingLedger {
       expectedAssetContract: (
         config.expectedAssetContract ?? getDefaultUsdcContract(config.network)
       ).trim(),
+      paymentProtocol: config.paymentProtocol ?? 'x402',
     };
   }
 
@@ -650,21 +681,22 @@ export class SpendingLedger {
    * Throws SpendingLimitError if any rule is violated.
    */
   public verifyBeforePay(
-    rawRequirement: Raw402Requirement
+    rawRequirement: Raw402Requirement,
+    protocol: PaymentProtocol = 'x402'
   ): NormalizedPaymentRequirement {
     const req = normalize402Requirement(rawRequirement);
 
     if (!isMatchingStellarNetwork(req.network, this.config.network)) {
       throw new SpendingLimitError(
         'NETWORK_MISMATCH',
-        `Refusing x402 payment: server requested network "${req.network}", expected "stellar:${this.config.network}"`
+        `Refusing ${protocol} payment: server requested network "${req.network}", expected "stellar:${this.config.network}"`
       );
     }
 
     if (req.payTo !== this.config.expectedPayTo) {
       throw new SpendingLimitError(
         'UNTRUSTED_PAY_TO',
-        `Refusing x402 payment: server payTo "${req.payTo}" does not match configured SafeTrust wallet "${this.config.expectedPayTo}"`
+        `Refusing ${protocol} payment: server payTo "${req.payTo}" does not match configured SafeTrust wallet "${this.config.expectedPayTo}"`
       );
     }
 
@@ -674,14 +706,14 @@ export class SpendingLedger {
     ) {
       throw new SpendingLimitError(
         'ASSET_MISMATCH',
-        `Refusing x402 payment: server requested asset "${req.assetCode}" (${req.assetContract}), expected USDC (${this.config.expectedAssetContract})`
+        `Refusing ${protocol} payment: server requested asset "${req.assetCode}" (${req.assetContract}), expected USDC (${this.config.expectedAssetContract})`
       );
     }
 
     if (req.amountUsdc > this.config.maxFeePerCallUsdc + 1e-9) {
       throw new SpendingLimitError(
         'FEE_PER_CALL_EXCEEDED',
-        `Refusing x402 payment: call fee ${req.amountUsdc.toFixed(2)} USDC exceeds AGENT_MAX_FEE_PER_CALL (${this.config.maxFeePerCallUsdc.toFixed(2)} USDC)`
+        `Refusing ${protocol} payment: call fee ${req.amountUsdc.toFixed(2)} USDC exceeds AGENT_MAX_FEE_PER_CALL (${this.config.maxFeePerCallUsdc.toFixed(2)} USDC)`
       );
     }
 
@@ -691,7 +723,7 @@ export class SpendingLedger {
     if (projectedTotal > this.config.feeBudgetUsdc + 1e-9) {
       throw new SpendingLimitError(
         'FEE_BUDGET_EXCEEDED',
-        `Refusing x402 payment: call fee ${req.amountUsdc.toFixed(2)} USDC would bring session total to ${projectedTotal.toFixed(2)} USDC, exceeding AGENT_FEE_BUDGET (${this.config.feeBudgetUsdc.toFixed(2)} USDC). Free calls still work.`
+        `Refusing ${protocol} payment: call fee ${req.amountUsdc.toFixed(2)} USDC would bring session total to ${projectedTotal.toFixed(2)} USDC, exceeding AGENT_FEE_BUDGET (${this.config.feeBudgetUsdc.toFixed(2)} USDC). Free calls still work.`
       );
     }
 
@@ -699,18 +731,19 @@ export class SpendingLedger {
   }
 
   /**
-   * Atomically verify and reserve budget for an in-flight x402 fee payment.
-   * Reserved amounts count against `AGENT_FEE_BUDGET` until either committed
-   * (settled) or explicitly released on a definitive settlement rejection.
+   * Atomically verify and reserve budget for an in-flight x402 or MPP fee payment.
+   * Each protocol creates its own independent reservation sharing the same session budget.
    */
   public reserveFeePayment(
     rawRequirement: Raw402Requirement,
-    endpoint = ''
+    endpoint = '',
+    protocol: PaymentProtocol = 'x402'
   ): FeeReservation {
-    const verified = this.verifyBeforePay(rawRequirement);
+    const verified = this.verifyBeforePay(rawRequirement, protocol);
     const id = randomBytes(8).toString('hex');
     const reservation: FeeReservation = {
       id,
+      protocol,
       endpoint,
       requirement: verified,
       status: 'reserved',
@@ -728,7 +761,10 @@ export class SpendingLedger {
    * Commit a previously reserved fee payment once settlement is confirmed.
    * Idempotent for an already-settled reservation.
    */
-  public commitFeeReservation(reservationId: string): PaidCallRecord {
+  public commitFeeReservation(
+    reservationId: string,
+    options?: { txHash?: string }
+  ): PaidCallRecord {
     const existingRecord = this.paidCallsByReservationId.get(reservationId);
     if (existingRecord) {
       return existingRecord;
@@ -748,21 +784,28 @@ export class SpendingLedger {
       );
     }
 
-    const { requirement, endpoint } = reservation;
+    const { requirement, endpoint, protocol } = reservation;
     this.feesReservedUsdc = roundUsdc(
       Math.max(0, this.feesReservedUsdc - requirement.amountUsdc)
     );
     this.feesSpentUsdc = roundUsdc(this.feesSpentUsdc + requirement.amountUsdc);
     reservation.status = 'settled';
 
+    const txHash =
+      typeof options?.txHash === 'string' && options.txHash.trim().length > 0
+        ? options.txHash.trim()
+        : undefined;
+
     const record: PaidCallRecord = {
       id: reservation.id,
+      protocol,
       endpoint,
       amountUsdc: requirement.amountUsdc,
       amountAtomic: requirement.amountAtomic,
       assetContract: requirement.assetContract,
       network: `stellar:${this.config.network}`,
       payTo: requirement.payTo,
+      ...(txHash ? { txHash } : {}),
       timestamp: new Date().toISOString(),
     };
     this.paidCalls.push(record);
@@ -906,11 +949,12 @@ export class SpendingLedger {
   }
 
   /**
-   * Record a verified x402 fee payment in the session ledger.
+   * Record a verified x402 or MPP fee payment in the session ledger.
    */
   public recordFeePayment(
     requirement: NormalizedPaymentRequirement,
-    endpoint = ''
+    endpoint = '',
+    options?: { protocol?: PaymentProtocol; txHash?: string }
   ): PaidCallRecord {
     const reservation = this.reserveFeePayment(
       {
@@ -925,9 +969,12 @@ export class SpendingLedger {
         facilitatorUrl: requirement.facilitatorUrl,
         description: requirement.description,
       },
-      endpoint
+      endpoint,
+      options?.protocol ?? 'x402'
     );
-    return this.commitFeeReservation(reservation.id);
+    return this.commitFeeReservation(reservation.id, {
+      txHash: options?.txHash,
+    });
   }
 
   /**
@@ -1006,6 +1053,7 @@ export class SpendingLedger {
       maxDepositUsdc: this.config.maxDepositUsdc,
       network: this.config.network,
       caip2Network: toCaip2Network(this.config.network),
+      paymentProtocol: this.config.paymentProtocol,
       expectedPayTo: this.config.expectedPayTo,
       expectedAssetContract: this.config.expectedAssetContract,
       paidCalls: [...this.paidCalls],
@@ -1075,6 +1123,24 @@ function parseSettlementResponseHeader(
   } catch {
     return null;
   }
+}
+
+/**
+ * Extract a transaction hash from an x402 `PAYMENT-RESPONSE` or `X-PAYMENT-RESPONSE` header.
+ */
+function extractX402TxHash(response: Response): string | undefined {
+  const rawHeader =
+    response.headers.get('PAYMENT-RESPONSE') ??
+    response.headers.get('X-PAYMENT-RESPONSE');
+  const parsed = parseSettlementResponseHeader(rawHeader);
+  if (!parsed) {
+    return undefined;
+  }
+  const candidate =
+    parsed.transaction ?? parsed.txHash ?? parsed.tx_hash ?? undefined;
+  return typeof candidate === 'string' && candidate.trim().length > 0
+    ? candidate.trim()
+    : undefined;
 }
 
 /**
@@ -1377,7 +1443,10 @@ export function createPaymentFetch(
 
       if (isPaidRetry && callReservation) {
         if (response.ok) {
-          callPaidRecord = ledger.commitFeeReservation(callReservation.id);
+          const txHash = extractX402TxHash(response);
+          callPaidRecord = ledger.commitFeeReservation(callReservation.id, {
+            txHash,
+          });
         } else if (isDefinitivePaymentRejection(response)) {
           ledger.releaseFeeReservation(callReservation.id);
         } else {
@@ -1426,6 +1495,219 @@ export function createPaymentFetch(
       // If the paid retry was sent and failed due to network/timeout, keep the reservation
       // pending and surface the reservation ID / settlement reference on the error so the
       // caller can reconcile it within the session.
+      if (callReservation) {
+        const res = callReservation as FeeReservation;
+        if (!paidRetrySent) {
+          ledger.releaseFeeReservation(res.id);
+        } else {
+          ledger.markFeeReservationPendingReconciliation(res.id);
+          const latest = ledger.getFeeReservation(res.id) ?? res;
+          if (latest.status === 'reserved') {
+            throw new PendingPaymentSettlementError({
+              reservation: latest,
+              cause: err,
+            });
+          }
+        }
+      }
+      if (callSpendingLimitError) {
+        throw callSpendingLimitError;
+      }
+      throw err;
+    }
+  };
+}
+export interface CreateMppFetchOptions {
+  /** Base fetch implementation (defaults to globalThis.fetch). */
+  baseFetch?: typeof globalThis.fetch;
+  /** Shared SpendingLedger that checks and reserves every payment. */
+  ledger: SpendingLedger;
+  /**
+   * Stellar secret key (S...) passed as plain data to `@safetrust/mpp`
+   * so Stellar SDK 15 and SDK 17 never share instances across packages.
+   */
+  secretKey: string;
+  /** Optional custom Soroban RPC URL for `@stellar/mpp`. */
+  rpcUrl?: string;
+  /** Charge submission mode ('pull' by default). */
+  mode?: 'pull' | 'push';
+  /**
+   * Optional custom credential creator override for unit tests that exercise
+   * the full MPP challenge/receipt flow without live Soroban RPC calls.
+   */
+  createCredentialOverride?: (challenge: MppChallengeInfo) => Promise<string>;
+}
+
+type MppModule = typeof import('@safetrust/mpp');
+
+let cachedMppModule: MppModule | null = null;
+
+function loadMppModule(): MppModule {
+  if (!cachedMppModule) {
+    // Load the ESM @safetrust/mpp package via Node's native require(esm)
+    // (unflagged since Node.js 22.12.0) so both compiled CJS and Jest resolve
+    // its isolated @stellar/stellar-sdk v15 graph cleanly.
+    const builtinModule =
+      typeof process.getBuiltinModule === 'function'
+        ? (process.getBuiltinModule('module') as
+            | typeof import('node:module')
+            | undefined)
+        : undefined;
+    const nativeRequire = (builtinModule?.createRequire ?? createRequire)(
+      __filename
+    );
+    cachedMppModule = nativeRequire('@safetrust/mpp') as MppModule;
+  }
+  return cachedMppModule;
+}
+
+/**
+ * Determine whether a non-2xx response to a paid MPP retry is a definitive
+ * rejection without settlement (safe to release the reservation) vs. an
+ * ambiguous server/transport failure (must keep the reservation pending).
+ */
+function isDefinitiveMppRejection(response: Response): boolean {
+  if (response.status < 400 || response.status >= 500) {
+    return false;
+  }
+
+  const rawReceipt = response.headers.get('Payment-Receipt');
+  if (rawReceipt !== null) {
+    const { parseMppReceipt } = loadMppModule();
+    const receipt = parseMppReceipt(response);
+    // Any present receipt (valid with reference or malformed) is ambiguous — keep pending.
+    if (!receipt || receipt.reference.trim().length > 0) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Create a scoped MPP payment-enabled fetch function bound to the shared
+ * `SpendingLedger` via `@safetrust/mpp`.
+ *
+ * - Never replaces `globalThis.fetch` (`polyfill: false` inside `@safetrust/mpp`).
+ * - Shares plain data only across the `x402/mpp` package boundary.
+ * - Validates amount, currency, recipient, and network BEFORE signing, then
+ *   reserves budget under protocol `'mpp'`.
+ * - Never retries with x402 or sends a second payment when settlement is uncertain.
+ */
+export function createMppPaymentFetch(
+  options: CreateMppFetchOptions
+): (input: FetchInput, init?: PaymentFetchInit) => Promise<Response> {
+  const baseFetch = options.baseFetch ?? globalThis.fetch;
+  const { ledger } = options;
+  const secretKey = options.secretKey.trim();
+  const { createMppClient, parseMppReceipt } = loadMppModule();
+
+  return async (input: FetchInput, init?: PaymentFetchInit): Promise<Response> => {
+    const { onBeforePayment, ...fetchInit } = init ?? {};
+    const requestInit: RequestInit | undefined = init ? fetchInit : undefined;
+
+    // Per-call isolated MPP payment state
+    let callEndpoint = '';
+    let callReservation: FeeReservation | null = null;
+    let callPaidRecord: PaidCallRecord | null = null;
+    let callSpendingLimitError: SpendingLimitError | null = null;
+    let paidRetrySent = false;
+
+    const transportFetch: typeof globalThis.fetch = async (
+      reqInput: FetchInput,
+      reqInit?: RequestInit
+    ): Promise<Response> => {
+      const req = new Request(reqInput, reqInit);
+      const authHeader = req.headers.get('Authorization') ?? '';
+      const isPaidRetry = /^\s*Payment\s+/i.test(authHeader);
+
+      if (!isPaidRetry) {
+        callEndpoint = req.url;
+      } else {
+        paidRetrySent = true;
+      }
+
+      const response = await baseFetch(req);
+
+      if (isPaidRetry && callReservation) {
+        if (response.ok) {
+          const receipt = parseMppReceipt(response);
+          const txHash = receipt?.reference?.trim() || undefined;
+          callPaidRecord = ledger.commitFeeReservation(callReservation.id, {
+            txHash,
+          });
+        } else if (isDefinitiveMppRejection(response)) {
+          ledger.releaseFeeReservation(callReservation.id);
+        } else {
+          ledger.markFeeReservationPendingReconciliation(callReservation.id);
+          const latest = ledger.getFeeReservation(callReservation.id);
+          if (latest) {
+            responsePendingReservations.set(response, latest);
+          }
+        }
+        return response;
+      }
+
+      return response;
+    };
+
+    const mppClient = createMppClient({
+      secretKey,
+      rpcUrl: options.rpcUrl,
+      mode: options.mode ?? 'pull',
+      baseFetch: transportFetch,
+      createCredentialOverride: options.createCredentialOverride,
+      onBeforePayment: async (challenge: MppChallengeInfo) => {
+        try {
+          if (challenge.method.trim().toLowerCase() !== 'stellar') {
+            throw new SpendingLimitError(
+              'INVALID_REQUIREMENT',
+              `Refusing mpp payment: unsupported payment method "${challenge.method}", expected "stellar"`
+            );
+          }
+          if (challenge.intent.trim().toLowerCase() !== 'charge') {
+            throw new SpendingLimitError(
+              'INVALID_REQUIREMENT',
+              `Refusing mpp payment: unsupported payment intent "${challenge.intent}", expected "charge"`
+            );
+          }
+
+          onBeforePayment?.();
+          callReservation = ledger.reserveFeePayment(
+            {
+              scheme: 'mpp-charge',
+              network: challenge.network,
+              amount: challenge.amount,
+              asset: challenge.currency,
+              payTo: challenge.recipient,
+              description: challenge.description,
+            },
+            callEndpoint,
+            'mpp'
+          );
+        } catch (err) {
+          if (err instanceof SpendingLimitError) {
+            callSpendingLimitError = err;
+          }
+          throw err;
+        }
+      },
+    });
+
+    try {
+      const finalResponse = await mppClient.fetch(input, requestInit);
+      if (callPaidRecord) {
+        responsePaymentRecords.set(finalResponse, callPaidRecord);
+      } else if (callReservation) {
+        const latest = ledger.getFeeReservation(
+          (callReservation as FeeReservation).id
+        );
+        if (latest && latest.status === 'reserved') {
+          responsePendingReservations.set(finalResponse, latest);
+        }
+      }
+      return finalResponse;
+    } catch (err) {
       if (callReservation) {
         const res = callReservation as FeeReservation;
         if (!paidRetrySent) {
