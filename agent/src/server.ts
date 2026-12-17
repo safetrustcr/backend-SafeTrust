@@ -36,7 +36,7 @@ export interface PendingDepositConfirmation {
 export interface CreateBookingAgentServerOptions {
   /** Stellar secret key (S...) from STELLAR_SECRET_KEY — never logged or returned */
   secretKey: string;
-  /** SafeTrust API base URL (default: http://localhost:3001) */
+  /** SafeTrust API base URL (default: http://localhost:3000) */
   apiBaseUrl?: string;
   /** Optional spending config override (defaults to env vars + testnet) */
   spendingConfig?: AgentSpendingConfig;
@@ -46,7 +46,7 @@ export interface CreateBookingAgentServerOptions {
   apiClient?: SafeTrustApiClient;
   /** Optional pre-existing SpendingLedger (for testing) */
   ledger?: SpendingLedger;
-  /** Optional pre-existing session token */
+  /** Firebase ID token for SafeTrust /api routes (default: SAFETRUST_API_TOKEN) */
   sessionToken?: string;
   /** Confirmation TTL in milliseconds for two-step prepare_deposit/confirm_deposit (default: 5 min) */
   confirmationTtlMs?: number;
@@ -120,11 +120,12 @@ function formatToolError(err: unknown, secretKey: string) {
 }
 
 /**
- * Create and configure the SafeTrust MCP booking agent server with all 7 core tools
+ * Create and configure the SafeTrust MCP booking agent server with its core tools
  * (`search_properties`, `check_availability`, `hold_dates`, `release_hold`,
- * `create_booking`, `fund_deposit`, `spending_summary`) plus the two-step
- * fallback tools (`prepare_deposit`, `confirm_deposit`) for MCP clients that
- * do not support elicitation.
+ * `create_booking`, `fund_deposit`, `booking_status`, `spending_summary`,
+ * `reconcile_fee_reservation`) plus the two-step fallback tools
+ * (`prepare_deposit`, `confirm_deposit`) for MCP clients that do not support
+ * elicitation.
  */
 export function createBookingAgentServer(
   options: CreateBookingAgentServerOptions
@@ -158,6 +159,7 @@ export function createBookingAgentServer(
 
   type BookingFundingState =
     | { status: 'in_flight' }
+    | { status: 'submitted'; txHash: string }
     | { status: 'funded'; txHash: string }
     | {
         status: 'uncertain';
@@ -201,36 +203,39 @@ export function createBookingAgentServer(
     {
       title: 'Search SafeTrust Properties',
       description:
-        'Search available SafeTrust properties by location, dates, guests, bedrooms, or price. Free with wallet session.',
+        'Search SafeTrust properties for a stay (dates and guests required), optionally by location, bedrooms, or maximum nightly price. Each result says whether it is available for those dates. Free with a session.',
       inputSchema: {
-        location: z.string().optional().describe('City, region, or property name filter'),
-        check_in: z.string().optional().describe('Check-in date (YYYY-MM-DD)'),
-        check_out: z.string().optional().describe('Check-out date (YYYY-MM-DD)'),
-        guests: z.number().int().positive().optional().describe('Number of guests'),
+        check_in: z.string().min(1).describe('Check-in date (YYYY-MM-DD)'),
+        check_out: z.string().min(1).describe('Check-out date (YYYY-MM-DD)'),
+        guests: z.number().int().positive().describe('Number of guests'),
+        location: z.string().min(1).optional().describe('City, region, or property name filter'),
         min_bedrooms: z.number().int().positive().optional().describe('Minimum bedrooms'),
-        min_price: z.number().positive().optional().describe('Minimum price in USDC'),
-        max_price: z.number().positive().optional().describe('Maximum price in USDC'),
-        pet_friendly: z.boolean().optional().describe('Filter by pet-friendly properties'),
+        max_price: z
+          .number()
+          .nonnegative()
+          .optional()
+          .describe('Maximum nightly price in USDC (at most two decimals)'),
+        page: z.number().int().positive().optional().describe('Result page (default 1)'),
         limit: z.number().int().positive().max(50).optional().describe('Max results to return'),
       },
     },
     async (args) => {
       try {
         const result = await api.searchProperties({
-          location: args.location,
           checkIn: args.check_in,
           checkOut: args.check_out,
           guests: args.guests,
+          location: args.location,
           minBedrooms: args.min_bedrooms,
-          minPrice: args.min_price,
           maxPrice: args.max_price,
-          petFriendly: args.pet_friendly,
+          page: args.page,
           limit: args.limit,
         });
         return toolOk({
           fee_usdc: 0,
           billing: 'FREE (session)',
-          total: result.total,
+          page: result.page,
+          has_more: result.hasMore,
           properties: result.properties,
         });
       } catch (err) {
@@ -245,12 +250,12 @@ export function createBookingAgentServer(
     {
       title: 'Check Property Availability & Quote',
       description:
-        'Check availability and get total + USDC deposit quote for a property and date range. Free with wallet session.',
+        'Check availability and get total + USDC deposit quote for a property and date range. Free with a session.',
       inputSchema: {
         property_id: z.string().min(1).describe('Property ID'),
         check_in: z.string().min(1).describe('Check-in date (YYYY-MM-DD)'),
         check_out: z.string().min(1).describe('Check-out date (YYYY-MM-DD)'),
-        guests: z.number().int().positive().optional().describe('Number of guests'),
+        guests: z.number().int().positive().describe('Number of guests'),
       },
     },
     async (args) => {
@@ -283,7 +288,7 @@ export function createBookingAgentServer(
         property_id: z.string().min(1).describe('Property ID'),
         check_in: z.string().min(1).describe('Check-in date (YYYY-MM-DD)'),
         check_out: z.string().min(1).describe('Check-out date (YYYY-MM-DD)'),
-        guests: z.number().int().positive().optional().describe('Number of guests'),
+        guests: z.number().int().positive().describe('Number of guests'),
       },
     },
     async (args) => {
@@ -338,7 +343,7 @@ export function createBookingAgentServer(
         property_id: z.string().min(1).describe('Property ID'),
         check_in: z.string().min(1).describe('Check-in date (YYYY-MM-DD)'),
         check_out: z.string().min(1).describe('Check-out date (YYYY-MM-DD)'),
-        guests: z.number().int().positive().optional().describe('Number of guests'),
+        guests: z.number().int().positive().describe('Number of guests'),
         hold_id: z.string().optional().describe('Optional hold_id from hold_dates'),
         deposit_usdc: z
           .number()
@@ -364,7 +369,7 @@ export function createBookingAgentServer(
           property_name: booking.propertyName,
           contract_id: booking.contractId,
           deposit_usdc: booking.depositUsdc,
-          total_usdc: booking.totalUsdc,
+          total_usdc: booking.totalUsdc ?? null,
           asset_code: booking.assetCode,
           status: booking.status,
           next_step:
@@ -529,6 +534,12 @@ export function createBookingAgentServer(
         `Booking "${bookingId}" is already funded. Refusing duplicate deposit signing.`
       );
     }
+    if (initialBooking.status === 'submitted' || currentState?.status === 'submitted') {
+      throw new DepositVerificationError(
+        'ALREADY_SUBMITTED',
+        `A deposit for booking "${bookingId}" was already submitted. Refusing duplicate deposit signing; call booking_status to see when it is funded.`
+      );
+    }
 
     if (currentState?.status === 'in_flight') {
       throw new DepositVerificationError(
@@ -541,10 +552,7 @@ export function createBookingAgentServer(
     if (currentState?.status === 'uncertain') {
       // Claim in-flight during reconciliation to prevent concurrent reconciliations/retries
       bookingFundingState.set(bookingId, { status: 'in_flight' });
-      const reconciled = await api.reconcileBookingFunding(
-        bookingId,
-        currentState.txHash
-      );
+      const reconciled = await api.reconcileBookingFunding(bookingId);
       if (reconciled === 'funded') {
         ledger.recordDeposit({
           bookingId,
@@ -566,14 +574,14 @@ export function createBookingAgentServer(
           `Booking "${bookingId}" was already funded by prior transaction ${currentState.txHash}. Refusing duplicate signing.`
         );
       }
-      if (reconciled === 'unknown') {
-        bookingFundingState.set(bookingId, currentState);
-        throw new DepositVerificationError(
-          'FUNDING_OUTCOME_UNCERTAIN',
-          `Cannot retry deposit for booking "${bookingId}": prior transaction ${currentState.txHash} outcome is still uncertain and could not be reconciled.`
-        );
-      }
-      // reconciled === 'not_funded' -> safe to proceed with a new attempt
+      // SafeTrust has not marked the reservation funded. That does not prove
+      // the earlier transaction failed (the poller may not have run), so no
+      // second deposit is signed.
+      bookingFundingState.set(bookingId, currentState);
+      throw new DepositVerificationError(
+        'FUNDING_OUTCOME_UNCERTAIN',
+        `Cannot retry deposit for booking "${bookingId}": prior transaction ${currentState.txHash} is not confirmed funded by SafeTrust yet. Call booking_status later.`
+      );
     }
 
     // Claim booking synchronously before re-checking terms and signing
@@ -624,7 +632,8 @@ export function createBookingAgentServer(
         amountUsdc: signed.amountUsdc,
       });
 
-      // Record deposit in the spending ledger ONLY after confirmed funding
+      // SafeTrust accepted the deposit: count it against AGENT_MAX_DEPOSIT now.
+      // The reservation only becomes funded once the backend poller says so.
       ledger.recordDeposit({
         bookingId: signed.bookingId,
         contractId: signed.contractId,
@@ -634,7 +643,7 @@ export function createBookingAgentServer(
       });
 
       bookingFundingState.set(bookingId, {
-        status: 'funded',
+        status: 'submitted',
         txHash: signed.txHash,
       });
 
@@ -945,7 +954,44 @@ export function createBookingAgentServer(
     }
   );
 
-  // ── 7. spending_summary (FREE) ──────────────────────────────────────────────
+  // ── 7. booking_status (FREE session) ────────────────────────────────────────
+  registerTool(
+    'booking_status',
+    {
+      title: 'Booking Status',
+      description:
+        'Read the booking reservation status from SafeTrust. A submitted deposit becomes funded only when SafeTrust confirms it on-chain.',
+      inputSchema: {
+        booking_id: z.string().min(1).describe('Booking ID from create_booking'),
+      },
+    },
+    async (args) => {
+      try {
+        const status = await api.getBookingStatus(args.booking_id);
+        if (status.depositFunded) {
+          const state = bookingFundingState.get(args.booking_id);
+          if (state && state.status !== 'in_flight') {
+            bookingFundingState.set(args.booking_id, {
+              status: 'funded',
+              txHash: state.txHash,
+            });
+          }
+        }
+        return toolOk({
+          fee_usdc: 0,
+          booking_id: status.bookingId,
+          status: status.status,
+          deposit_funded: status.depositFunded,
+          contract_id: status.contractId,
+          property_name: status.propertyName,
+        });
+      } catch (err) {
+        return formatToolError(err, secretKey);
+      }
+    }
+  );
+
+  // ── 8. spending_summary (FREE) ──────────────────────────────────────────────
   registerTool(
     'spending_summary',
     {
@@ -963,7 +1009,7 @@ export function createBookingAgentServer(
     }
   );
 
-  // ── 8. reconcile_fee_reservation (FREE session recovery) ───────────────────
+  // ── 9. reconcile_fee_reservation (FREE session recovery) ───────────────────
   registerTool(
     'reconcile_fee_reservation',
     {

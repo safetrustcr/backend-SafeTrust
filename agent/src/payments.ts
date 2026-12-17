@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   wrapFetchWithPayment,
   x402Client,
@@ -94,6 +94,11 @@ export interface FeeReservation {
   status: 'reserved' | 'settled' | 'released';
   /** True only after a paid retry ended with an ambiguous outcome and is eligible for external reconciliation. */
   reconcilable: boolean;
+  /**
+   * Hex SHA-256 of the payment header the paid retry sent (`PAYMENT-SIGNATURE`,
+   * else `X-Payment`). SafeTrust looks the fee settlement up by this hash.
+   */
+  proofHash?: string;
   createdAt: string;
 }
 
@@ -195,6 +200,14 @@ const STROOPS_PER_USDC = 10_000_000;
 /**
  * Resolve the CAIP-2 network identifier used by @x402/stellar and SafeTrust.
  */
+/**
+ * Hex SHA-256 of a raw x402 payment header, as SafeTrust stores it to let the
+ * payer look up the settlement of that proof.
+ */
+export function paymentProofHash(paymentHeader: string): string {
+  return createHash('sha256').update(paymentHeader).digest('hex');
+}
+
 export function toCaip2Network(network: StellarNetworkName): string {
   return network === 'mainnet' ? STELLAR_PUBNET_CAIP2 : STELLAR_TESTNET_CAIP2;
 }
@@ -806,6 +819,17 @@ export class SpendingLedger {
   }
 
   /**
+   * Record the hash of the payment proof sent for a reserved fee, so a later
+   * reconciliation can ask SafeTrust for the settlement of that exact proof.
+   */
+  public setFeeReservationProofHash(reservationId: string, proofHash: string): void {
+    const reservation = this.feeReservations.get(reservationId);
+    if (reservation && reservation.status === 'reserved') {
+      reservation.proofHash = proofHash;
+    }
+  }
+
+  /**
    * Mark a reserved fee payment as eligible for external reconciliation after
    * its paid retry ended with an ambiguous outcome.
    */
@@ -1371,6 +1395,17 @@ export function createPaymentFetch(
 
       if (isPaidRetry) {
         paidRetrySent = true;
+        // SafeTrust reads PAYMENT-SIGNATURE first, then X-Payment, and keys the
+        // fee settlement by the SHA-256 of that exact (trimmed) header value.
+        const sentProof = (
+          req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment') ?? ''
+        ).trim();
+        if (callReservation && sentProof) {
+          ledger.setFeeReservationProofHash(
+            callReservation.id,
+            paymentProofHash(sentProof)
+          );
+        }
       }
 
       const response = await baseFetch(req);
