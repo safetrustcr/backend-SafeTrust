@@ -21,6 +21,7 @@ on:
       - 'webhook/package*.json'
       - 'webhook/Dockerfile'
       - 'package.json'
+      - 'scripts/**'
       - 'tests/karate/**'
       - '.github/workflows/webhook-build.yml'
   pull_request:
@@ -31,6 +32,7 @@ on:
       - 'webhook/package*.json'
       - 'webhook/Dockerfile'
       - 'package.json'
+      - 'scripts/**'
       - 'tests/karate/**'
       - '.github/workflows/webhook-build.yml'
 
@@ -107,7 +109,7 @@ jobs:
       - name: Install webhook dependencies
         run: npm ci --ignore-scripts --prefix webhook
 
-      - name: Type-check webhook and tests
+      - name: Type-check webhook, scripts and tests
         run: npm --prefix webhook run type-check
 
       - name: Run reconciliation and ported-crate tests
