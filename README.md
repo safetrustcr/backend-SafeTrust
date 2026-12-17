@@ -38,9 +38,12 @@ and escrow events.
 - Docker with Compose v2
 - Hasura CLI 2.x
 - Bash 4.3+, `curl`, `jq`, `yq`
+- GNU Make (optional; only needed for the `make` shortcuts below)
 - Node.js 24+ (only for webhook development)
 
-> 💡 On Windows, run `bin/start` in WSL (Ubuntu) or Git Bash.
+> 💡 On Windows, run the plain `bin/` scripts in WSL (Ubuntu) or Git Bash.
+> Git Bash does not include GNU Make; install it separately if you want to use
+> the optional `make` shortcuts.
 
 ### 2. Configure `.env`
 
@@ -68,11 +71,16 @@ HASURA_EVENT_SECRET=
 ### 3. Start
 
 ```bash
-bin/start safetrust hotel_industry   # both tenants
-bin/start safetrust                  # one tenant
-bin/start --reset safetrust          # wipe volumes and start fresh
-bin/start --restart safetrust        # recreate containers, keep data
-bin/start --verbose safetrust        # print full metadata logs
+bin/start safetrust hotel_industry                         # both tenants
+make start TENANTS="safetrust hotel_industry"
+bin/start safetrust                                        # one tenant
+make start TENANTS="safetrust"
+bin/start --reset safetrust                                # wipe volumes and start fresh
+make start TENANTS="safetrust" ARGS="--reset"
+bin/start --restart safetrust                              # recreate containers, keep data
+make start TENANTS="safetrust" ARGS="--restart"
+bin/start --verbose safetrust                              # print full metadata logs
+make start TENANTS="safetrust" ARGS="--verbose"
 ```
 
 `bin/start` starts the containers and waits for Hasura. For each tenant, it then
@@ -93,6 +101,7 @@ Troubleshooting: [bin/start guide](docs/infra/bin-start.md).
 
 ```bash
 bin/test                            # Karate API tests in Docker
+make test                            # same test suite
 npm --prefix webhook ci
 npm --prefix webhook run type-check
 npm --prefix webhook test
@@ -100,6 +109,7 @@ npm --prefix webhook run build
 ```
 
 - `bin/test` runs against an isolated, freshly seeded test database.
+- `make test` is the optional GNU Make shortcut for `bin/test`.
 - Karate reports are written to `tests/results/karate-summary.html`.
 - To add a test, create a `.feature` file in `tests/karate/features/`.
 

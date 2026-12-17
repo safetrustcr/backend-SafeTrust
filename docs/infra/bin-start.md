@@ -20,11 +20,15 @@ flowchart TD
 ## Prerequisites
 - Bash 4.3 or newer (on macOS: `brew install bash`)
 - Docker with Compose v2
+- GNU Make (optional; only needed for the `make` shortcuts below)
 - hasura CLI
 - `curl`, `jq`, `yq`
 - `.env` with the four required database passwords: `POSTGRES_PASSWORD`,
   `HASURA_DB_PASSWORD`, `HASURA_METADATA_DB_PASSWORD`, `WEBHOOK_DB_PASSWORD`
   (no defaults — the run stops before Compose if one is missing)
+
+Git Bash on Windows does not include GNU Make. Use the plain `bin/` scripts
+there, or install Make separately to use the shortcuts.
 
 `bin/start` checks for these before it starts anything and names any that are
 missing.
@@ -33,14 +37,46 @@ missing.
 
 ```bash
 bin/start safetrust                              # one tenant
+make start TENANTS="safetrust"
 bin/start safetrust hotel_industry               # both tenants
+make start TENANTS="safetrust hotel_industry"
 bin/start --reset safetrust hotel_industry       # remove volumes, start fresh
+make start TENANTS="safetrust hotel_industry" ARGS="--reset"
 bin/start --restart safetrust hotel_industry     # recreate containers, keep data
+make start TENANTS="safetrust hotel_industry" ARGS="--restart"
 bin/start --verbose safetrust hotel_industry     # also print full metadata logs
+make start TENANTS="safetrust hotel_industry" ARGS="--verbose"
 ```
 
 `--restart` skips migrations and seeds. `--reset` and `--restart` cannot be
 combined. An unknown tenant name fails before any container starts.
+
+## Stopping and cleaning up
+
+`bin/teardown` stops or removes Docker resources. The destructive modes prompt
+before proceeding and operate on the whole SafeTrust stack, including data for
+every tenant; they are not tenant-scoped.
+
+| Command | Deletes | Asks first |
+|---|---|---|
+| `bin/teardown --stop` (`make stop`) | Nothing; stops the stack's containers | No |
+| `bin/teardown --volumes` (`make reset LEVEL=volumes`) | The stack's containers and networks, plus the volumes containing data for every tenant | Yes |
+| `bin/teardown --images` (`make reset LEVEL=images`) | Everything removed by `--volumes`, plus this stack's images and dangling images | Yes |
+| `bin/teardown --system` (`make reset LEVEL=system`) | Everything Docker is not using on this machine, including resources belonging to other projects | Yes; you must type `delete everything` |
+
+Use the gentlest mode that meets your needs. `--system` is machine-wide and
+can remove Docker resources for unrelated projects. Make shortcuts accept the
+tenant list as `TENANTS`, for example:
+
+```bash
+make reset TENANTS="safetrust hotel_industry" LEVEL=volumes
+make reset TENANTS="safetrust hotel_industry" LEVEL=images
+make reset TENANTS="safetrust hotel_industry" LEVEL=system
+```
+
+These cleanup levels are destructive across all tenants regardless of the
+`TENANTS` value. On Windows without GNU Make, use the corresponding plain
+`bin/teardown` command.
 
 ## Deployment summary
 
