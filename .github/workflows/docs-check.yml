@@ -7,7 +7,7 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
-      - 'scripts/check-docs.mts'
+      - 'scripts/check-docs*.mts'
       - '.github/workflows/docs-check.yml'
   push:
     branches:
@@ -15,7 +15,7 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
-      - 'scripts/check-docs.mts'
+      - 'scripts/check-docs*.mts'
       - '.github/workflows/docs-check.yml'
 
 permissions:
@@ -37,6 +37,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+
+      - name: Test the docs checker
+        run: node --test scripts/check-docs.test.mts
 
       - name: Check docs index and relative links
         run: node scripts/check-docs.mts
