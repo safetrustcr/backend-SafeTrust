@@ -637,4 +637,55 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
     });
     expect(ctx.api.getPaymentProtocol()).toBe('mpp');
   });
+
+  it('rejects a challenge missing methodDetails.network on a mainnet ledger even if top-level request.network is stellar:pubnet', async () => {
+    const mainnetLedger = new SpendingLedger(
+      makeConfig({
+        network: 'mainnet',
+        expectedAssetContract: MAINNET_USDC,
+        paymentProtocol: 'mpp',
+      })
+    );
+    const kp = Keypair.random();
+    const createCredentialOverride = jest.fn(async () =>
+      makeMppCredentialHeader()
+    );
+
+    const requestWithoutMethodDetailsNetwork = encodeBase64Url({
+      amount: '50000',
+      currency: MAINNET_USDC,
+      recipient: PLATFORM_WALLET,
+      network: 'stellar:pubnet',
+    });
+    const header = `Payment id="chg_no_md_net", realm="safetrust.local", method="stellar", intent="charge", request="${requestWithoutMethodDetailsNetwork}"`;
+
+    const mppFetch = createMppPaymentFetch({
+      baseFetch: async () =>
+        new Response('Payment Required', {
+          status: 402,
+          headers: { 'WWW-Authenticate': header },
+        }),
+      ledger: mainnetLedger,
+      secretKey: kp.secret(),
+      createCredentialOverride,
+    });
+
+    await expect(
+      mppFetch('http://localhost:3001/api/v1/property-details')
+    ).rejects.toMatchObject({ code: 'NETWORK_MISMATCH' });
+    expect(createCredentialOverride).not.toHaveBeenCalled();
+    expect(mainnetLedger.getFeesReservedUsdc()).toBe(0);
+  });
+
+  it('refuses unsupported MPP push mode before any payment attempt', () => {
+    const ledger = new SpendingLedger(makeConfig({ paymentProtocol: 'mpp' }));
+    const kp = Keypair.random();
+    expect(() =>
+      createMppPaymentFetch({
+        ledger,
+        secretKey: kp.secret(),
+        mode: 'push' as unknown as 'pull',
+      })
+    ).toThrow(SpendingLimitError);
+  });
 });

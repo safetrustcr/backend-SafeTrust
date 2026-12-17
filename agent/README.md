@@ -73,8 +73,14 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 
 ## Build & Test
 
+Install and build the isolated MPP client package first, then build and test the agent:
+
 ```bash
-cd agent
+cd x402/mpp
+npm install
+npm run build
+
+cd ../../agent
 npm install
 npm run build
 npm run type-check
@@ -86,7 +92,7 @@ npm run demo:testnet
 
 ## Setup with Claude Desktop / Claude Code
 
-First build the package (`cd agent && npm install && npm run build`), then add the server to your MCP configuration.
+First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../../agent && npm install && npm run build`), then add the server to your MCP configuration.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 ```json

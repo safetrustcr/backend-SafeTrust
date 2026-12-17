@@ -88,11 +88,10 @@ function toPlainChallengeInfo(
     currency: typeof req.currency === 'string' ? req.currency : '',
     recipient: typeof req.recipient === 'string' ? req.recipient : '',
     network:
-      typeof methodDetails?.network === 'string'
+      typeof methodDetails?.network === 'string' &&
+      methodDetails.network.trim().length > 0
         ? methodDetails.network
-        : typeof req.network === 'string'
-          ? req.network
-          : '',
+        : 'stellar:testnet',
     description:
       typeof challenge.description === 'string'
         ? challenge.description

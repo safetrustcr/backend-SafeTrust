@@ -303,7 +303,7 @@ export function createBookingAgentServer(
           guests: args.guests,
         });
         return toolOk({
-          billing: `${hold.feePaidUsdc.toFixed(2)} USDC x402`,
+          billing: `${hold.feePaidUsdc.toFixed(2)} USDC ${api.getPaymentProtocol()}`,
           ...hold,
         });
       } catch (err) {
@@ -366,7 +366,7 @@ export function createBookingAgentServer(
           depositUsdc: args.deposit_usdc,
         });
         return toolOk({
-          billing: `${booking.feePaidUsdc.toFixed(2)} USDC x402`,
+          billing: `${booking.feePaidUsdc.toFixed(2)} USDC ${api.getPaymentProtocol()}`,
           booking_id: booking.bookingId,
           property_id: booking.propertyId,
           property_name: booking.propertyName,

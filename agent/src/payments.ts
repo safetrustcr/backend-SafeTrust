@@ -1529,8 +1529,8 @@ export interface CreateMppFetchOptions {
   secretKey: string;
   /** Optional custom Soroban RPC URL for `@stellar/mpp`. */
   rpcUrl?: string;
-  /** Charge submission mode ('pull' by default). */
-  mode?: 'pull' | 'push';
+  /** Charge submission mode (pull-only until push tracks broadcast/confirmation separately). */
+  mode?: 'pull';
   /**
    * Optional custom credential creator override for unit tests that exercise
    * the full MPP challenge/receipt flow without live Soroban RPC calls.
@@ -1600,6 +1600,12 @@ export function createMppPaymentFetch(
   const baseFetch = options.baseFetch ?? globalThis.fetch;
   const { ledger } = options;
   const secretKey = options.secretKey.trim();
+  if (options.mode !== undefined && options.mode !== 'pull') {
+    throw new SpendingLimitError(
+      'INVALID_REQUIREMENT',
+      `Unsupported MPP charge mode "${String(options.mode)}": only "pull" mode is supported.`
+    );
+  }
   const { createMppClient, parseMppReceipt } = loadMppModule();
 
   return async (input: FetchInput, init?: PaymentFetchInit): Promise<Response> => {
