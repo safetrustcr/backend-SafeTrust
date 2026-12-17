@@ -12,6 +12,7 @@ const mockSettleX402Payment = jest.fn()
 
 import {
   bindSettlementToReservation,
+  paymentProofHash,
   settleBookingFee,
   settlementIdempotencyKey,
 } from '../x402-settlement.service'
@@ -143,5 +144,43 @@ describe('x402 settlement service', () => {
     // Only the claim that owns the row may record the failure.
     expect(String(failedUpdate?.[0])).toContain('claim_token = $3')
     expect(failedUpdate?.[1]).toEqual([expect.any(String), expect.any(String), 'claim-1'])
+  })
+  it('records the payer and the proof hash with a new settlement', async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes('INSERT INTO safetrust.x402_settlements')) {
+        return { rowCount: 1, rows: [{ id: 'settlement-1', claim_token: 'claim-1' }] }
+      }
+      if (String(sql).trimStart().toUpperCase().startsWith('SELECT')) {
+        return { rows: [] }
+      }
+      return { rowCount: 1, rows: [] }
+    })
+
+    await settleBookingFee({
+      paymentHeader: PROOF,
+      amountUsdc: AMOUNT,
+      holdId: HOLD_ID,
+      userId: 'guest-1',
+    })
+
+    const insert = mockQuery.mock.calls.find((call) =>
+      String(call[0]).includes('INSERT INTO safetrust.x402_settlements')
+    )
+    expect(String(insert?.[0])).toContain('user_id, proof_hash')
+    expect(insert?.[1]).toEqual([
+      settlementIdempotencyKey(PROOF, AMOUNT),
+      'booking_fee',
+      AMOUNT,
+      null,
+      null,
+      HOLD_ID,
+      'guest-1',
+      paymentProofHash(PROOF),
+    ])
+  })
+
+  it('hashes the raw payment header without the amount', () => {
+    expect(paymentProofHash(PROOF)).toMatch(/^[0-9a-f]{64}$/)
+    expect(paymentProofHash(PROOF)).not.toBe(settlementIdempotencyKey(PROOF, AMOUNT))
   })
 })

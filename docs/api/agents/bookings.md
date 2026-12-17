@@ -222,6 +222,48 @@ Content-Type: application/json
 
 ---
 
+### 3. Fee Settlement Status
+
+**`GET /api/v1/payments/settlements/:proof_hash`**
+
+Returns the settlement status of an x402 fee (hold or booking) that **the caller** paid, looked up by the hex SHA-256 of the raw payment header the client sent (`PAYMENT-SIGNATURE`, or `X-Payment` for legacy clients). An agent uses it to reconcile a fee whose paid request ended ambiguously (timeout or 5xx). The server's idempotency key also hashes the amount, so it is not used here.
+
+A fee paid by another user answers `404` exactly like an unknown hash, so one user can never read another user's payment.
+
+#### Headers
+```http
+Authorization: Bearer <firebase_session_id_token>
+```
+
+#### Responses
+
+**`200 OK`**
+```json
+{
+  "proof_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "purpose": "hold_fee",
+  "status": "settled",
+  "amount_usdc": "0.0100000",
+  "network": "stellar:testnet",
+  "tx_hash": "3a1f...",
+  "hold_id": "7f9c2a10-4b1d-4c3e-9a55-1c2d3e4f5a6b",
+  "reservation_id": null,
+  "updated_at": "2026-12-01T10:00:00.000Z"
+}
+```
+
+`status` is `pending` (settlement in flight), `settled`, or `failed`.
+
+**`400 Bad Request`** (`proof_hash` is not a 64-character hex digest)
+
+**`401 Unauthorized`** (Missing or invalid session Bearer token)
+
+**`404 Not Found`** (No settlement of this proof for the caller)
+
+Settlements recorded before migration `1796500000000_x402_settlement_owner` have no owner or proof hash and are never returned.
+
+---
+
 ## 🔄 Idempotency Guarantees
 
 - **Hold-to-Booking Idempotency**: If an agent retries `POST /api/v1/bookings` with the same `hold_id` (e.g., due to an HTTP client timeout), the backend detects that the hold has already been converted. It returns the existing `reservation_id`, `contract_id`, `deposit`, `asset`, and `unsigned_xdr` without deploying a second smart contract or charging a second deposit. Because the fee is only settled after this check, a converted hold is **not** charged the $0.10 booking fee again.

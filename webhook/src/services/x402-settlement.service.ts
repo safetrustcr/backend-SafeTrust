@@ -32,6 +32,11 @@ export interface X402SettlementInput {
    * persisted so a payment proof can never be reused for a different hold.
    */
   holdId?: string | null
+  /**
+   * User whose request pays this fee. Persisted so the payer, and only the
+   * payer, can read the settlement status by proof hash.
+   */
+  userId?: string | null
 }
 
 export interface X402SettlementReceipt {
@@ -66,6 +71,72 @@ export function settlementIdempotencyKey(
     .createHash('sha256')
     .update(`${amountUsdc.toFixed(2)}:${paymentHeader}`)
     .digest('hex')
+}
+
+/**
+ * Hash of the raw payment proof (the `PAYMENT-SIGNATURE` or `X-Payment` header
+ * value the client sent). Unlike the idempotency key it does not depend on the
+ * amount, so a client can compute it from the proof it signed.
+ */
+export function paymentProofHash(paymentHeader: string): string {
+  return crypto.createHash('sha256').update(paymentHeader).digest('hex')
+}
+
+export type FeeSettlementStatus = 'pending' | 'settled' | 'failed'
+
+export interface FeeSettlementStatusView {
+  proof_hash: string
+  purpose: string
+  status: FeeSettlementStatus
+  amount_usdc: string
+  network: string | null
+  tx_hash: string | null
+  hold_id: string | null
+  reservation_id: string | null
+  updated_at: string
+}
+
+/**
+ * Settlement status of a fee paid by `userId`, looked up by its proof hash.
+ * A row owned by anyone else is reported exactly like a missing row, so one
+ * user can never learn about another user's payment.
+ */
+export async function findFeeSettlementForUser(
+  proofHash: string,
+  userId: string
+): Promise<FeeSettlementStatusView | undefined> {
+  const result = await db.query<{
+    purpose: string
+    status: FeeSettlementStatus
+    amount_usdc: string
+    network: string | null
+    tx_hash: string | null
+    hold_id: string | null
+    reservation_id: string | null
+    updated_at: Date | string
+  }>(
+    `SELECT purpose, status, amount_usdc::text AS amount_usdc, network, tx_hash,
+            hold_id, reservation_id, updated_at
+       FROM safetrust.x402_settlements
+      WHERE proof_hash = $1
+        AND user_id = $2
+      ORDER BY updated_at DESC
+      LIMIT 1`,
+    [proofHash, userId]
+  )
+  const row = result.rows[0]
+  if (!row) return undefined
+  return {
+    proof_hash: proofHash,
+    purpose: row.purpose,
+    status: row.status,
+    amount_usdc: row.amount_usdc,
+    network: row.network,
+    tx_hash: row.tx_hash,
+    hold_id: row.hold_id,
+    reservation_id: row.reservation_id,
+    updated_at: new Date(row.updated_at).toISOString(),
+  }
 }
 
 async function findSettlement(
@@ -232,6 +303,7 @@ export async function settleBookingFee(
   const idempotencyKey = settlementIdempotencyKey(input.paymentHeader, input.amountUsdc)
   const purpose = input.purpose ?? 'booking_fee'
   const holdId = input.holdId ?? null
+  const proofHash = paymentProofHash(input.paymentHeader)
   const existing = await findSettlement(idempotencyKey)
 
   if (existing?.status === 'settled') {
@@ -271,6 +343,8 @@ export async function settleBookingFee(
               error = NULL,
               attempts = attempts + 1,
               hold_id = COALESCE($3, hold_id),
+              user_id = COALESCE(user_id, $4),
+              proof_hash = COALESCE(proof_hash, $5),
               claim_token = gen_random_uuid(),
               updated_at = NOW()
         WHERE idempotency_key = $1
@@ -278,7 +352,13 @@ export async function settleBookingFee(
           AND (status <> 'pending'
                OR updated_at <= NOW() - ($2 || ' milliseconds')::interval)
         RETURNING claim_token`,
-      [idempotencyKey, String(SETTLEMENT_PENDING_TIMEOUT_MS), holdId]
+      [
+        idempotencyKey,
+        String(SETTLEMENT_PENDING_TIMEOUT_MS),
+        holdId,
+        input.userId ?? null,
+        proofHash,
+      ]
     )
 
     if ((claimed.rowCount ?? 0) === 0) {
@@ -303,8 +383,9 @@ export async function settleBookingFee(
   } else {
     const inserted = await db.query<{ id: string; claim_token: string }>(
       `INSERT INTO safetrust.x402_settlements
-         (idempotency_key, purpose, amount_usdc, network, payer_address, hold_id, status, attempts)
-       VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1)
+         (idempotency_key, purpose, amount_usdc, network, payer_address, hold_id, status, attempts,
+          user_id, proof_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1, $7, $8)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id, claim_token`,
       [
@@ -314,6 +395,8 @@ export async function settleBookingFee(
         input.network ?? null,
         input.payer ?? null,
         holdId,
+        input.userId ?? null,
+        proofHash,
       ]
     )
     if ((inserted.rowCount ?? 0) === 0) {
