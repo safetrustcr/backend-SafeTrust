@@ -2,8 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-function walkMarkdownFiles(dir) {
-  const results = [];
+interface MarkdownLine {
+  lineNumber: number;
+  text: string;
+}
+
+interface MarkdownLink {
+  lineNumber: number;
+  target: string;
+}
+
+interface DocsCheckResult {
+  errors: string[];
+  indexableCount: number;
+  checkedCount: number;
+}
+
+function walkMarkdownFiles(dir: string): string[] {
+  const results: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -15,8 +31,8 @@ function walkMarkdownFiles(dir) {
   return results.sort();
 }
 
-export function stripFencedCodeBlocks(lines) {
-  const out = [];
+export function stripFencedCodeBlocks(lines: string[]): MarkdownLine[] {
+  const out: MarkdownLine[] = [];
   let inFence = false;
   let fenceChar = '';
   let fenceLength = 0;
@@ -56,7 +72,7 @@ export function stripFencedCodeBlocks(lines) {
   return out;
 }
 
-function normalizeLinkTarget(rawTarget) {
+function normalizeLinkTarget(rawTarget: string): string | null {
   let target = rawTarget.trim();
   if (target.startsWith('<') && target.endsWith('>')) {
     target = target.slice(1, -1).trim();
@@ -71,14 +87,14 @@ function normalizeLinkTarget(rawTarget) {
   return target;
 }
 
-function normalizeRefLabel(label) {
+function normalizeRefLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-export function extractMarkdownLinksFromText(raw) {
+export function extractMarkdownLinksFromText(raw: string): MarkdownLink[] {
   const lines = stripFencedCodeBlocks(raw.split(/\r?\n/));
-  const definitions = new Map();
-  const definitionLines = new Set();
+  const definitions = new Map<string, string | null>();
+  const definitionLines = new Set<number>();
   const defRegex = /^\s{0,3}\[([^\]]+)\]:\s*(<[^>\n]+>|\S+)(?:\s+.*)?$/;
 
   for (const { lineNumber, text } of lines) {
@@ -93,7 +109,7 @@ export function extractMarkdownLinksFromText(raw) {
     }
   }
 
-  const links = [];
+  const links: MarkdownLink[] = [];
   const inlineRegex = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g;
   const fullRefRegex = /(?<!!)\[[^\]]*\]\[([^\]]+)\]/g;
   const collapsedRefRegex = /(?<!!)\[([^\]]+)\]\[\]/g;
@@ -104,7 +120,7 @@ export function extractMarkdownLinksFromText(raw) {
     // Strip inline code spans so example markdown syntax doesn't trigger link errors.
     const withoutInlineCode = text.replace(/`[^`]*`/g, '');
 
-    let match;
+    let match: RegExpExecArray | null;
     while ((match = inlineRegex.exec(withoutInlineCode)) !== null) {
       const target = normalizeLinkTarget(match[1]);
       if (target) links.push({ lineNumber, target });
@@ -137,12 +153,12 @@ export function extractMarkdownLinksFromText(raw) {
   return links;
 }
 
-export function extractMarkdownLinks(filePath) {
+export function extractMarkdownLinks(filePath: string): MarkdownLink[] {
   const raw = fs.readFileSync(filePath, 'utf8');
   return extractMarkdownLinksFromText(raw);
 }
 
-function resolveLinkTarget(repoRoot, sourceFile, rawTarget) {
+function resolveLinkTarget(repoRoot: string, sourceFile: string, rawTarget: string): string | null {
   const cleanTarget = rawTarget.split('#')[0].split('?')[0];
   if (!cleanTarget) return null;
   if (cleanTarget.startsWith('/')) {
@@ -151,10 +167,10 @@ function resolveLinkTarget(repoRoot, sourceFile, rawTarget) {
   return path.resolve(path.dirname(sourceFile), cleanTarget);
 }
 
-export function runDocsCheck(repoRoot = process.cwd()) {
+export function runDocsCheck(repoRoot: string = process.cwd()): DocsCheckResult {
   const docsDir = path.join(repoRoot, 'docs');
   const docsReadmePath = path.join(docsDir, 'README.md');
-  const errors = [];
+  const errors: string[] = [];
   const allDocFiles = walkMarkdownFiles(docsDir);
   const indexableDocs = allDocFiles.filter(
     (file) => path.resolve(file) !== path.resolve(docsReadmePath),
@@ -164,7 +180,7 @@ export function runDocsCheck(repoRoot = process.cwd()) {
     errors.push('Missing docs/README.md index file.');
   } else {
     const indexLinks = extractMarkdownLinks(docsReadmePath);
-    const indexedPaths = new Set();
+    const indexedPaths = new Set<string>();
     for (const { target } of indexLinks) {
       const resolved = resolveLinkTarget(repoRoot, docsReadmePath, target);
       if (resolved) indexedPaths.add(resolved);
@@ -196,7 +212,7 @@ export function runDocsCheck(repoRoot = process.cwd()) {
   return { errors, indexableCount: indexableDocs.length, checkedCount: filesToCheckLinks.length };
 }
 
-function main() {
+function main(): void {
   const { errors, indexableCount, checkedCount } = runDocsCheck();
   if (errors.length > 0) {
     console.error('Documentation check failed:');
