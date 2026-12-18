@@ -64,8 +64,17 @@ const explorer = (hash: string) => `https://stellar.expert/explorer/testnet/tx/$
 const log = (step: string, detail: Record<string, unknown> = {}) =>
   console.log(JSON.stringify({ step, ...detail }, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)))
 
-/** Errors this script raises itself: their messages are safe to print. */
-class E2EError extends Error {}
+/**
+ * Errors this script raises itself. The message is printed where it is raised,
+ * from values the script built; the final handler never logs a caught error,
+ * because errors from pg or the SDK can carry the database URL.
+ */
+class E2EError extends Error {
+  constructor(message: string) {
+    super(message)
+    console.error(message)
+  }
+}
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new E2EError(`CHECK FAILED: ${message}`)
@@ -338,13 +347,7 @@ async function main(): Promise<void> {
   log('PASS', { fundingTx: funding.hash, closingTx: outcome.hash, paidRequests: totals.count })
 }
 
-main().catch((error) => {
-  // Only this script's own messages are printed: errors from pg or the SDK can
-  // carry the database URL or other environment values.
-  if (error instanceof E2EError) console.error(error.message)
-  else {
-    const code = (error as { code?: unknown } | null)?.code
-    console.error(`E2E failed with ${error instanceof Error ? error.name : typeof error}${typeof code === "string" ? ` (${code})` : ""}`)
-  }
+main().catch(() => {
+  console.error('E2E FAILED: see the last step logged above.')
   process.exit(1)
 })
