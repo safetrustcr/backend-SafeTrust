@@ -764,11 +764,30 @@ export class SafeTrustApiClient {
       );
     }
 
-    // The server's quote for this stay, if one is known.
-    const knownServerDeposit = (): number | undefined =>
-      getMatchingHold()?.depositUsdc ?? this.availabilityByStay.get(stayKey)?.depositUsdc;
+    // The server's quote for this stay, if one is known. Once refreshed
+    // below, the current availability quote wins over an older hold or search
+    // quote, since the booking route recomputes the deposit itself.
+    let refreshedQuote = false;
+    const knownServerDeposit = (): number | undefined => {
+      const cached = this.availabilityByStay.get(stayKey)?.depositUsdc;
+      return refreshedQuote
+        ? (cached ?? getMatchingHold()?.depositUsdc)
+        : (getMatchingHold()?.depositUsdc ?? cached);
+    };
+    const exceedsDepositCap = (amount: number): boolean => {
+      try {
+        this.ledger.verifyDepositLimit(amount);
+        return false;
+      } catch (err) {
+        if (err instanceof SpendingLimitError) return true;
+        throw err;
+      }
+    };
 
-    if (knownServerDeposit() === undefined) {
+    // Refresh the quote when none is known, and before refusing on a cached
+    // one: the host may have lowered the deposit since it was quoted.
+    const cachedDeposit = knownServerDeposit();
+    if (cachedDeposit === undefined || exceedsDepositCap(cachedDeposit)) {
       try {
         await this.checkAvailability({
           propertyId: params.propertyId,
@@ -776,6 +795,7 @@ export class SafeTrustApiClient {
           checkOut: params.checkOut,
           guests: params.guests,
         });
+        refreshedQuote = true;
       } catch {
         // The booking route quotes the deposit itself; the check on its
         // returned `deposit` below still refuses an over-limit booking.

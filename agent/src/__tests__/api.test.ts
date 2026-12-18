@@ -291,6 +291,51 @@ describe('SafeTrustApiClient contract with the webhook', () => {
     await client.close();
   });
 
+  it('refreshes a search quote before refusing a booking on the deposit cap', async () => {
+    const kp = Keypair.random();
+    const contractId = StrKey.encodeContract(Buffer.alloc(32, 74));
+    let currentDeposit = '60.00';
+    const calls: string[] = [];
+    const api = new SafeTrustApiClient({
+      baseUrl: BASE_URL,
+      ledger: makeLedger(),
+      secretKey: kp.secret(),
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch: async (input) => {
+        const url = new URL(urlOf(input));
+        calls.push(url.pathname);
+        if (url.pathname === '/api/v1/properties/search') {
+          return jsonResponse(searchBody([{ id: 'p1', name: 'Villa', deposit: currentDeposit }]));
+        }
+        if (url.pathname.endsWith('/availability')) {
+          return jsonResponse(availabilityBody({ propertyId: 'p1', deposit: currentDeposit }));
+        }
+        if (url.pathname === '/api/v1/bookings') {
+          return jsonResponse(
+            bookingBody({ reservationId: 'res_fresh', contractId, deposit: currentDeposit, unsignedXdr: 'AAAA' }),
+            201
+          );
+        }
+        return jsonResponse({ error: 'unexpected' }, 404);
+      },
+    });
+    const stay = { propertyId: 'p1', checkIn: '2026-12-15', checkOut: '2026-12-18', guests: 2 };
+
+    // Searched at 60 USDC, over the 50 USDC cap.
+    await api.searchProperties({ checkIn: stay.checkIn, checkOut: stay.checkOut, guests: stay.guests });
+
+    // Still 60 when re-quoted: refused before the paid route is called.
+    await expect(api.createBooking(stay)).rejects.toThrow(SpendingLimitError);
+    expect(calls).toEqual(['/api/v1/properties/search', '/api/v1/properties/p1/availability']);
+
+    // The host lowers it to 45: the booking goes through on the current quote.
+    currentDeposit = '45.00';
+    calls.length = 0;
+    const booking = await api.createBooking(stay);
+    expect(booking.depositUsdc).toBe(45);
+    expect(calls).toEqual(['/api/v1/properties/p1/availability', '/api/v1/bookings']);
+  });
+
   it('reports a deposit accepted with 202 as submitted, pending confirmation', async () => {
     const contractId = StrKey.encodeContract(Buffer.alloc(32, 72));
     const api = new SafeTrustApiClient({
