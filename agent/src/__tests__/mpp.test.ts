@@ -500,34 +500,16 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
 
   it('returns the same hold_dates data through SafeTrustApiClient under both x402 and MPP', async () => {
     const kp = Keypair.random();
+    // Shape of POST /api/v1/bookings/hold (webhook hold.handler.ts).
     const holdPayload = {
       hold_id: 'hold_dual_001',
-      property_name: 'Casa Tamarindo',
       expires_at: '2026-06-01T12:15:00.000Z',
-      held_until: '12:15',
-      total_usdc: 150,
-      deposit_usdc: 45,
+      quote: { total: '150.00', deposit: '45.00', asset: 'USDC' },
     };
 
     const makeAuthAndPaidFetch = (protocol: 'x402' | 'mpp'): typeof globalThis.fetch =>
       jest.fn(async (input) => {
         const req = input instanceof Request ? input : new Request(input);
-        if (req.url.endsWith('/api/auth/wallet-challenge/challenge')) {
-          return new Response(
-            JSON.stringify({
-              challengeId: 'ch1',
-              challenge: 'sign-me',
-              expiresAt: '2026-06-01T13:00:00.000Z',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (req.url.endsWith('/api/auth/wallet-challenge/verify')) {
-          return new Response(JSON.stringify({ token: 'tok_1' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
 
         if (protocol === 'x402') {
           if (req.headers.get('PAYMENT-SIGNATURE') || req.headers.get('X-Payment')) {
@@ -581,6 +563,7 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
       baseUrl: 'http://localhost:3001',
       ledger: ledgerX402,
       secretKey: kp.secret(),
+      sessionToken: 'firebase_id_token',
       baseFetch: x402Base,
       paymentProtocol: 'x402',
       paymentFetch: createPaymentFetch({
@@ -603,6 +586,7 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
       baseUrl: 'http://localhost:3001',
       ledger: ledgerMpp,
       secretKey: kp.secret(),
+      sessionToken: 'firebase_id_token',
       baseFetch: mppBase,
       paymentProtocol: 'mpp',
       paymentFetch: createMppPaymentFetch({

@@ -766,6 +766,23 @@ describe('Confirmation Service - Issue #660', () => {
       expect(result.valid).toBe(true)
     })
 
+    it('accepts the fund_escrow deposit the booking route issues for the fund action', () => {
+      const { xdr, keypair } = buildValidTx({ funcName: 'fund_escrow', contractId: CONTRACT_ID })
+      const result = validateSignedXdr(xdr, 'testnet', CONTRACT_ID, 'fund', [keypair.publicKey()])
+      expect(result).toEqual({ valid: true, sourceAccount: keypair.publicKey() })
+    })
+
+    it('still binds a fund_escrow deposit to its contract and action', () => {
+      const { xdr } = buildValidTx({ funcName: 'fund_escrow', contractId: CONTRACT_ID })
+      const OTHER_CONTRACT = 'CBIELTK6YBZJU5UP2WWQEUCYJLPU6QXN54EXSKRMGQGELN7B57H7W5S3'
+      expect(validateSignedXdr(xdr, 'testnet', OTHER_CONTRACT, 'fund').error).toContain(
+        'Contract address mismatch'
+      )
+      expect(validateSignedXdr(xdr, 'testnet', CONTRACT_ID, 'deploy').error).toContain(
+        'Action mismatch'
+      )
+    })
+
     it('rejects unauthorized contract function invocation', () => {
       const { xdr } = buildValidTx({ funcName: 'unauthorized_dangerous_fn', contractId: CONTRACT_ID })
       const result = validateSignedXdr(xdr, 'testnet', CONTRACT_ID, 'fund')
