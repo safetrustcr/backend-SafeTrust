@@ -10,9 +10,10 @@
  */
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { Keypair } from '@stellar/stellar-sdk';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { SafeTrustApiClient } from '../api';
+import { buildUnsignedFundEscrowXdr, verifyAndSignDeposit } from '../deposit';
 import {
   SpendingLedger,
   SpendingLimitError,
@@ -344,6 +345,7 @@ jest.mock(
 );
 
 const mockStellarSubmission = jest.fn();
+const CONFIRMATION_SERVICE = '../../../webhook/src/services/confirmation.service';
 jest.mock('../../../webhook/src/services/confirmation.service', () => ({
   ...jest.requireActual('../../../webhook/src/services/confirmation.service'),
   processHelperSubmission: (params: unknown) => mockStellarSubmission(params),
@@ -563,6 +565,67 @@ describe('agent client against the real webhook routes', () => {
     expect(funded).toMatchObject({ status: 'funded', depositFunded: true });
     expect(api.getBooking(booking.bookingId)?.status).toBe('funded');
     expect(keypair.publicKey()).toMatch(/^G/);
+  });
+
+  it('passes one signed deposit XDR through the agent check and the real submit validation', async () => {
+    const { api, ledger, keypair } = makeAgent('alice');
+    const hold = await api.holdDates({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 });
+    const booking = await api.createBooking({
+      propertyId: VILLA_ID,
+      checkIn: CHECK_IN,
+      checkOut: CHECK_OUT,
+      guests: 2,
+      holdId: hold.holdId,
+    });
+
+    // Trustless Work test mode issues a synthetic contract id; give the escrow
+    // a real one so a real fund_escrow transaction can target it.
+    const contractId = StrKey.encodeContract(randomBytes(32));
+    const escrow = [...mockDb.escrows.values()].find((e) => e.contract_id === booking.contractId)!;
+    escrow.contract_id = contractId;
+
+    // The agent's own check: fund_escrow on this contract for the exact deposit.
+    const signed = verifyAndSignDeposit({
+      bookingId: booking.bookingId,
+      unsignedXdr: buildUnsignedFundEscrowXdr({
+        contractId,
+        signerPublicKey: keypair.publicKey(),
+        amountUsdc: booking.depositUsdc,
+        network: 'testnet',
+      }),
+      expectedContractId: contractId,
+      expectedAmountUsdc: booking.depositUsdc,
+      network: 'testnet',
+      expectedAssetContract: TESTNET_USDC,
+      secretKey: keypair.secret(),
+      ledger,
+      humanConfirmed: true,
+    });
+
+    // The webhook's own check, run on exactly what the submit route hands to
+    // Stellar submission; only the network round trip is faked.
+    const { validateSignedXdr } = jest.requireActual(CONFIRMATION_SERVICE);
+    const checks: Array<{ valid: boolean; error?: string }> = [];
+    mockStellarSubmission.mockImplementationOnce(async (p: any) => {
+      const check = validateSignedXdr(p.signedXdr, p.network, p.escrowId, p.action, p.expectedSourceAccounts);
+      checks.push(check);
+      return check.valid
+        ? { success: true, stage: 'confirmed', txHash: signed.txHash, escrowId: p.escrowId, action: p.action, network: p.network }
+        : { success: false, stage: 'xdr_issued', txHash: '', escrowId: p.escrowId, action: p.action, network: p.network, error: check.error };
+    });
+
+    const submitted = await api.submitSignedDeposit({
+      bookingId: booking.bookingId,
+      contractId,
+      signedXdr: signed.signedXdr,
+      txHash: signed.txHash,
+      amountUsdc: signed.amountUsdc,
+    });
+    expect(checks).toEqual([{ valid: true, sourceAccount: keypair.publicKey() }]);
+    expect(mockStellarSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ escrowId: contractId, action: 'fund' })
+    );
+    expect(submitted).toMatchObject({ confirmation: 'confirmed', txHash: signed.txHash });
   });
 
   it('shows an unavailable property as unavailable', async () => {
