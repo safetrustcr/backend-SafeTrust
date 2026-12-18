@@ -51,6 +51,8 @@ const mockDb = {
   escrows: new Map<string, Row>(),
   settlements: new Map<string, Row>(),
   wallets: new Map<string, string>(),
+  /** Hold activations to fail before one succeeds (a lost DB write). */
+  failActivations: 0,
   unhandled: [] as string[],
 };
 
@@ -169,6 +171,10 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
     return rows([hold]);
   }
   if (sql.startsWith("update safetrust.booking_holds set status = 'active'")) {
+    if (mockDb.failActivations > 0) {
+      mockDb.failActivations -= 1;
+      throw new Error('connection terminated');
+    }
     const hold = mockDb.holds.get(params[0]);
     if (!hold || hold.status !== 'pending_payment') return count(0);
     hold.status = 'active';
@@ -399,6 +405,7 @@ function makeAgent(uid: string, keypair = Keypair.random()) {
         }),
       },
       confirmSettlement: (proofHash) => api.getCompletedFeeSettlementStatus(proofHash),
+      resumeDelayMs: 0,
     }),
   });
   return { api, ledger, keypair };
@@ -456,6 +463,7 @@ beforeEach(() => {
   mockDb.settlements.clear();
   mockDb.wallets.clear();
   mockDb.unhandled.length = 0;
+  mockDb.failActivations = 0;
   mockDb.wallets.set(OWNER_ID, OWNER_WALLET);
   mockStellarSubmission.mockReset();
   mockFacilitatorSettle.mockReset();
@@ -707,6 +715,29 @@ describe('agent client against the real webhook routes', () => {
     expect(ledger.getFeesSpentUsdc()).toBe(0.11);
     expect(ledger.getFeesReservedUsdc()).toBe(0);
     expect(ledger.getSummary().paidCalls).toHaveLength(2);
+  });
+
+  it('resumes a paid hold whose activation is pending with the same payment', async () => {
+    const { api, ledger } = makeAgent('alice');
+    // Every in-request activation attempt fails; the hold fee has settled.
+    mockDb.failActivations = 3;
+    const payments: string[] = [];
+    mockFacilitatorSettle.mockImplementation(async (header: string) => {
+      payments.push(header);
+      return settledByFacilitator();
+    });
+
+    const hold = await api.holdDates({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 });
+
+    expect(mockDb.holds.size).toBe(1);
+    expect(mockDb.holds.get(hold.holdId)?.status).toBe('active');
+    expect(payments).toHaveLength(1);
+    expect([...mockDb.settlements.values()].map((s) => [s.status, s.hold_id])).toEqual([
+      ['settled', hold.holdId],
+    ]);
+    expect(hold.feePaidUsdc).toBe(0.01);
+    expect(ledger.getFeesSpentUsdc()).toBe(0.01);
+    expect(ledger.getFeesReservedUsdc()).toBe(0);
   });
 
   it('shows an unavailable property as unavailable', async () => {

@@ -1063,6 +1063,38 @@ export interface CreateX402FetchOptions {
    * Without it, a 2xx paid retry commits the fee.
    */
   confirmSettlement?: (proofHash: string) => Promise<FeeSettlementStatus>;
+  /**
+   * How many times a paid request answered `503 hold_activation_pending` is
+   * sent again with the same payment header (default 3). SafeTrust settled the
+   * fee but has not activated the hold; the same proof resumes that paid hold
+   * without a second payment.
+   */
+  resumeRetries?: number;
+  /** Wait before each resume, in ms (default: the Retry-After header, at most 10 s). */
+  resumeDelayMs?: number;
+}
+
+/** Error code SafeTrust returns when a paid hold settled but is not active yet. */
+export const HOLD_ACTIVATION_PENDING_CODE = 'hold_activation_pending';
+const DEFAULT_RESUME_RETRIES = 3;
+const MAX_RESUME_DELAY_MS = 10_000;
+
+async function isResumablePaidResponse(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  try {
+    const body = (await response.clone().json()) as { code?: unknown };
+    return body?.code === HOLD_ACTIVATION_PENDING_CODE;
+  } catch {
+    return false;
+  }
+}
+
+function resumeDelayFor(response: Response, override?: number): number {
+  if (override !== undefined) return Math.max(0, override);
+  const seconds = Number(response.headers.get('Retry-After'));
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(seconds * 1000, MAX_RESUME_DELAY_MS)
+    : 1000;
 }
 
 const responsePaymentRecords = new WeakMap<Response, PaidCallRecord>();
@@ -1431,7 +1463,23 @@ export function createPaymentFetch(
         }
       }
 
-      const response = await baseFetch(req);
+      let response: Response;
+      if (isPaidRetry) {
+        // A settled fee whose hold is not active yet is resumed by sending the
+        // same request with the same payment header: SafeTrust reuses the
+        // settled receipt, so this never creates a second payment.
+        response = await baseFetch(req.clone());
+        const retries = options.resumeRetries ?? DEFAULT_RESUME_RETRIES;
+        for (let attempt = 0; attempt < retries && (await isResumablePaidResponse(response)); attempt++) {
+          const delayMs = resumeDelayFor(response, options.resumeDelayMs);
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+          response = await baseFetch(req.clone());
+        }
+      } else {
+        response = await baseFetch(req);
+      }
 
       if (isPaidRetry && callReservation) {
         if (response.ok) {
