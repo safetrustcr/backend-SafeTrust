@@ -7,6 +7,7 @@ import {
   getX402Engine,
   X402SettlementResult,
 } from '../middleware/x402-payment.middleware'
+import { formatUsdcAmount } from '../config/x402'
 import {
   ConflictError,
   PaymentRequiredError,
@@ -70,7 +71,7 @@ export function settlementIdempotencyKey(
 ): string {
   return crypto
     .createHash('sha256')
-    .update(`${amountUsdc.toFixed(2)}:${paymentHeader}`)
+    .update(`${formatUsdcAmount(amountUsdc)}:${paymentHeader}`)
     .digest('hex')
 }
 

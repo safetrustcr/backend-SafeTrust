@@ -4,6 +4,7 @@ import type {
   PaymentRequirements,
 } from '@x402/core/types'
 import {
+  formatUsdcAmount,
   getActiveX402ResourceServer,
   getX402Config,
   resolveStellarNetwork,
@@ -79,7 +80,7 @@ async function requirementsFor(amountUsdc: number): Promise<PaymentRequirements[
       {
         scheme: 'exact',
         payTo: config.payTo,
-        price: `$${amountUsdc.toFixed(2)}`,
+        price: `$${formatUsdcAmount(amountUsdc)}`,
         network: config.network,
       },
     ],
