@@ -1,0 +1,82 @@
+name: mpp store ci
+
+on:
+  push:
+    paths:
+      - 'x402/mpp-store-postgres/**'
+      - 'migrations/safetrust/1796500000000_mpp_postgres_store/**'
+      - '.github/workflows/mpp-store-ci.yml'
+  pull_request:
+    paths:
+      - 'x402/mpp-store-postgres/**'
+      - 'migrations/safetrust/1796500000000_mpp_postgres_store/**'
+      - '.github/workflows/mpp-store-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  mpp-store-checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - '5432:5432'
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGPASSWORD: postgres
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      MPP_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: x402/mpp-store-postgres/package-lock.json
+
+      # The migration grants to `mpp` and revokes from `hasura` when it exists,
+      # so create the Hasura role first to exercise that branch.
+      - name: Create roles the migration expects
+        run: psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE hasura LOGIN;'
+
+      - name: Apply migration
+        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796500000000_mpp_postgres_store/up.sql
+
+      - name: Roll the migration back
+        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796500000000_mpp_postgres_store/down.sql
+
+      - name: Re-apply migration (must be idempotent)
+        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796500000000_mpp_postgres_store/up.sql
+
+      - name: Install
+        working-directory: x402/mpp-store-postgres
+        run: npm ci
+
+      - name: Type-check
+        working-directory: x402/mpp-store-postgres
+        run: npm run type-check
+
+      - name: Unit tests
+        working-directory: x402/mpp-store-postgres
+        run: npm test
+
+      - name: Integration tests
+        working-directory: x402/mpp-store-postgres
+        run: npm run test:integration
