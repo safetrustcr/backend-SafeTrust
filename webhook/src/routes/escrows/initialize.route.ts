@@ -36,28 +36,31 @@ export function buildPaymentMiddleware(): RequestHandler {
         ],
         description: 'SafeTrust escrow initialization fee',
         mimeType: 'application/json',
-        unpaidResponseBody: () => ({
-          contentType: 'application/json',
-          body: {
-            error: 'Payment Required',
-            x402Version: 2,
-            accepts: [
+        unpaidResponseBody: async () => {
+          const requirements = await server.buildPaymentRequirementsFromOptions(
+            [
               {
                 scheme: 'exact',
+                price: config.price,
                 network: config.network,
-                asset: {
-                  code: 'USDC',
-                  contract:
-                    config.network === 'stellar:pubnet'
-                      ? 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
-                      : 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
-                },
-                facilitator_url: config.facilitatorUrl,
-                pay_to: config.payTo,
+                payTo: config.payTo,
               },
             ],
-          },
-        }),
+            {}
+          )
+          return {
+            contentType: 'application/json',
+            body: server.createPaymentRequiredResponse(
+              requirements,
+              {
+                url: '/api/escrows/initialize',
+                description: 'SafeTrust escrow initialization fee',
+                mimeType: 'application/json',
+              },
+              'Payment Required'
+            ),
+          }
+        },
       },
     },
     server,

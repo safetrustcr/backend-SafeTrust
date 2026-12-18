@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   SpendingLedger,
   SpendingLimitError,
+  createMppPaymentFetch,
   createPaymentFetch,
   getPaymentRecordForResponse,
   isExact7DecimalAmount,
@@ -10,6 +11,7 @@ import {
   type FeeSettlementResolver,
   type FeeSettlementStatus,
   type PaymentFetchInit,
+  type PaymentProtocol,
   type ReconcileFeeReservationResult,
   type StellarNetworkName,
 } from './payments';
@@ -385,8 +387,12 @@ export interface SafeTrustApiClientOptions {
    * (default: SAFETRUST_API_TOKEN). Every `/api` route requires it.
    */
   sessionToken?: string;
-  /** Optional custom settlement query callback for reconciling pending x402 fee reservations */
+  /** Optional custom settlement query callback for reconciling pending x402/MPP fee reservations */
   queryFeeSettlement?: FeeSettlementResolver;
+  /** Payment protocol for paid endpoints ('x402' default or 'mpp') */
+  paymentProtocol?: PaymentProtocol;
+  /** Optional Soroban RPC URL override for MPP/x402 clients */
+  stellarRpcUrl?: string;
 }
 
 function formatTimeHHMM(isoString: string): string {
@@ -433,6 +439,7 @@ export class SafeTrustApiClient {
   private readonly ledger: SpendingLedger;
   private readonly keypair: Keypair;
   private readonly baseFetch: typeof globalThis.fetch;
+  private readonly paymentProtocol: PaymentProtocol;
   private readonly payFetch: (input: Parameters<typeof globalThis.fetch>[0], init?: PaymentFetchInit) => Promise<Response>;
   private readonly sessionToken: string | null;
 
@@ -463,15 +470,30 @@ export class SafeTrustApiClient {
     const token = (options.sessionToken ?? process.env.SAFETRUST_API_TOKEN ?? '').trim();
     this.sessionToken = token.length > 0 ? token : null;
     this.queryFeeSettlement = options.queryFeeSettlement;
+    this.paymentProtocol =
+      options.paymentProtocol ?? this.ledger.getConfig().paymentProtocol;
 
-    this.payFetch =
-      options.paymentFetch ??
-      createPaymentFetch({
+    if (options.paymentFetch) {
+      this.payFetch = options.paymentFetch;
+    } else if (this.paymentProtocol === 'mpp') {
+      this.payFetch = createMppPaymentFetch({
+        baseFetch: this.baseFetch,
+        ledger: this.ledger,
+        secretKey: options.secretKey.trim(),
+        rpcUrl: options.stellarRpcUrl ?? process.env.STELLAR_RPC_URL,
+      });
+    } else {
+      this.payFetch = createPaymentFetch({
         baseFetch: this.baseFetch,
         ledger: this.ledger,
         signerOrSecret: options.secretKey.trim(),
         confirmSettlement: (proofHash) => this.getCompletedFeeSettlementStatus(proofHash),
       });
+    }
+  }
+
+  public getPaymentProtocol(): PaymentProtocol {
+    return this.paymentProtocol;
   }
 
   public getWalletPublicKey(): string {

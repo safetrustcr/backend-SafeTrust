@@ -65,6 +65,7 @@ When a paid x402 call ends ambiguously, the fee stays reserved in the session le
 | :--- | :--- | :--- |
 | `STELLAR_SECRET_KEY` | Stellar secret key (`S...`) for the user's wallet | **Required** |
 | `STELLAR_NETWORK` | `testnet` or `mainnet` | `testnet` |
+| `AGENT_PAYMENT_PROTOCOL` | Payment protocol for paid endpoints: `x402` or `mpp` | `x402` |
 | `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3000` |
 | `SAFETRUST_API_TOKEN` | Firebase ID token of the SafeTrust account the agent books for | **Required** |
 | `SAFETRUST_PLATFORM_WALLET` | Expected SafeTrust `payTo` address for x402 fees | Testnet platform wallet |
@@ -89,9 +90,16 @@ When a paid x402 call ends ambiguously, the fee stays reserved in the session le
 
 ## Build & Test
 
+Install and build the isolated MPP client package first, then build and test the agent:
+
 ```bash
 (cd webhook && npm ci --ignore-scripts)   # needed by the contract test
-cd agent
+
+cd x402/mpp
+npm install
+npm run build
+
+cd ../../agent
 npm install
 npm run build
 npm run type-check
@@ -105,7 +113,7 @@ npm run demo:testnet
 
 ## Setup with Claude Desktop / Claude Code
 
-First build the package (`cd agent && npm install && npm run build`), then add the server to your MCP configuration.
+First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../../agent && npm install && npm run build`), then add the server to your MCP configuration.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 ```json

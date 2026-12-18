@@ -138,16 +138,27 @@ The booking fee must be **settled**, not merely verified, before the reservation
 }
 ```
 
-> Missing/invalid payment proof returns the challenge below:
+> Missing/invalid payment proof returns the standard x402 v2 challenge below (also base64-encoded in the `PAYMENT-REQUIRED` header):
 ```json
 {
-  "error": "Payment Required",
   "x402Version": 2,
+  "error": "Payment Required",
+  "resource": {
+    "url": "https://api.safetrust.example/api/v1/bookings",
+    "description": "SafeTrust x402 payment ($0.10 USDC)",
+    "mimeType": "application/json"
+  },
   "accepts": [
     {
-      "maxAmountRequired": 0.10,
+      "scheme": "exact",
       "network": "stellar:testnet",
-      "recipient": "GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM"
+      "amount": "1000000",
+      "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "payTo": "GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM",
+      "maxTimeoutSeconds": 300,
+      "extra": {
+        "areFeesSponsored": true
+      }
     }
   ]
 }
@@ -262,7 +273,7 @@ Authorization: Bearer <firebase_session_id_token>
 
 **`404 Not Found`** (No settlement of this proof for the caller)
 
-Settlements recorded before migration `1796500000000_x402_settlement_owner` have no owner or proof hash and are never returned.
+Settlements recorded before migration `1796600000000_x402_settlement_owner` have no owner or proof hash and are never returned.
 
 ---
 
@@ -271,3 +282,13 @@ Settlements recorded before migration `1796500000000_x402_settlement_owner` have
 - **Hold-to-Booking Idempotency**: If an agent retries `POST /api/v1/bookings` with the same `hold_id` (e.g., due to an HTTP client timeout), the backend detects that the hold has already been converted. It returns the existing `reservation_id`, `contract_id`, `deposit`, `asset`, and `unsigned_xdr` without deploying a second smart contract or charging a second deposit. Because the fee is only settled after this check, a converted hold is **not** charged the $0.10 booking fee again.
 - **Booking Fee Settlement Idempotency**: Settlement receipts are persisted in `safetrust.x402_settlements`, keyed by a hash of the `X-Payment` header. Retrying with the same payment proof reuses the confirmed settlement (including its transaction hash) instead of settling a second time. A still-in-flight settlement for the same proof returns `409 Conflict` / `settlement_pending`.
 - **Transaction Submission Deduplication**: Transaction submissions via `POST /api/v1/bookings/:id/submit` are recorded in `safetrust.escrow_confirmation_retries` with a unique constraint on `(tx_hash, escrow_action)`. Re-submitting the same signed XDR produces zero duplicate on-chain executions.
+
+
+## Booking origin metadata
+
+Holds and reservations record the authenticated origin in the database:
+
+- `created_via` is `agent` for a verified agent session and `web` for a regular user session.
+- `agent_wallet` stores the wallet from the verified agent session token. It is `NULL` for web sessions.
+- These values are derived exclusively from verified authentication context. Client-supplied `created_via` or `agent_wallet` body fields are ignored.
+- When an active hold is converted, its origin metadata is copied to the reservation so the original creator remains auditable.

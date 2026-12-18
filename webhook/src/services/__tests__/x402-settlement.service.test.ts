@@ -41,7 +41,6 @@ describe('x402 settlement service', () => {
     setX402Engine({
       validateX402Payment: () => JSON.stringify({ is_valid: true }),
       settleX402Payment: (...args: unknown[]) => mockSettleX402Payment(...args),
-      buildPaymentRequirement: () => JSON.stringify({}),
     })
     mockSettleX402Payment.mockResolvedValue({
       settled: true,

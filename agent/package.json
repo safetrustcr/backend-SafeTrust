@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@safetrust/mpp": "file:../x402/mpp",
     "@stellar/stellar-sdk": "^17.4.0",
     "@x402/fetch": "^2.32.0",
     "@x402/stellar": "^2.32.0",

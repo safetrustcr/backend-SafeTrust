@@ -60,7 +60,7 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     mockBindSettlementToReservation.mockResolvedValue(undefined)
     mockFindSettledBookingFee.mockResolvedValue(undefined)
     process.env.X402_ENABLED = 'true'
-    process.env.SAFETRUST_PLATFORM_WALLET = 'GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM'
+    process.env.SAFETRUST_PLATFORM_WALLET = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
     setX402Engine({
       validateX402Payment: () =>
         JSON.stringify({
@@ -69,8 +69,6 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
           amount_usdc: 0.10,
           network: 'stellar:testnet',
         }),
-      buildPaymentRequirement: (amount: number) =>
-        JSON.stringify({ maxAmountRequired: amount, network: 'stellar:testnet' }),
     })
   })
 
@@ -86,7 +84,14 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
       .send({ hold_id: HOLD_ID })
 
     expect(res.status).toBe(402)
-    expect(res.body.accepts[0].maxAmountRequired).toBe(0.10)
+    expect(res.body.x402Version).toBe(2)
+    expect(res.body.accepts[0].amount).toBe('1000000')
+    expect(res.body.accepts[0].payTo).toBe(
+      'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
+    )
+    expect(res.body.accepts[0].asset).toBe(
+      'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'
+    )
     // The v2 challenge travels in PAYMENT-REQUIRED alongside the body.
     expect(res.headers['payment-required']).toEqual(expect.any(String))
   })

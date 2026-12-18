@@ -20,6 +20,7 @@ import {
   usdcToAtomic,
   type AgentSpendingConfig,
   type FeeSettlementResolver,
+  type PaymentProtocol,
 } from './payments';
 
 export interface PendingDepositConfirmation {
@@ -65,9 +66,11 @@ export interface CreateBookingAgentServerOptions {
    */
   allowFallbackConfirmation?: boolean;
   /**
-   * Optional custom settlement query callback for reconciling pending x402 fee reservations.
+   * Optional custom settlement query callback for reconciling pending x402/MPP fee reservations.
    */
   queryFeeSettlement?: FeeSettlementResolver;
+  /** Optional payment protocol override ('x402' default or 'mpp'). */
+  paymentProtocol?: PaymentProtocol;
 }
 
 export interface BookingAgentContext {
@@ -114,6 +117,7 @@ function formatToolError(err: unknown, secretKey: string) {
   };
   if (err instanceof PendingPaymentSettlementError) {
     payload.reservation_id = err.reservationId;
+    payload.protocol = err.protocol;
   }
 
   return formatToolResult(payload, secretKey, true);
@@ -137,7 +141,10 @@ export function createBookingAgentServer(
     );
   }
 
-  const spendingConfig = options.spendingConfig ?? loadSpendingConfigFromEnv();
+  const baseSpendingConfig = options.spendingConfig ?? loadSpendingConfigFromEnv();
+  const spendingConfig: AgentSpendingConfig = options.paymentProtocol
+    ? { ...baseSpendingConfig, paymentProtocol: options.paymentProtocol }
+    : baseSpendingConfig;
   const ledger = options.ledger ?? new SpendingLedger(spendingConfig);
   const api =
     options.apiClient ??
@@ -148,6 +155,7 @@ export function createBookingAgentServer(
       baseFetch: options.baseFetch,
       sessionToken: options.sessionToken,
       queryFeeSettlement: options.queryFeeSettlement,
+      paymentProtocol: options.paymentProtocol ?? ledger.getConfig().paymentProtocol,
     });
 
   const confirmationTtlMs = options.confirmationTtlMs ?? 5 * 60 * 1000;
@@ -329,7 +337,7 @@ export function createBookingAgentServer(
           guests: args.guests,
         });
         return toolOk({
-          billing: `${hold.feePaidUsdc.toFixed(2)} USDC x402`,
+          billing: `${hold.feePaidUsdc.toFixed(2)} USDC ${api.getPaymentProtocol()}`,
           ...hold,
         });
       } catch (err) {
@@ -392,7 +400,7 @@ export function createBookingAgentServer(
           depositUsdc: args.deposit_usdc,
         });
         return toolOk({
-          billing: `${booking.feePaidUsdc.toFixed(2)} USDC x402`,
+          billing: `${booking.feePaidUsdc.toFixed(2)} USDC ${api.getPaymentProtocol()}`,
           booking_id: booking.bookingId,
           property_id: booking.propertyId,
           property_name: booking.propertyName,
@@ -1017,7 +1025,7 @@ export function createBookingAgentServer(
     {
       title: 'Session Spending Summary',
       description:
-        'Return the current session x402 fee spend, remaining fee budget, locked escrow deposits, deposits pending SafeTrust confirmation, and configured limits.',
+        'Return the current session x402 and MPP fee spend (including protocol, amount, and transaction hash), remaining fee budget, locked escrow deposits, deposits pending SafeTrust confirmation, and configured limits.',
       inputSchema: {},
     },
     async () => {
