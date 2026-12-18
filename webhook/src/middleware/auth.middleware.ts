@@ -9,7 +9,7 @@ export interface RequestContext {
   tenantId: string;
   roles: string[];
   email?: string;
-  actor: 'user' | 'agent';
+  actor?: 'user' | 'agent';
   agentWallet?: string;
 }
 
