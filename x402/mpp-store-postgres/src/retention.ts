@@ -23,7 +23,9 @@ export async function pruneExpiredStoreEntries(
 
   const { rowCount } = await db.query(
     `DELETE FROM safetrust.mpp_store
-      WHERE key IN (
+      WHERE expires_at IS NOT NULL
+        AND expires_at <= $1
+        AND key IN (
         SELECT key
           FROM safetrust.mpp_store
          WHERE expires_at IS NOT NULL
