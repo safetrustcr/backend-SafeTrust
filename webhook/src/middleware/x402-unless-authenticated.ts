@@ -2,6 +2,13 @@ import { NextFunction, Request, RequestHandler, Response } from 'express'
 import { paymentMiddleware } from '@x402/express'
 import { optionalAuthMiddleware } from './auth.middleware'
 import { getActiveX402ResourceServer, getX402Config } from '../config/x402'
+import {
+  PROPERTY_AVAILABILITY_ROUTE,
+  PROPERTY_SEARCH_ROUTE,
+  propertyAvailabilityRouteMetadata,
+  propertySearchRouteMetadata,
+} from '../config/x402-discovery'
+import { invokeX402Middleware } from './x402-resource-context'
 
 const paymentMiddlewares = new Map<string, RequestHandler>()
 
@@ -26,15 +33,17 @@ function getPropertyPaymentMiddleware(
   price: number,
   routeKey: string
 ): RequestHandler {
-  const cacheKey = `${routeKey}:${price}`
-  const injected = paymentMiddlewares.get(routeKey)
-  const wildcardInjected = paymentMiddlewares.get('*')
-  if (wildcardInjected) return wildcardInjected
+  const injected = paymentMiddlewares.get(routeKey) ?? paymentMiddlewares.get('*')
   if (injected) return injected
-  if (paymentMiddlewares.has(cacheKey)) return paymentMiddlewares.get(cacheKey)!
 
   const config = getX402Config()
+  const cacheKey = `${routeKey}:${price}:${config.network}`
+  if (paymentMiddlewares.has(cacheKey)) return paymentMiddlewares.get(cacheKey)!
+
   const server = getActiveX402ResourceServer()
+  const metadata = routeKey === PROPERTY_AVAILABILITY_ROUTE
+    ? propertyAvailabilityRouteMetadata(config.network)
+    : propertySearchRouteMetadata(config.network)
   const middleware = paymentMiddleware(
     {
       [routeKey]: {
@@ -44,8 +53,7 @@ function getPropertyPaymentMiddleware(
           network: config.network,
           payTo: config.payTo,
         }],
-        description: 'SafeTrust property discovery',
-        mimeType: 'application/json',
+        ...metadata,
       },
     },
     server,
@@ -59,7 +67,7 @@ function getPropertyPaymentMiddleware(
 
 export function x402UnlessAuthenticated(
   price: number,
-  routeKey = 'GET /search'
+  routeKey = PROPERTY_SEARCH_ROUTE
 ): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (hasVerifiedSession(req)) {
@@ -81,7 +89,7 @@ export function x402UnlessAuthenticated(
             return
           }
           const requirePayment = getPropertyPaymentMiddleware(price, routeKey)
-          requirePayment(req, res, next)
+          invokeX402Middleware(requirePayment, req, res, next, { fullPath: true })
           return
         }
         next()

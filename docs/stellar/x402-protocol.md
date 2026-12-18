@@ -2,7 +2,7 @@
 
 x402 is an open, internet-native payment protocol that enables per-request micropayments using the HTTP `402 Payment Required` status code. It is designed specifically for autonomous AI agents and automated services that transact machine-to-machine and cannot interact with browser-based wallet popups (such as Freighter).
 
-SafeTrust implements the official `@x402` Stellar standard (`@x402/express`, `@x402/core`, and `@x402/stellar`) for agentic payments on the escrow initialization endpoint (`POST /api/escrows/initialize`).
+SafeTrust implements the official `@x402` Stellar standard (`@x402/express`, `@x402/core`, `@x402/stellar`, and `@x402/extensions`) for agentic payments on the escrow initialization endpoint (`POST /api/escrows/initialize`) and the public property discovery endpoints (`GET /api/v1/properties/search` and `GET /api/v1/properties/:id/availability`). On testnet, the paid routes also advertise Bazaar discovery metadata so agents can find SafeTrust through a Bazaar-enabled facilitator.
 
 ---
 
@@ -73,20 +73,60 @@ sequenceDiagram
 Facilitator endpoints were verified directly against their `/supported` introspection endpoints:
 
 ### Testnet
-- **Facilitator Endpoint**: `https://x402.org/facilitator`
-  - **Status**: Live, publicly reachable without an API key (HTTP 200).
-  - **Supported Scheme**: `exact`
+- **Default (Bazaar-enabled) — Vellar Testnet**: `https://vellar-facilitator-testnet-production.up.railway.app`
+  - **Status**: Live, publicly reachable without an API key (HTTP 200 on `/supported`, checked 2026-12-18).
+  - **Supported Scheme**: `exact` (and `upto`)
   - **Supported Network**: `stellar:testnet`
-  - **Fee Sponsorship**: `extra.areFeesSponsored: true` (gas fees for transaction submission are sponsored by the facilitator).
+  - **Extensions**: `["bazaar"]` — lists settled resources in its Bazaar catalog (`/discovery/search`, `/discovery/resources`).
+  - **Fee Sponsorship**: `extra.areFeesSponsored: true`.
   - **API Key**: Not required.
-- **Alternative (OpenZeppelin Testnet)**: `https://channels.openzeppelin.com/x402/testnet`
-  - Returns HTTP 401 Unauthorized without an API key; requires an OpenZeppelin Channels account and key.
+  - **Caveats**: Community-run, testnet only, and not independently audited. The hosted instance runs on a free tier, so the first request after an idle period can take up to a minute.
+- **Alternative Bazaar-enabled testnet facilitator — Rail402**: `https://facilitator.rail402.dev` (documented by Rail402; community-run, testnet, not independently audited).
+- **x402.org/facilitator**: publicly reachable without an API key and supports `exact` on `stellar:testnet`, but its `/supported` response does not list `bazaar`. Payments settle, but the resource is not cataloged for discovery.
+- **OpenZeppelin Testnet**: `https://channels.openzeppelin.com/x402/testnet` — returns HTTP 401 Unauthorized without an API key; requires an OpenZeppelin Channels account and key.
 
 ### Mainnet (Pubnet)
 - **Facilitator Endpoint**: `https://channels.openzeppelin.com/x402`
   - **Status**: Checked via live probe (`/supported`); returns HTTP 401 Unauthorized without authentication credentials.
   - **API Key**: Required. Operators must configure an API key via `X402_FACILITATOR_API_KEY`.
   - **Endpoint Configuration**: Because public mainnet facilitators require authentication, `X402_FACILITATOR_URL` is a documented configuration input rather than an invented public URL.
+
+---
+
+## 3.1 Bazaar Discovery Metadata
+
+The `bazaar` extension is registered on the resource server (`bazaarResourceServerExtension`) and declared per route with `declareDiscoveryExtension` from `@x402/extensions/bazaar`. On testnet the `402` body and the base64 `PAYMENT-REQUIRED` header contain `extensions.bazaar` with `info` and JSON Schema `schema`; example values only, never real user or listing data. Mainnet deliberately omits the extension and discovery metadata: the community Bazaar facilitators are not independently audited, so discovery stays on testnet.
+
+| Route | Method | Discovery input | Example output |
+|---|---|---|---|
+| `/api/v1/properties/search` | `GET` | `check_in`, `check_out`, `guests` (required); `location`, `min_bedrooms`, `max_price`, `page`, `limit` (optional) | Property list with USDC quote fields, `page`, `limit`, `has_more` |
+| `/api/v1/properties/:id/availability` | `GET` | `check_in`, `check_out`, `guests` plus `id` path parameter | Availability and USDC quote |
+| `/api/escrows/initialize` | `POST` | JSON body: `contract_id`, `marker`, `approver`, `releaser`, `amount`, `escrow_type`, `asset_code`, `reservation_id` | `{ "success": true }` |
+
+Hold and booking routes (`/api/v1/bookings/hold`, `/api/v1/bookings`) are not listed because they require a session.
+
+### Public resource URL behind a proxy
+
+The advertised `resource.url` and Bazaar `routeTemplate` use the full public path (for example `/api/v1/properties/:id/availability`). When the service runs behind a reverse proxy:
+
+- Set `TRUST_PROXY` to the proxy hop count (for example `1`) so Express uses `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- Or set `X402_PUBLIC_BASE_URL` to the public HTTPS origin (for example `https://api.safetrust.example`). This overrides the protocol and host advertised in x402 resource URLs.
+
+### Checking whether a listing was accepted
+
+Cataloging happens after a payment **settles** through a Bazaar-enabled facilitator; `/verify` alone catalogs nothing. Stock x402 clients echo `resource` and `extensions` from the `402` challenge into the payment payload. Vellar requires that echo: a custom client that omits it settles the payment but is not listed.
+
+1. Confirm the facilitator supports discovery: `GET <FACILITATOR_URL>/supported` must include `"bazaar"` in `extensions` and `stellar:testnet` `exact` in `kinds`.
+2. Request an unpaid paid route and decode `PAYMENT-REQUIRED`: check that `resource.url` is the public HTTPS address and that `extensions.bazaar` passes `validateDiscoveryExtension`.
+3. Send a paid testnet request. The stock `HTTPFacilitatorClient` logs the facilitator's `EXTENSION-RESPONSES` header, and SafeTrust also records a structured `x402.bazaar_catalog_outcome` or `x402.bazaar_catalog_rejected` log line with the facilitator's `status`/`cataloged`, `code`, `reason`, and `rejectedReason`.
+   - Rail402 shape: `{ "bazaar": { "status": "success" | "processing" | "rejected", "code": "...", "rejectedReason": "..." } }`.
+   - Vellar shape: `{ "bazaar": { "cataloged": true | false, "reason": "..." } }`.
+4. Query the catalog, for example:
+   ```bash
+   curl -s "https://vellar-facilitator-testnet-production.up.railway.app/discovery/search?query=SafeTrust%20property&network=stellar:testnet"
+   curl -s "https://vellar-facilitator-testnet-production.up.railway.app/discovery/resources?payTo=<SAFETRUST_PLATFORM_WALLET>&network=stellar:testnet"
+   ```
+5. If the listing was rejected, record the rejection reason from `EXTENSION-RESPONSES` or the `x402.bazaar_catalog_rejected` log. Typical reasons include `bazaar_resource_unsafe` (not a public host or not HTTPS), `schema_validation_failed`, and `invalid_payto`/`unbound_payto`. A facilitator catalog failure never blocks settlement or the route response; the paid response and `PAYMENT-RESPONSE` are still returned.
 
 ---
 
@@ -132,8 +172,10 @@ SafeTrust enforces strict idempotency at the database boundary via the `safetrus
 | `X402_ENABLED` | **Kept** | `false` | Master safety switch. When `false`, x402-gated routes fail closed with HTTP 503 (`Feature Unavailable`). Operators set to `true` once configuration is complete. |
 | `STELLAR_NETWORK` | **Kept** | `testnet` | Target Stellar network: `testnet` (resolves to `stellar:testnet`) or `mainnet` / `pubnet` (resolves to `stellar:pubnet`). |
 | `SAFETRUST_PLATFORM_WALLET` | **Kept** | `G_YOUR_PLATFORM_WALLET_PUBLIC_KEY` | Recipient wallet for $0.10 booking fees. Must be a valid Stellar public key (`G...`). Startup validation rejects unedited placeholders when `X402_ENABLED=true`. |
-| `X402_FACILITATOR_URL` | **Kept** | `https://x402.org/facilitator` | URL of the x402 facilitator. Testnet defaults to open endpoint; mainnet must be supplied by operator. |
-| `X402_FACILITATOR_API_KEY` | **Added** | `(empty)` | Optional API key sent as bearer token via `createAuthHeaders` for authenticated facilitators (e.g. OpenZeppelin Channels). |
+| `X402_FACILITATOR_URL` | **Kept** | `https://vellar-facilitator-testnet-production.up.railway.app` | URL of the x402 facilitator. Testnet defaults to the Bazaar-enabled Vellar testnet facilitator (community-run, not audited); mainnet must be supplied by operator. |
+| `X402_FACILITATOR_API_KEY` | **Kept** | `(empty)` | Optional API key sent as bearer token via `createAuthHeaders` for authenticated facilitators (e.g. OpenZeppelin Channels). |
+| `X402_PUBLIC_BASE_URL` | **Added** | `(empty)` | Optional public HTTP(S) origin advertised in x402 resource URLs (for example `https://api.safetrust.example`). Use it behind a reverse proxy when forwarded headers do not carry the public origin. |
+| `TRUST_PROXY` | **Kept** | `false` | Express proxy trust setting. Set to the trusted proxy hop count (for example `1`) so x402 resource URLs use `X-Forwarded-Proto` and `X-Forwarded-Host`; leave unset when directly exposed. |
 
 ---
 
@@ -148,9 +190,12 @@ SafeTrust enforces strict idempotency at the database boundary via the `safetrus
      ```bash
      STELLAR_NETWORK=testnet
      SAFETRUST_PLATFORM_WALLET=G<YOUR_REAL_STELLAR_WALLET_PUBLIC_KEY>
-     X402_FACILITATOR_URL=https://x402.org/facilitator
+     X402_FACILITATOR_URL=https://vellar-facilitator-testnet-production.up.railway.app
+     X402_PUBLIC_BASE_URL=https://<YOUR_PUBLIC_API_HOST>
+     TRUST_PROXY=1
      X402_ENABLED=true
      ```
+     The Bazaar-enabled Vellar testnet facilitator is community-run and not independently audited. Use it for testnet discovery only.
    - **Mainnet (`pubnet`)**:
      ```bash
      STELLAR_NETWORK=mainnet
