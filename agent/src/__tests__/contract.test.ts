@@ -360,6 +360,15 @@ const WEBHOOK_X402 = '../../../webhook/src/middleware/x402-payment.middleware';
 let server: Server;
 let baseUrl = '';
 
+/** The x402 facilitator's settle call (external); each test may override it. */
+const mockFacilitatorSettle = jest.fn();
+const settledByFacilitator = async () => ({
+  settled: true,
+  transaction_hash: randomUUID().replace(/-/g, ''),
+  network: 'stellar:testnet',
+  error: null,
+});
+
 function makeAgent(uid: string, keypair = Keypair.random()) {
   const ledger = new SpendingLedger({
     maxFeePerCallUsdc: 0.1,
@@ -421,12 +430,7 @@ beforeAll(async () => {
         amount_usdc: amount,
         network: 'stellar:testnet',
       }),
-    settleX402Payment: async () => ({
-      settled: true,
-      transaction_hash: randomUUID().replace(/-/g, ''),
-      network: 'stellar:testnet',
-      error: null,
-    }),
+    settleX402Payment: (header: string, amount: number) => mockFacilitatorSettle(header, amount),
   });
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -451,6 +455,8 @@ beforeEach(() => {
   mockDb.unhandled.length = 0;
   mockDb.wallets.set(OWNER_ID, OWNER_WALLET);
   mockStellarSubmission.mockReset();
+  mockFacilitatorSettle.mockReset();
+  mockFacilitatorSettle.mockImplementation(settledByFacilitator);
   seedApartments();
   // An existing booking makes Casa Ocupada unavailable for the test stay.
   mockDb.reservations.set('44444444-4444-4444-8444-444444444444', {
@@ -626,6 +632,22 @@ describe('agent client against the real webhook routes', () => {
       expect.objectContaining({ escrowId: contractId, action: 'fund' })
     );
     expect(submitted).toMatchObject({ confirmation: 'confirmed', txHash: signed.txHash });
+  });
+
+  it('keeps a fee pending when the facilitator reply is lost', async () => {
+    const { api, ledger } = makeAgent('alice');
+    mockFacilitatorSettle.mockRejectedValueOnce(new Error('socket hang up'));
+
+    await expect(
+      api.holdDates({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 })
+    ).rejects.toThrow('hold_dates failed (503)');
+
+    // The payment may be on chain: SafeTrust does not record it as failed...
+    expect([...mockDb.settlements.values()].map((s) => s.status)).toEqual(['pending']);
+    // ...and the agent keeps the fee counted until non-payment is established.
+    const [pending] = ledger.getPendingFeeReservations();
+    expect((await api.reconcilePendingFee(pending.id)).status).toBe('pending');
+    expect(ledger.getFeesReservedUsdc()).toBe(0.01);
   });
 
   it('shows an unavailable property as unavailable', async () => {

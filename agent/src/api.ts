@@ -872,6 +872,8 @@ export class SafeTrustApiClient {
 
     // 404: SafeTrust holds no settlement of this proof for this account, which
     // can also mean the request never reached it yet. Keep the fee pending.
+    // SafeTrust writes `failed` only when settlement was declined or never
+    // attempted; a lost facilitator reply stays `pending`.
     if (!response.ok) {
       return 'unknown';
     }

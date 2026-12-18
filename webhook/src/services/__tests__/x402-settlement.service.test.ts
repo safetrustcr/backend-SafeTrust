@@ -145,6 +145,50 @@ describe('x402 settlement service', () => {
     expect(String(failedUpdate?.[0])).toContain('claim_token = $3')
     expect(failedUpdate?.[1]).toEqual([expect.any(String), expect.any(String), 'claim-1'])
   })
+  it('keeps the settlement pending when the facilitator reply is lost', async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes('INSERT INTO safetrust.x402_settlements')) {
+        return { rowCount: 1, rows: [{ id: 'settlement-1', claim_token: 'claim-1' }] }
+      }
+      if (String(sql).trimStart().toUpperCase().startsWith('SELECT')) {
+        return { rows: [] }
+      }
+      return { rowCount: 1, rows: [] }
+    })
+    // A timeout says nothing about whether the payment reached the chain.
+    mockSettleX402Payment.mockRejectedValueOnce(new Error('facilitator request timed out'))
+
+    await expect(
+      settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, holdId: HOLD_ID })
+    ).rejects.toThrow('x402 settlement failed')
+
+    const writes = mockQuery.mock.calls.map((call) => String(call[0]))
+    expect(writes.some((sql) => sql.includes("SET status = 'failed'"))).toBe(false)
+    expect(writes.some((sql) => sql.includes("SET status = 'settled'"))).toBe(false)
+  })
+
+  it('marks a settlement the facilitator declined as failed', async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes('INSERT INTO safetrust.x402_settlements')) {
+        return { rowCount: 1, rows: [{ id: 'settlement-1', claim_token: 'claim-1' }] }
+      }
+      if (String(sql).trimStart().toUpperCase().startsWith('SELECT')) {
+        return { rows: [] }
+      }
+      return { rowCount: 1, rows: [] }
+    })
+    mockSettleX402Payment.mockResolvedValueOnce({ settled: false, error: 'insufficient_funds' })
+
+    await expect(
+      settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, holdId: HOLD_ID })
+    ).rejects.toThrow('insufficient_funds')
+
+    const failedUpdate = mockQuery.mock.calls.find((call) =>
+      String(call[0]).includes("SET status = 'failed'")
+    )
+    expect(failedUpdate?.[1]).toEqual([expect.any(String), 'insufficient_funds', 'claim-1'])
+  })
+
   it('records the payer and the proof hash with a new settlement', async () => {
     mockQuery.mockImplementation(async (sql: string) => {
       if (String(sql).includes('INSERT INTO safetrust.x402_settlements')) {

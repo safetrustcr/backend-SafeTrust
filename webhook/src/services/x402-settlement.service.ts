@@ -294,7 +294,9 @@ async function markFailed(
  * - A previously `settled` payment returns its stored hash without charging again,
  *   provided it settled the same hold.
  * - A fresh `pending` row (another request in flight) is a conflict.
- * - Any failure is persisted and surfaced as an error, so the caller never
+ * - A definitive failure (no processor, or the facilitator declined) is
+ *   persisted as `failed`. An indeterminate one (the facilitator call threw)
+ *   leaves the row `pending`. Both surface as an error, so the caller never
  *   reports a booking as paid when settlement is unconfirmed.
  */
 export async function settleBookingFee(
@@ -437,9 +439,12 @@ export async function settleBookingFee(
     // the promise resolves only once settlement is confirmed.
     outcome = await engine.settleX402Payment(input.paymentHeader, input.amountUsdc)
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    await markFailed(idempotencyKey, reason, claimToken)
-    logger.error('x402.settlement_error', { idempotencyKey, purpose, error })
+    // A timeout, a dropped connection or a 5xx does not say whether the
+    // facilitator settled the payment: it may already be on chain. The row
+    // stays `pending` rather than `failed`, so the payer's status lookup never
+    // reads it as unpaid; a retry with the same proof can take it over once
+    // SETTLEMENT_PENDING_TIMEOUT_MS has passed.
+    logger.error('x402.settlement_indeterminate', { idempotencyKey, purpose, error })
     throw new ServiceUnavailableError('x402 settlement failed')
   }
 
