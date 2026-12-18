@@ -470,6 +470,7 @@ export class SafeTrustApiClient {
         baseFetch: this.baseFetch,
         ledger: this.ledger,
         signerOrSecret: options.secretKey.trim(),
+        confirmSettlement: (proofHash) => this.getCompletedFeeSettlementStatus(proofHash),
       });
   }
 
@@ -917,6 +918,42 @@ export class SafeTrustApiClient {
       return 'unknown';
     }
 
+    const data = parseContract(
+      feeSettlementResponseSchema,
+      await readJson(response, operation),
+      operation
+    );
+    switch (data.status) {
+      case 'settled':
+        return 'settled';
+      case 'failed':
+        return 'not_settled';
+      default:
+        return 'unknown';
+    }
+  }
+
+  /**
+   * Settlement of a fee proof whose paid request already completed with 2xx.
+   * SafeTrust settles a fee inside the request, so once the request finished
+   * a proof with no settlement row was never charged: an idempotent replay
+   * (e.g. a converted hold returning its existing booking) answers 2xx
+   * without settling the new proof. A failed lookup stays `unknown`.
+   */
+  public async getCompletedFeeSettlementStatus(
+    proofHash: string
+  ): Promise<FeeSettlementStatus> {
+    const operation = 'confirm_fee_settlement';
+    const response = await this.baseFetch(
+      `${this.baseUrl}/api/v1/payments/settlements/${encodeURIComponent(proofHash)}`,
+      { method: 'GET', headers: this.getSessionHeaders() }
+    );
+    if (response.status === 404) {
+      return 'not_settled';
+    }
+    if (!response.ok) {
+      return 'unknown';
+    }
     const data = parseContract(
       feeSettlementResponseSchema,
       await readJson(response, operation),

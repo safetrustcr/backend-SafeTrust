@@ -15,6 +15,7 @@ import {
   TEST_SESSION_TOKEN,
   availabilityBody,
   bookingBody,
+  holdBody,
   jsonResponse,
   searchBody,
 } from './helpers/backend-contract';
@@ -465,6 +466,67 @@ describe('SafeTrustApiClient contract with the webhook', () => {
     }
     expect(new Set(lookedUp)).toEqual(new Set([pending.proofHash]));
     expect(ledger.getFeesSpentUsdc()).toBe(0.01);
+  });
+
+  it('keeps a fee pending when a 2xx paid call cannot confirm its proof settled', async () => {
+    const kp = Keypair.random();
+    const ledger = makeLedger();
+    const baseFetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname === '/api/v1/bookings/hold') {
+        if (!request.headers.get('PAYMENT-SIGNATURE')) {
+          return jsonResponse(
+            {
+              error: 'Payment Required',
+              accepts: [
+                {
+                  scheme: 'exact',
+                  network: 'stellar:testnet',
+                  maxAmountRequired: 0.01,
+                  asset: { code: 'USDC', contract: TESTNET_USDC },
+                  pay_to: PLATFORM_WALLET,
+                },
+              ],
+            },
+            402
+          );
+        }
+        return jsonResponse(holdBody({ holdId: 'h1' }), 201);
+      }
+      if (url.pathname.startsWith('/api/v1/payments/settlements/')) {
+        return jsonResponse({ error: 'Service Unavailable' }, 503);
+      }
+      return jsonResponse({ error: 'unexpected' }, 404);
+    };
+    // The client's own default payment fetch, with a scheme that signs locally.
+    let api: SafeTrustApiClient;
+    api = new SafeTrustApiClient({
+      baseUrl: BASE_URL,
+      ledger,
+      secretKey: kp.secret(),
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch,
+      paymentFetch: createPaymentFetch({
+        baseFetch,
+        ledger,
+        signerOrSecret: kp.secret(),
+        schemeClient: {
+          scheme: 'exact',
+          createPaymentPayload: async (x402Version: number) => ({
+            x402Version,
+            payload: { transaction: 'signed-proof' },
+          }),
+        },
+        confirmSettlement: (hash) => api.getCompletedFeeSettlementStatus(hash),
+      }),
+    });
+
+    const hold = await api.holdDates({ propertyId: 'p1', checkIn: '2026-12-15', checkOut: '2026-12-18', guests: 2 });
+    expect(hold.feePaidUsdc).toBe(0);
+    expect(ledger.getFeesSpentUsdc()).toBe(0);
+    expect(ledger.getPendingFeeReservations()).toHaveLength(1);
+    expect(ledger.getFeesReservedUsdc()).toBe(0.01);
   });
 
   it('releases a pending fee when its settlement failed', async () => {

@@ -1054,6 +1054,15 @@ export interface CreateX402FetchOptions {
   schemeClient?: SchemeNetworkClient;
   /** Optional Soroban RPC / Horizon config for ExactStellarScheme */
   rpcConfig?: RpcConfig;
+  /**
+   * Optional lookup of the settlement of the exact payment proof a paid retry
+   * sent, read once its response came back 2xx. A success response alone does
+   * not prove this proof settled (a route may answer with an existing result
+   * without charging), so when set the fee is committed only on `settled`,
+   * released on `not_settled`, and kept pending for reconciliation otherwise.
+   * Without it, a 2xx paid retry commits the fee.
+   */
+  confirmSettlement?: (proofHash: string) => Promise<FeeSettlementStatus>;
 }
 
 const responsePaymentRecords = new WeakMap<Response, PaidCallRecord>();
@@ -1294,6 +1303,20 @@ export function createPaymentFetch(
   const schemeClient: SchemeNetworkClient =
     options.schemeClient ?? new ExactStellarScheme(signer, options.rpcConfig);
 
+  /** Settlement of the proof a 2xx paid retry sent (see `confirmSettlement`). */
+  const confirmPaidRetrySettlement = async (
+    reservationId: string
+  ): Promise<FeeSettlementStatus> => {
+    if (!options.confirmSettlement) return 'settled';
+    const proofHash = ledger.getFeeReservation(reservationId)?.proofHash;
+    if (!proofHash) return 'unknown';
+    try {
+      return await options.confirmSettlement(proofHash);
+    } catch {
+      return 'unknown';
+    }
+  };
+
   return async (input: FetchInput, init?: PaymentFetchInit): Promise<Response> => {
     const { onBeforePayment, ...fetchInit } = init ?? {};
     const requestInit: RequestInit | undefined = init ? fetchInit : undefined;
@@ -1412,7 +1435,18 @@ export function createPaymentFetch(
 
       if (isPaidRetry && callReservation) {
         if (response.ok) {
-          callPaidRecord = ledger.commitFeeReservation(callReservation.id);
+          const settlement = await confirmPaidRetrySettlement(callReservation.id);
+          if (settlement === 'settled') {
+            callPaidRecord = ledger.commitFeeReservation(callReservation.id);
+          } else if (settlement === 'not_settled') {
+            ledger.releaseFeeReservation(callReservation.id);
+          } else {
+            ledger.markFeeReservationPendingReconciliation(callReservation.id);
+            const latest = ledger.getFeeReservation(callReservation.id);
+            if (latest) {
+              responsePendingReservations.set(response, latest);
+            }
+          }
         } else if (isDefinitivePaymentRejection(response)) {
           ledger.releaseFeeReservation(callReservation.id);
         } else {

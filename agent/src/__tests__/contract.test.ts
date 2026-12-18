@@ -379,7 +379,9 @@ function makeAgent(uid: string, keypair = Keypair.random()) {
     expectedAssetContract: TESTNET_USDC,
   });
   const baseFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
-  const api = new SafeTrustApiClient({
+  // eslint-disable-next-line prefer-const
+  let api: SafeTrustApiClient;
+  api = new SafeTrustApiClient({
     baseUrl,
     ledger,
     secretKey: keypair.secret(),
@@ -396,6 +398,7 @@ function makeAgent(uid: string, keypair = Keypair.random()) {
           payload: { transaction: `signed-x402-${uid}-${randomUUID()}` },
         }),
       },
+      confirmSettlement: (proofHash) => api.getCompletedFeeSettlementStatus(proofHash),
     }),
   });
   return { api, ledger, keypair };
@@ -683,6 +686,27 @@ describe('agent client against the real webhook routes', () => {
       holdId: hold.holdId,
     });
     expect(mockDb.reservations.get(booking.bookingId)?.booking_hold_id).toBe(hold.holdId);
+  });
+
+  it('does not count a second booking fee when the webhook returns the existing booking', async () => {
+    const { api, ledger } = makeAgent('alice');
+    const hold = await api.holdDates({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 });
+    const stay = { propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2, holdId: hold.holdId };
+
+    const first = await api.createBooking(stay);
+    expect(first.feePaidUsdc).toBe(0.1);
+    expect(ledger.getFeesSpentUsdc()).toBe(0.11);
+    const settled = mockDb.settlements.size;
+
+    // The retry pays a new 402 challenge, but the webhook answers with the
+    // converted hold's booking without settling that new proof.
+    const again = await api.createBooking(stay);
+    expect(again.bookingId).toBe(first.bookingId);
+    expect(mockDb.settlements.size).toBe(settled);
+    expect(again.feePaidUsdc).toBe(0);
+    expect(ledger.getFeesSpentUsdc()).toBe(0.11);
+    expect(ledger.getFeesReservedUsdc()).toBe(0);
+    expect(ledger.getSummary().paidCalls).toHaveLength(2);
   });
 
   it('shows an unavailable property as unavailable', async () => {
