@@ -88,3 +88,41 @@ relationships return `null` for the other participant; the chat shows names
 from `safetrust_chat_participants`, which exposes the first name only, never
 email or phone. `tests/karate/features/chat/apartment-chat.feature` covers these
 rules.
+
+## Agent payments
+
+`safetrust.x402_settlements` is tracked and read-only for every role. It
+records one row per x402 settlement attempt, so it holds the bookkeeping a
+client must never see or change: `claim_token` (the ownership token of the
+request currently settling the row), `idempotency_key`, `error`, `attempts` and
+`metadata`.
+
+| Role | Select | Insert | Update | Delete |
+| --- | --- | --- | --- | --- |
+| `guest` | Settlements of the caller's own holds, through the `hold` relationship where `hold.user_id = X-Hasura-User-Id`: `id`, `purpose`, `amount_usdc`, `network`, `hold_id`, `status`, `tx_hash`, `created_at`, `updated_at` | none | none | none |
+| `host` | none | none | none | none |
+| `admin` | All columns and rows, including the settlement bookkeeping columns | none | none | none |
+
+Writes happen only in the webhook settlement service; no role holds an insert,
+update or delete permission, so a client cannot claim a settlement, mark one as
+settled or retry one on its own.
+
+A settlement that is not attached to a hold (`hold_id IS NULL`, for example a
+booking fee paid by a public visitor) is not visible to guests. Linking those
+rows to a user through `x402_settlements.user_id` is the change described in
+[#941](https://github.com/safetrustcr/backend-SafeTrust/issues/941); until that
+column exists the guest filter goes through the hold.
+
+`metadata/tenants/*/databases/tables` is checked by
+`scripts/check-metadata-permissions.mjs` in CI: a table file missing from
+`tables.yaml`, a write permission on a read-only table, a hidden column leaking
+into a guest select, or a guest filter without `X-Hasura-User-Id` fails the
+`Hasura Metadata Permissions` job before the Docker stack starts.
+
+The agent approval and spending-limit tables (`agent_approval_requests`,
+`agent_spending_limits`) are not tracked yet because their migrations land with
+[#943](https://github.com/safetrustcr/backend-SafeTrust/issues/943) and
+[#944](https://github.com/safetrustcr/backend-SafeTrust/issues/944). They are
+added to the same rules in `scripts/check-metadata-permissions.mjs` (guest
+select only, no `claim_token`, no writes) in the follow-up that tracks them.
+
