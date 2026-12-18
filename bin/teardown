@@ -10,6 +10,7 @@ cd "$SCRIPT_DIR/.."
 
 MODE=""
 ASSUME_YES=false
+HAS_SERVICES=false
 SERVICES=()
 
 usage() {
@@ -48,7 +49,7 @@ confirm() {
     fi
     die 'This always asks you to type "delete everything", so it needs a terminal.'
   fi
-  read -r -p "Type \"$phrase\" to continue: " answer
+  IFS= read -r -p "Type \"$phrase\" to continue: " answer
   if [[ "$answer" != "$phrase" ]]; then
     echo "Cancelled."
     exit 1
@@ -64,7 +65,10 @@ while [[ $# -gt 0 ]]; do
     --yes) ASSUME_YES=true ;;
     -h|--help) usage; exit 0 ;;
     -*) die "Unknown option: $1 (run 'bin/teardown --help')" ;;
-    *) SERVICES+=("$1") ;;
+    *)
+      SERVICES+=("$1")
+      HAS_SERVICES=true
+      ;;
   esac
   shift
 done
@@ -74,20 +78,22 @@ if [[ -z "$MODE" ]]; then
   exit 1
 fi
 
-if [[ "${#SERVICES[@]}" -gt 0 && "$MODE" != "stop" ]]; then
+if [[ "$HAS_SERVICES" == true && "$MODE" != "stop" ]]; then
   die "Service names only work with --stop."
 fi
 
-for service in "${SERVICES[@]}"; do
-  case "$service" in
-    postgres|graphql-engine|webhook) ;;
-    *) die "Unknown service: $service (services: postgres, graphql-engine, webhook)." ;;
-  esac
-done
+if [[ "$HAS_SERVICES" == true ]]; then
+  for service in "${SERVICES[@]}"; do
+    case "$service" in
+      postgres|graphql-engine|webhook) ;;
+      *) die "Unknown service: $service (services: postgres, graphql-engine, webhook)." ;;
+    esac
+  done
+fi
 
 case "$MODE" in
   stop)
-    if [[ "${#SERVICES[@]}" -eq 0 ]]; then
+    if [[ "$HAS_SERVICES" == false ]]; then
       docker compose down
     else
       docker compose stop "${SERVICES[@]}"
@@ -106,9 +112,10 @@ case "$MODE" in
     docker image prune -f
     ;;
   system)
-    echo "This removes everything Docker is not using right now on this whole machine, not only SafeTrust:"
-    echo "stopped containers, unused networks and images, the build cache, and unused volumes,"
-    echo "including the databases of other projects."
+    echo "First, this removes the SafeTrust stack's containers, networks and images, plus the shared"
+    echo "database volumes for every tenant. It then prunes unused Docker resources across the"
+    echo "entire machine, including other projects' stopped containers, networks, images, build cache"
+    echo "and volumes."
     docker system df
     confirm "delete everything"
     docker compose down -v --rmi all --remove-orphans
