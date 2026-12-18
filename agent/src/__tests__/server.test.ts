@@ -919,6 +919,111 @@ describe('MCP Booking Agent Server', () => {
     expect(lines[7]).toBe('Fees 0.11 / 0.50 USDC · Deposit 45.00 / 50.00 USDC');
   });
 
+  it('tracks a 202 pending submission apart from locked deposits until SafeTrust funds it', async () => {
+    const kp = Keypair.random();
+    const contractId = StrKey.encodeContract(Buffer.alloc(32, 48));
+    let reservationStatus = 'escrow_created';
+    let submitCalls = 0;
+
+    const baseFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url;
+      if (url.endsWith('/api/v1/bookings/b_pending/submit')) {
+        submitCalls += 1;
+        return jsonResponse(
+          {
+            success: false,
+            reservation_id: 'b_pending',
+            contract_id: contractId,
+            tx_hash: 'c'.repeat(64),
+            stage: 'pending_confirmation',
+            status: 'escrow_created',
+          },
+          202
+        );
+      }
+      if (url.endsWith('/api/reservations/b_pending')) {
+        return jsonResponse(
+          reservationBody({ reservationId: 'b_pending', status: reservationStatus, contractId })
+        );
+      }
+      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+    };
+
+    const { server, api, ledger } = createBookingAgentServer({
+      secretKey: kp.secret(),
+      apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch,
+      allowFallbackConfirmation: true,
+      spendingConfig: {
+        maxFeePerCallUsdc: 0.1,
+        feeBudgetUsdc: 0.5,
+        maxDepositUsdc: 50,
+        network: 'testnet',
+        expectedPayTo: PLATFORM_WALLET,
+        expectedAssetContract: TESTNET_USDC,
+      },
+    });
+    api.registerBooking({
+      bookingId: 'b_pending',
+      propertyId: 'p1',
+      propertyName: 'Villa Pending',
+      contractId,
+      checkIn: '2026-12-15',
+      checkOut: '2026-12-20',
+      totalUsdc: 150,
+      depositUsdc: 45,
+      assetCode: 'USDC',
+      assetContract: TESTNET_USDC,
+      unsignedXdr: buildUnsignedFundEscrowXdr({
+        contractId,
+        signerPublicKey: kp.publicKey(),
+        amountUsdc: 45,
+        network: 'testnet',
+      }),
+      status: 'escrow_created',
+      feePaidUsdc: 0.1,
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'pending-client', version: '1.0.0' }, { capabilities: {} });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const confirmOnce = async () => {
+      const prep = JSON.parse(
+        getToolText(await client.callTool({ name: 'prepare_deposit', arguments: { booking_id: 'b_pending' } }))
+      );
+      return client.callTool({
+        name: 'confirm_deposit',
+        arguments: { confirmation_id: prep.confirmation_id, human_confirmed: true },
+      });
+    };
+    const summary = async () =>
+      JSON.parse(getToolText(await client.callTool({ name: 'spending_summary', arguments: {} })));
+    const readStatus = () => client.callTool({ name: 'booking_status', arguments: { booking_id: 'b_pending' } });
+
+    const accepted = await confirmOnce();
+    expect(accepted.isError).toBe(false);
+    expect(JSON.parse(getToolText(accepted))).toMatchObject({ confirmation: 'pending' });
+    expect(await summary()).toMatchObject({ depositsLockedUsdc: 0, depositsPendingUsdc: 45 });
+
+    // Still blocked from signing again while the outcome is pending.
+    const duplicate = await confirmOnce();
+    expect(duplicate.isError).toBe(true);
+    expect(getToolText(duplicate)).toContain('ALREADY_SUBMITTED');
+    expect(submitCalls).toBe(1);
+
+    await readStatus();
+    expect(await summary()).toMatchObject({ depositsLockedUsdc: 0, depositsPendingUsdc: 45 });
+
+    reservationStatus = 'funded';
+    await readStatus();
+    await readStatus();
+    expect(await summary()).toMatchObject({ depositsLockedUsdc: 45, depositsPendingUsdc: 0 });
+
+    await client.close();
+  });
+
   it('requires hold guest count to match, rejects a quote missing its deposit, and uses the configured USDC contract', async () => {
     const kp = Keypair.random();
     const customUsdc = StrKey.encodeContract(Buffer.alloc(32, 43));

@@ -148,5 +148,5 @@ claude mcp add safetrust-booking \
 - `fund_deposit` — Verify XDR, confirm with human, sign, and submit deposit (reports `submitted`)
 - `booking_status` — Read the reservation status; `funded` once SafeTrust confirms the deposit on-chain
 - `prepare_deposit` / `confirm_deposit` — Two-step confirmation fallback for clients without elicitation
-- `spending_summary` — View session x402 fees spent, remaining budget, pending fee reservations, and locked deposits
+- `spending_summary` — View session x402 fees spent, remaining budget, pending fee reservations, locked deposits, and deposits SafeTrust accepted as `pending_confirmation` but has not reported funded yet (`depositsPendingUsdc`; moved to locked when `booking_status` reports funded)
 - `reconcile_fee_reservation` — Query SafeTrust for the settlement of a pending x402 fee by its payment proof hash after an ambiguous paid retry (commits if settled, releases if it failed, keeps pending otherwise)

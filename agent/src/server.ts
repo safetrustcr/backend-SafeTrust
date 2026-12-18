@@ -633,14 +633,20 @@ export function createBookingAgentServer(
       });
 
       // SafeTrust accepted the deposit: count it against AGENT_MAX_DEPOSIT now.
-      // The reservation only becomes funded once the backend poller says so.
-      ledger.recordDeposit({
+      // A confirmed (200) submission is locked; a 202 pending_confirmation is
+      // tracked as pending until booking_status reports the booking funded.
+      const deposit = {
         bookingId: signed.bookingId,
         contractId: signed.contractId,
         amountUsdc: signed.amountUsdc,
         assetContract: expectedAssetContract,
         txHash: signed.txHash,
-      });
+      };
+      if (submitted.confirmation === 'pending') {
+        ledger.recordPendingDeposit(deposit);
+      } else {
+        ledger.recordDeposit(deposit);
+      }
 
       bookingFundingState.set(bookingId, {
         status: 'submitted',
@@ -971,6 +977,8 @@ export function createBookingAgentServer(
         if (status.depositFunded) {
           const state = bookingFundingState.get(args.booking_id);
           if (state && state.status !== 'in_flight') {
+            // A deposit accepted as pending is locked once SafeTrust funds it.
+            ledger.confirmPendingDeposit(args.booking_id);
             bookingFundingState.set(args.booking_id, {
               status: 'funded',
               txHash: state.txHash,
@@ -997,7 +1005,7 @@ export function createBookingAgentServer(
     {
       title: 'Session Spending Summary',
       description:
-        'Return the current session x402 fee spend, remaining fee budget, locked escrow deposits, and configured limits.',
+        'Return the current session x402 fee spend, remaining fee budget, locked escrow deposits, deposits pending SafeTrust confirmation, and configured limits.',
       inputSchema: {},
     },
     async () => {

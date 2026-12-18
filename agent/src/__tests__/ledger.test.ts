@@ -218,6 +218,50 @@ describe('SpendingLedger & configuration', () => {
   });
 });
 
+describe('SpendingLedger pending deposits', () => {
+  it('reports a pending deposit apart from locked ones until it is confirmed', () => {
+    const ledger = new SpendingLedger(makeConfig());
+    ledger.recordPendingDeposit({ bookingId: 'b1', contractId: 'C1', amountUsdc: 45, txHash: 'a'.repeat(64) });
+    // Idempotent per booking.
+    ledger.recordPendingDeposit({ bookingId: 'b1', contractId: 'C1', amountUsdc: 45 });
+
+    let summary = ledger.getSummary();
+    expect(summary.depositsLockedUsdc).toBe(0);
+    expect(summary.depositsPendingUsdc).toBe(45);
+    expect(summary.deposits).toEqual([]);
+    expect(summary.pendingDeposits).toEqual([expect.objectContaining({ bookingId: 'b1', amountUsdc: 45 })]);
+    expect(summary.formatted).toBe(
+      'Fees 0.00 / 0.50 USDC · Deposit 0.00 / 50.00 USDC · Pending deposit 45.00 USDC'
+    );
+
+    expect(ledger.confirmPendingDeposit('b1')).toMatchObject({ bookingId: 'b1', txHash: 'a'.repeat(64) });
+    // A later record of the same booking does not count it again.
+    ledger.recordDeposit({ bookingId: 'b1', contractId: 'C1', amountUsdc: 45 });
+    summary = ledger.getSummary();
+    expect(summary.depositsLockedUsdc).toBe(45);
+    expect(summary.depositsPendingUsdc).toBe(0);
+    expect(summary.pendingDeposits).toEqual([]);
+    expect(summary.formatted).toBe('Fees 0.00 / 0.50 USDC · Deposit 45.00 / 50.00 USDC');
+    expect(ledger.confirmPendingDeposit('unknown')).toBeUndefined();
+  });
+
+  it('still checks a pending deposit against AGENT_MAX_DEPOSIT', () => {
+    const ledger = new SpendingLedger(makeConfig());
+    expect(() =>
+      ledger.recordPendingDeposit({ bookingId: 'b2', contractId: 'C2', amountUsdc: 60 })
+    ).toThrow(SpendingLimitError);
+    expect(ledger.getDepositsPendingUsdc()).toBe(0);
+  });
+
+  it('moves a pending deposit when recordDeposit confirms it', () => {
+    const ledger = new SpendingLedger(makeConfig());
+    ledger.recordPendingDeposit({ bookingId: 'b3', contractId: 'C3', amountUsdc: 30 });
+    ledger.recordDeposit({ bookingId: 'b3', contractId: 'C3', amountUsdc: 30 });
+    expect(ledger.getDepositsLockedUsdc()).toBe(30);
+    expect(ledger.getDepositsPendingUsdc()).toBe(0);
+  });
+});
+
 describe('createPaymentFetch (@x402/fetch integration)', () => {
   it('pays 402 automatically when within limits and records fee in ledger', async () => {
     const ledger = new SpendingLedger(makeConfig());

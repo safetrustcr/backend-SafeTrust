@@ -162,6 +162,12 @@ export interface SpendingSummary {
   remainingFeeBudgetUsdc: number;
   maxFeePerCallUsdc: number;
   depositsLockedUsdc: number;
+  /**
+   * Deposits SafeTrust accepted as `pending_confirmation` (202) that it has
+   * not reported funded yet. Kept apart from `depositsLockedUsdc`; they still
+   * passed the AGENT_MAX_DEPOSIT check when recorded.
+   */
+  depositsPendingUsdc: number;
   maxDepositUsdc: number;
   network: StellarNetworkName;
   caip2Network: string;
@@ -170,6 +176,7 @@ export interface SpendingSummary {
   paidCalls: PaidCallRecord[];
   pendingFeeReservations: FeeReservation[];
   deposits: DepositRecord[];
+  pendingDeposits: DepositRecord[];
   formatted: string;
 }
 
@@ -585,9 +592,11 @@ export class SpendingLedger {
   private readonly feeReservations = new Map<string, FeeReservation>();
   private readonly paidCallsByReservationId = new Map<string, PaidCallRecord>();
   private readonly recordedDepositBookings = new Map<string, DepositRecord>();
+  private readonly pendingDepositBookings = new Map<string, DepositRecord>();
   private feesSpentUsdc = 0;
   private feesReservedUsdc = 0;
   private depositsLockedUsdc = 0;
+  private depositsPendingUsdc = 0;
 
   constructor(config: AgentSpendingConfig) {
     if (!config.expectedPayTo || !config.expectedPayTo.trim()) {
@@ -649,6 +658,10 @@ export class SpendingLedger {
 
   public getDepositsLockedUsdc(): number {
     return roundUsdc(this.depositsLockedUsdc);
+  }
+
+  public getDepositsPendingUsdc(): number {
+    return roundUsdc(this.depositsPendingUsdc);
   }
 
   /**
@@ -976,9 +989,38 @@ export class SpendingLedger {
     }
   }
 
+  private buildDepositRecord(params: {
+    bookingId: string;
+    contractId: string;
+    amountUsdc: number;
+    assetContract?: string;
+    txHash?: string;
+  }): DepositRecord {
+    this.verifyDepositLimit(params.amountUsdc);
+    const amountUsdc = roundUsdc(params.amountUsdc);
+    return {
+      bookingId: params.bookingId,
+      contractId: params.contractId,
+      amountUsdc,
+      amountAtomic: usdcToAtomic(amountUsdc),
+      assetContract: params.assetContract ?? this.config.expectedAssetContract,
+      network: `stellar:${this.config.network}`,
+      txHash: params.txHash,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  private lockDeposit(record: DepositRecord): DepositRecord {
+    this.depositsLockedUsdc = roundUsdc(this.depositsLockedUsdc + record.amountUsdc);
+    this.deposits.push(record);
+    this.recordedDepositBookings.set(record.bookingId, record);
+    return record;
+  }
+
   /**
    * Record a confirmed escrow deposit in the session ledger.
    * Idempotent per bookingId so retries cannot double-count a funded booking.
+   * A pending deposit for the same booking moves into the locked total.
    */
   public recordDeposit(params: {
     bookingId: string;
@@ -991,24 +1033,57 @@ export class SpendingLedger {
     if (existing) {
       return existing;
     }
+    const pending = this.confirmPendingDeposit(params.bookingId);
+    if (pending) {
+      return pending;
+    }
+    return this.lockDeposit(this.buildDepositRecord(params));
+  }
 
-    this.verifyDepositLimit(params.amountUsdc);
-    const amountUsdc = roundUsdc(params.amountUsdc);
-    const amountAtomic = usdcToAtomic(amountUsdc);
-    this.depositsLockedUsdc = roundUsdc(this.depositsLockedUsdc + amountUsdc);
-    const record: DepositRecord = {
-      bookingId: params.bookingId,
-      contractId: params.contractId,
-      amountUsdc,
-      amountAtomic,
-      assetContract: params.assetContract ?? this.config.expectedAssetContract,
-      network: `stellar:${this.config.network}`,
-      txHash: params.txHash,
-      timestamp: new Date().toISOString(),
-    };
-    this.deposits.push(record);
-    this.recordedDepositBookings.set(params.bookingId, record);
+  /**
+   * Record a deposit SafeTrust accepted but has not confirmed (202
+   * `pending_confirmation`). It is checked against AGENT_MAX_DEPOSIT now and
+   * reported apart from locked deposits until `confirmPendingDeposit`.
+   * Idempotent per bookingId.
+   */
+  public recordPendingDeposit(params: {
+    bookingId: string;
+    contractId: string;
+    amountUsdc: number;
+    assetContract?: string;
+    txHash?: string;
+  }): DepositRecord {
+    const existing =
+      this.recordedDepositBookings.get(params.bookingId) ??
+      this.pendingDepositBookings.get(params.bookingId);
+    if (existing) {
+      return existing;
+    }
+    const record = this.buildDepositRecord(params);
+    this.depositsPendingUsdc = roundUsdc(this.depositsPendingUsdc + record.amountUsdc);
+    this.pendingDepositBookings.set(record.bookingId, record);
     return record;
+  }
+
+  /**
+   * Move a pending deposit into the locked total once SafeTrust reports the
+   * booking funded. Returns the locked record, or undefined when the booking
+   * has no pending deposit.
+   */
+  public confirmPendingDeposit(bookingId: string): DepositRecord | undefined {
+    const locked = this.recordedDepositBookings.get(bookingId);
+    if (locked) {
+      return locked;
+    }
+    const pending = this.pendingDepositBookings.get(bookingId);
+    if (!pending) {
+      return undefined;
+    }
+    this.pendingDepositBookings.delete(bookingId);
+    this.depositsPendingUsdc = roundUsdc(
+      Math.max(0, this.depositsPendingUsdc - pending.amountUsdc)
+    );
+    return this.lockDeposit({ ...pending, timestamp: new Date().toISOString() });
   }
 
   /**
@@ -1018,7 +1093,10 @@ export class SpendingLedger {
     const feesSpent = this.getFeesSpentUsdc();
     const feesReserved = this.getFeesReservedUsdc();
     const depositsLocked = this.getDepositsLockedUsdc();
-    const formatted = `Fees ${feesSpent.toFixed(2)} / ${this.config.feeBudgetUsdc.toFixed(2)} USDC · Deposit ${depositsLocked.toFixed(2)} / ${this.config.maxDepositUsdc.toFixed(2)} USDC`;
+    const depositsPending = this.getDepositsPendingUsdc();
+    const formatted =
+      `Fees ${feesSpent.toFixed(2)} / ${this.config.feeBudgetUsdc.toFixed(2)} USDC · Deposit ${depositsLocked.toFixed(2)} / ${this.config.maxDepositUsdc.toFixed(2)} USDC` +
+      (depositsPending > 0 ? ` · Pending deposit ${depositsPending.toFixed(2)} USDC` : '');
 
     return {
       feesSpentUsdc: feesSpent,
@@ -1027,6 +1105,7 @@ export class SpendingLedger {
       remainingFeeBudgetUsdc: this.getRemainingFeeBudgetUsdc(),
       maxFeePerCallUsdc: this.config.maxFeePerCallUsdc,
       depositsLockedUsdc: depositsLocked,
+      depositsPendingUsdc: depositsPending,
       maxDepositUsdc: this.config.maxDepositUsdc,
       network: this.config.network,
       caip2Network: toCaip2Network(this.config.network),
@@ -1035,6 +1114,7 @@ export class SpendingLedger {
       paidCalls: [...this.paidCalls],
       pendingFeeReservations: this.getPendingFeeReservations(),
       deposits: [...this.deposits],
+      pendingDeposits: Array.from(this.pendingDepositBookings.values()),
       formatted,
     };
   }
