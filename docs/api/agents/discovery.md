@@ -17,7 +17,7 @@ A request with a valid Firebase bearer token is free. A caller with no authoriza
 
 The anonymous payment path requires `X402_ENABLED=true` and a configured platform wallet; otherwise it returns `503`.
 
-`/api/auth/wallet-challenge` currently verifies and registers a wallet for an already Firebase-authenticated user; it does not issue a wallet-only session. Wallet-only authentication is not supported by this API.
+Agents can sign in with only a Stellar wallet through the public wallet-only challenge flow: `POST /api/auth/wallet-challenge/challenge` issues an Ed25519 challenge for a `G…` account address, and `POST /api/auth/wallet-challenge/verify` returns a wallet-session bearer token (`wlt1.…`) after the signature checks out. The token authenticates the agent as `stellar_<sha256(address)>` with the `guest` role; no Firebase account or email is involved. The verify endpoint requires `WALLET_SESSION_SECRET` to be configured and both endpoints are rate-limited per IP. The authenticated `POST /api/auth/wallet/challenge` + `/verify` pair remains available for linking additional wallets to an existing Firebase session.
 
 ## Availability and quote
 

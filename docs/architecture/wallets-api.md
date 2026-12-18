@@ -6,7 +6,7 @@ This document describes the API endpoints, state transitions, security guarantee
 
 ## 1. Overview
 
-Users authenticate with SafeTrust via email, Google, or direct Stellar wallet signature. Verified wallets associated with a user are persisted in `safetrust.user_wallets`.
+Users authenticate with SafeTrust via email, Google, direct Stellar wallet signature, or — for agents — a wallet-only session that requires no Firebase account. Verified wallets associated with a user are persisted in `safetrust.user_wallets`.
 
 The wallet registry API allows authenticated users to:
 1. Issue a cryptographic challenge (`POST /api/auth/wallet/challenge`).
@@ -117,6 +117,17 @@ The wallet registry API allows authenticated users to:
   3. If already primary, the operation is idempotent and returns `200` with the current state.
   4. If not primary, demotes any existing primary (`UPDATE ... SET is_primary = false WHERE user_id = $1 AND is_primary = true`) and promotes the targeted wallet (`UPDATE ... SET is_primary = true WHERE user_id = $1 AND wallet_address = $2`) within an atomic transaction.
   5. Enforced at the database level by unique partial index `safetrust.user_wallets_one_primary`.
+
+---
+
+## 2.6 Wallet-Only Sign-In (Agents)
+
+Agents that hold only a Stellar keypair can obtain a session without any Firebase account:
+
+- **`POST /api/auth/wallet-challenge/challenge`** — public, rate-limited per IP. Body `{ "wallet_address": "G…" }` returns the same `{ challengeId, challenge, expiresAt }` shape as §2.1, but the challenge is bound to the derived uid `stellar_<sha256(address)>` instead of a Firebase uid.
+- **`POST /api/auth/wallet-challenge/verify`** — public, rate-limited per IP. Body `{ "challengeId", "signature", "is_primary" }`. On success it provisions the `stellar_<hash>` user row, registers the wallet, and returns `{ "success": true, "token", "wallet_address", "uid" }` where `token` is a wallet-session bearer token (`wlt1.…`, HMAC-SHA256 over `WALLET_SESSION_SECRET`, default lifetime 7 days, `WALLET_SESSION_TTL_SECONDS` to override). Send it as `Authorization: Bearer <token>`; `authMiddleware` verifies it locally and resolves the `guest` role.
+
+A challenge issued through the authenticated §2.1/§2.2 flow cannot be redeemed here (the derived uid never matches a Firebase uid), and a wallet already registered to another account returns `409 WALLET_ALREADY_REGISTERED`. The verify endpoint fails closed with `503 wallet_session_not_configured` when `WALLET_SESSION_SECRET` is unset.
 
 ---
 

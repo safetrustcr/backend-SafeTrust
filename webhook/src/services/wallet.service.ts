@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { pool } from '../db/pool'
 import { logger } from '../middleware/logger'
+import { stellarSignInUid } from '../lib/wallet-session'
 import {
   clearPrimaryWallets,
   deleteWalletChallenge,
@@ -39,7 +40,12 @@ function challengeDate(challenge: WalletChallengeRow): Date {
 }
 
 export async function verifyWalletChallenge(input: {
-  uid: string
+  /**
+   * The account the challenge was issued to. Pass `null` for the wallet-only
+   * sign-in flow, where the uid is derived from the challenged wallet itself
+   * and is only known once the challenge row is read.
+   */
+  uid: string | null
   challengeId: string
   signature: string
   isPrimary: boolean
@@ -66,7 +72,11 @@ export async function verifyWalletChallenge(input: {
       transactionOpen = false
       return { kind: 'unknown' }
     }
-    if (challenge.user_id !== input.uid) {
+    // Wallet-only sign-in passes no uid: the account is the deterministic
+    // `stellar_<sha256(wallet)>` uid, so a challenge issued to a
+    // Firebase-authenticated account can never mint a wallet session.
+    const expectedUid = input.uid ?? stellarSignInUid(challenge.wallet_address)
+    if (challenge.user_id !== expectedUid) {
       await client.query('ROLLBACK')
       transactionOpen = false
       return { kind: 'user-mismatch' }
@@ -105,14 +115,14 @@ export async function verifyWalletChallenge(input: {
     }
 
     const existing = await findWalletOwner(client, challenge.wallet_address)
-    if (existing && existing.user_id !== input.uid) {
+    if (existing && existing.user_id !== expectedUid) {
       await deleteWalletChallenge(client, input.challengeId, input.context.tenant)
       await client.query('COMMIT')
       transactionOpen = false
       return { kind: 'already-registered' }
     }
     if (!existing) {
-      await insertVerifiedWallet(client, input.uid, challenge.wallet_address, input.isPrimary)
+      await insertVerifiedWallet(client, challenge.user_id, challenge.wallet_address, input.isPrimary)
     }
     await deleteWalletChallenge(client, input.challengeId, input.context.tenant)
     await client.query('COMMIT')
@@ -121,6 +131,29 @@ export async function verifyWalletChallenge(input: {
   } catch (error) {
     if (transactionOpen) await rollback(client)
     throw error
+  } finally {
+    client.release()
+  }
+}
+
+/**
+ * The sign-in uid a wallet-only challenge resolves to, or null when the
+ * challenge is unknown. Wallet sign-in must provision the `users` row before
+ * `verifyWalletChallenge` inserts the `user_wallets` row (FK on `users.id`).
+ */
+export async function findWalletSignInUid(
+  challengeId: string,
+  tenant: string
+): Promise<string | null> {
+  const client = await pool.connect()
+  try {
+    const challenge = await findWalletChallenge(client, challengeId, tenant)
+    if (!challenge) return null
+    const uid = stellarSignInUid(challenge.wallet_address)
+    // Only challenges issued to the wallet's own sign-in uid can provision a
+    // wallet-only account; a Firebase-account challenge returns null here and
+    // is rejected as user-mismatch during verification.
+    return challenge.user_id === uid ? uid : null
   } finally {
     client.release()
   }

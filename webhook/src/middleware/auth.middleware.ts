@@ -2,6 +2,10 @@ import { Request, Response, NextFunction } from "express";
 import { getAuth } from "firebase-admin/auth";
 import db from "../db/pool";
 import { getPlatformTenantId } from "../config/tenant";
+import {
+  isWalletSessionToken,
+  verifyWalletSessionToken,
+} from "../lib/wallet-session";
 import { logger } from './logger'
 
 export interface RequestContext {
@@ -87,6 +91,17 @@ export async function authMiddleware(
     decodedToken = {
       uid: (req.headers["x-test-uid"] as string) || "test-user-123",
       email: (req.headers["x-test-email"] as string) || "test@example.com",
+    };
+  } else if (isWalletSessionToken(idToken)) {
+    // Wallet-only agent sessions: HMAC-verified locally, never sent to Firebase.
+    const claims = verifyWalletSessionToken(idToken);
+    if (!claims) {
+      res.status(401).json({ error: "Unauthorized", message: "Invalid or expired token" });
+      return;
+    }
+    decodedToken = {
+      uid: claims.uid,
+      tenant_id: claims.tenantId || undefined,
     };
   } else {
     try {

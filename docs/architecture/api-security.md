@@ -25,10 +25,17 @@ Reads under `/api` require authentication. Resource ownership is separately
 checked for bid status changes, reservations, wallet operations, and user-owned
 records.
 
-`GET /health/live`, `GET /health/ready`, `POST /api/escrows/initialize`, and
+`GET /health/live`, `GET /health/ready`, `POST /api/escrows/initialize`,
+`POST /api/auth/wallet-challenge/challenge`,
+`POST /api/auth/wallet-challenge/verify`,
+`GET /api/v1/properties/search`,
+`GET /api/v1/properties/:id/availability`, and
 `POST /reconciliation/sync-escrows` are the public route exceptions. Escrow
-initialization requires x402 payment; reconciliation uses its Hasura event
-secret when configured and must have `HASURA_EVENT_SECRET` set in production.
+initialization requires x402 payment; property discovery accepts either a
+session or an x402 payment; the wallet-challenge sign-in pair issues
+wallet-session tokens after an Ed25519 challenge-response and is rate-limited
+per IP; reconciliation uses its Hasura event secret when configured and must
+have `HASURA_EVENT_SECRET` set in production.
 
 ## Hasura permission differences
 
