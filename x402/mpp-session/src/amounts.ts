@@ -24,6 +24,9 @@ export function fromBaseUnits(units: bigint, decimals = USDC_DECIMALS): string {
   const negative = units < 0n
   const digits = (negative ? -units : units).toString().padStart(decimals + 1, '0')
   const whole = digits.slice(0, digits.length - decimals)
-  const fraction = digits.slice(digits.length - decimals).replace(/0+$/, '')
+  let fraction = digits.slice(digits.length - decimals)
+  let end = fraction.length
+  while (end > 0 && fraction[end - 1] === '0') end -= 1
+  fraction = fraction.slice(0, end)
   return `${negative ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''}`
 }

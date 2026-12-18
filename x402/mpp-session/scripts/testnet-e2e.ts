@@ -18,7 +18,7 @@
  *     transaction. Checks that the amount received on-chain equals the sum of
  *     the paid requests and that the remainder went back to the agent.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -37,6 +37,7 @@ import {
   xdr,
   Contract,
   Account,
+  hash,
 } from '@stellar/stellar-sdk'
 import { Pool } from 'pg'
 import { Challenge, Credential } from 'mppx'
@@ -50,6 +51,8 @@ import { createSessionRuntime, type SessionRuntime } from '../src/runtime'
 
 const RPC_URL = process.env.MPP_SESSION_RPC_URL || 'https://soroban-testnet.stellar.org'
 const PASSPHRASE = Networks.TESTNET
+/** The contract binds commitments to the network id: sha256 of the network passphrase (public, not a password). */
+const NETWORK_ID = hash(Buffer.from(PASSPHRASE))
 const server = new rpc.Server(RPC_URL)
 const DEPOSIT = 10_000_000n // 1 token
 const PRICE = '0.005'
@@ -61,13 +64,16 @@ const explorer = (hash: string) => `https://stellar.expert/explorer/testnet/tx/$
 const log = (step: string, detail: Record<string, unknown> = {}) =>
   console.log(JSON.stringify({ step, ...detail }, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)))
 
+/** Errors this script raises itself: their messages are safe to print. */
+class E2EError extends Error {}
+
 function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(`CHECK FAILED: ${message}`)
+  if (!condition) throw new E2EError(`CHECK FAILED: ${message}`)
 }
 
 async function friendbot(account: string): Promise<void> {
   const res = await fetch(`https://friendbot.stellar.org?addr=${encodeURIComponent(account)}`)
-  if (!res.ok && res.status !== 400) throw new Error(`Friendbot failed for ${account}: ${res.status}`)
+  if (!res.ok && res.status !== 400) throw new E2EError(`Friendbot failed for ${account}: ${res.status}`)
 }
 
 async function submit(
@@ -83,9 +89,9 @@ async function submit(
   if (options.soroban) tx = await server.prepareTransaction(tx)
   tx.sign(source, ...(options.extraSigners ?? []))
   const sent = await server.sendTransaction(tx)
-  if (sent.status !== 'PENDING') throw new Error(`Submit failed: ${sent.status} ${JSON.stringify(sent.errorResult ?? '')}`)
+  if (sent.status !== 'PENDING') throw new E2EError(`Submit failed: ${sent.status} ${JSON.stringify(sent.errorResult ?? '')}`)
   const result = await server.pollTransaction(sent.hash, { attempts: 30, sleepStrategy: () => 1500 })
-  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) throw new Error(`Transaction ${sent.hash} ended ${result.status}`)
+  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) throw new E2EError(`Transaction ${sent.hash} ended ${result.status}`)
   return { hash: sent.hash, ...(result.returnValue ? { returnValue: result.returnValue } : {}) }
 }
 
@@ -95,7 +101,7 @@ async function tokenBalance(token: string, holder: string): Promise<bigint> {
     .setTimeout(30)
     .build()
   const sim = await server.simulateTransaction(tx)
-  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new Error('balance simulation failed')
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new E2EError('balance simulation failed')
   return BigInt(scValToNative(sim.result.retval))
 }
 
@@ -107,7 +113,7 @@ function signCommitment(signer: Keypair, channel: string, amount: bigint): strin
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('domain'), val: xdr.ScVal.scvSymbol('chancmmt') }),
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol('network'),
-      val: xdr.ScVal.scvBytes(createHash('sha256').update(PASSPHRASE).digest()),
+      val: xdr.ScVal.scvBytes(NETWORK_ID),
     }),
   ])
   return signer.sign(commitment.toXDR()).toString('hex')
@@ -188,7 +194,7 @@ async function main(): Promise<void> {
     MPP_SESSION_DATABASE_URL: databaseUrl,
     MPP_SESSION_RPC_URL: RPC_URL,
     MPP_SESSION_CLOSE_SECRET: closing.secret(),
-    MPP_SECRET_KEY: createHash('sha256').update(Keypair.random().secret()).digest('hex'),
+    MPP_SECRET_KEY: randomBytes(32).toString('hex'),
     MPP_SESSION_CURRENCY: token,
     MPP_SESSION_CHANNEL_WASM_HASHES: wasmHash,
     MPP_SESSION_MIN_REFUND_WAITING_PERIOD: '100',
@@ -333,6 +339,12 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error)
+  // Only this script's own messages are printed: errors from pg or the SDK can
+  // carry the database URL or other environment values.
+  if (error instanceof E2EError) console.error(error.message)
+  else {
+    const code = (error as { code?: unknown } | null)?.code
+    console.error(`E2E failed with ${error instanceof Error ? error.name : typeof error}${typeof code === "string" ? ` (${code})` : ""}`)
+  }
   process.exit(1)
 })

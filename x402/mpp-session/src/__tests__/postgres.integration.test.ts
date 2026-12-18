@@ -92,7 +92,8 @@ describeDb('PostgreSQL store and registry', () => {
 
   it('keeps the latest commitment across a restart, and the channel can still be closed', async () => {
     const before = withCommitmentCapture(createPostgresStore({ pool: poolA }))
-    const chain = fakeChain(onChain(config, { closeEffectiveAtLedger: 1500 }))
+    // Registered while open; the funder starts a refund later, before the restart.
+    const chain = fakeChain(onChain(config))
     const registryBefore = createChannelRegistry({ pool: poolA, chain, config })
     await registryBefore.register(CHANNEL)
     for (let i = 1; i <= 10; i += 1) {
@@ -105,6 +106,8 @@ describeDb('PostgreSQL store and registry', () => {
         resource: 'GET /mpp/session/v1/ping',
       })
     }
+
+    chain.state.closeEffectiveAtLedger = 1500
 
     // "Restart": a brand-new pool, store, registry and closer.
     const fresh = new Pool({ connectionString: url })
