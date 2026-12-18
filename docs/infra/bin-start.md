@@ -42,6 +42,31 @@ bin/start --verbose safetrust hotel_industry     # also print full metadata logs
 `--restart` skips migrations and seeds. `--reset` and `--restart` cannot be
 combined. An unknown tenant name fails before any container starts.
 
+## Tearing down the stack
+
+Use `bin/teardown` to stop the stack or remove its local data:
+
+```bash
+bin/teardown --stop
+bin/teardown --stop postgres
+bin/teardown --volumes
+bin/teardown --images
+bin/teardown --system
+```
+
+`--stop` keeps data; it can also stop only `postgres`, `graphql-engine`, or
+`webhook`. `--volumes` removes the stack's containers, networks, and volumes.
+`--images` also removes the images used by the Compose project and dangling
+images. Both destructive modes ask for confirmation, or accept `--yes` to skip
+it. These modes affect the shared database volume for every tenant.
+
+`--system` additionally runs `docker system prune -a --volumes`, which can
+delete unused Docker data from every project on this machine. It shows
+`docker system df` first and always requires typing `delete everything`; it
+cannot be bypassed with `--yes` and requires a terminal.
+
+`bin/start --reset` and `bin/start --restart` use `bin/teardown` internally.
+
 ## Deployment summary
 
 Every run ends with one summary covering all tenants, including runs that fail
