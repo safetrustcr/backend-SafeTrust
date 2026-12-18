@@ -24,6 +24,8 @@ export interface SearchItemInput {
   deposit?: string;
   bedrooms?: number | null;
   maxGuests?: number | null;
+  /** Stored JSONB value; any JSON shape (default: a city/country object). */
+  address?: unknown;
 }
 
 /** GET /api/v1/properties/search */
@@ -33,7 +35,7 @@ export function searchBody(items: SearchItemInput[], hasMore = false) {
       id: item.id,
       name: item.name,
       description: item.description ?? null,
-      address: { city: 'La Fortuna', country: 'CR' },
+      address: 'address' in item ? item.address : { city: 'La Fortuna', country: 'CR' },
       bedrooms: item.bedrooms ?? 2,
       max_guests: item.maxGuests ?? 4,
       available: item.available ?? true,

@@ -171,6 +171,32 @@ describe('SafeTrustApiClient contract with the webhook', () => {
     expect(quote).toMatchObject({ available: false, depositUsdc: 30, propertyName: 'Booked Villa' });
   });
 
+  it('keeps every listing whatever JSON its stored address holds', async () => {
+    const api = new SafeTrustApiClient({
+      baseUrl: BASE_URL,
+      ledger: makeLedger(),
+      secretKey: Keypair.random().secret(),
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch: async () =>
+        jsonResponse(
+          searchBody([
+            { id: 'p1', name: 'Object', address: { city: 'La Fortuna' } },
+            { id: 'p2', name: 'Text', address: 'Monteverde, CR' },
+            { id: 'p3', name: 'Array', address: ['Calle 1', 'Tamarindo'] },
+            { id: 'p4', name: 'Null', address: null },
+          ])
+        ),
+    });
+
+    const result = await api.searchProperties({ checkIn: '2026-12-15', checkOut: '2026-12-18', guests: 2 });
+    expect(result.properties.map((p) => p.address)).toEqual([
+      { city: 'La Fortuna' },
+      'Monteverde, CR',
+      ['Calle 1', 'Tamarindo'],
+      null,
+    ]);
+  });
+
   it('fails on a missing required field instead of falling back', async () => {
     const legacy = {
       properties: [{ id: 'p1', name: 'Villa', price: 50, is_available: true, bedrooms: 2 }],

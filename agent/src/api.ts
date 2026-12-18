@@ -60,7 +60,10 @@ const propertySearchItemSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   description: z.string().nullable(),
-  address: z.union([z.string(), z.record(z.string(), z.unknown())]),
+  // `apartments.address` is an unconstrained JSONB column that the route
+  // returns as stored, so any JSON value is accepted: one listing with an
+  // unexpected shape must not fail the whole search response.
+  address: z.json(),
   bedrooms: z.number().int().nullable(),
   max_guests: z.number().int().nullable(),
   available: z.boolean(),
@@ -209,11 +212,15 @@ function toAmount(value: string): number {
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
+/** Any JSON value, as a JSONB column can store it. */
+export type JsonValue = z.infer<ReturnType<typeof z.json>>;
+
 export interface PropertyListing {
   id: string;
   name: string;
   description: string | null;
-  address: string | Record<string, unknown>;
+  /** Stored listing address: usually an object or a string, but any JSON value. */
+  address: JsonValue;
   bedrooms: number | null;
   maxGuests: number | null;
   available: boolean;
