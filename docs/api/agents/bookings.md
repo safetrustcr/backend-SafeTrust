@@ -136,16 +136,27 @@ The booking fee must be **settled**, not merely verified, before the reservation
 }
 ```
 
-> Missing/invalid payment proof returns the challenge below:
+> Missing/invalid payment proof returns the standard x402 v2 challenge below (also base64-encoded in the `PAYMENT-REQUIRED` header):
 ```json
 {
-  "error": "Payment Required",
   "x402Version": 2,
+  "error": "Payment Required",
+  "resource": {
+    "url": "https://api.safetrust.example/api/v1/bookings",
+    "description": "SafeTrust x402 payment ($0.10 USDC)",
+    "mimeType": "application/json"
+  },
   "accepts": [
     {
-      "maxAmountRequired": 0.10,
+      "scheme": "exact",
       "network": "stellar:testnet",
-      "recipient": "GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM"
+      "amount": "1000000",
+      "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "payTo": "GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM",
+      "maxTimeoutSeconds": 300,
+      "extra": {
+        "areFeesSponsored": true
+      }
     }
   ]
 }

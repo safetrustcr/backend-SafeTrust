@@ -289,8 +289,6 @@ describe('Agent bookings flow with an in-memory database (Issue #778)', () => {
         network: 'stellar:testnet',
         error: null,
       }),
-      buildPaymentRequirement: (amount: number) =>
-        JSON.stringify({ maxAmountRequired: amount, network: 'stellar:testnet' }),
     })
   })
 
