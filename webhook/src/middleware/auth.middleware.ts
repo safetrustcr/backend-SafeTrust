@@ -9,6 +9,8 @@ export interface RequestContext {
   tenantId: string;
   roles: string[];
   email?: string;
+  actor: 'user' | 'agent';
+  agentWallet?: string;
 }
 
 declare global {
@@ -123,11 +125,22 @@ export async function authMiddleware(
       return;
     }
 
+    // Agent identity is accepted only from the verified token, never request data.
+    const actor = decodedToken.actor === 'agent' ? 'agent' : 'user';
+    const walletClaim = typeof decodedToken.wallet === 'string'
+      ? decodedToken.wallet
+      : typeof decodedToken.agent_wallet === 'string'
+        ? decodedToken.agent_wallet
+        : undefined;
+    const agentWallet = actor === 'agent' ? walletClaim : undefined;
+
     const context: RequestContext = {
       uid: decodedToken.uid,
       tenantId,
       roles,
       email: decodedToken.email,
+      actor,
+      ...(agentWallet ? { agentWallet } : {}),
     };
 
     req.context = context;
