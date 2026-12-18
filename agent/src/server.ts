@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   DepositSubmissionError,
+  PROPERTY_TYPES,
   SafeTrustApiClient,
   type BookingRecord,
 } from './api';
@@ -210,6 +211,13 @@ export function createBookingAgentServer(
         min_bedrooms: z.number().int().positive().optional().describe('Minimum bedrooms'),
         min_price: z.number().positive().optional().describe('Minimum price in USDC'),
         max_price: z.number().positive().optional().describe('Maximum price in USDC'),
+        max_total_price: z.string()
+          .regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/)
+          .optional()
+          .describe('Maximum total price for the full stay, in USDC'),
+        property_type: z.array(z.enum(PROPERTY_TYPES)).min(1)
+          .optional()
+          .describe('Property types to include: apartment, house, or cottage'),
         pet_friendly: z.boolean().optional().describe('Filter by pet-friendly properties'),
         limit: z.number().int().positive().max(50).optional().describe('Max results to return'),
       },
@@ -224,6 +232,8 @@ export function createBookingAgentServer(
           minBedrooms: args.min_bedrooms,
           minPrice: args.min_price,
           maxPrice: args.max_price,
+          maxTotalPrice: args.max_total_price,
+          propertyType: args.property_type,
           petFriendly: args.pet_friendly,
           limit: args.limit,
         });

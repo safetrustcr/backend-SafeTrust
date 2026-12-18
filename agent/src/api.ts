@@ -33,6 +33,7 @@ export interface PropertyListing {
   name: string;
   description?: string | null;
   location?: string;
+  propertyType?: string;
   price: number;
   deposit: number;
   bedrooms: number;
@@ -40,6 +41,9 @@ export interface PropertyListing {
   petFriendly?: boolean;
   isAvailable?: boolean;
 }
+
+export const PROPERTY_TYPES = ['apartment', 'house', 'cottage'] as const;
+export type PropertyType = typeof PROPERTY_TYPES[number];
 
 export interface SearchPropertiesParams {
   location?: string;
@@ -49,6 +53,8 @@ export interface SearchPropertiesParams {
   minBedrooms?: number;
   minPrice?: number;
   maxPrice?: number;
+  maxTotalPrice?: string;
+  propertyType?: PropertyType[];
   petFriendly?: boolean;
   page?: number;
   limit?: number;
@@ -350,7 +356,7 @@ export class SafeTrustApiClient {
   }
 
   /**
-   * Free session call: search SafeTrust properties (`/api/v1/properties`).
+   * Free session call: search SafeTrust properties (`/api/v1/properties/search`).
    */
   public async searchProperties(
     params: SearchPropertiesParams = {}
@@ -366,7 +372,13 @@ export class SafeTrustApiClient {
       qs.set('min_bedrooms', String(params.minBedrooms));
     }
     if (params.minPrice !== undefined) qs.set('minPrice', String(params.minPrice));
-    if (params.maxPrice !== undefined) qs.set('maxPrice', String(params.maxPrice));
+    if (params.maxPrice !== undefined) qs.set('max_price', String(params.maxPrice));
+    if (params.maxTotalPrice !== undefined) {
+      qs.set('max_total_price', params.maxTotalPrice);
+    }
+    if (params.propertyType !== undefined) {
+      qs.set('property_type', params.propertyType.join(','));
+    }
     if (params.petFriendly !== undefined) {
       qs.set('petFriendly', String(params.petFriendly));
     }
@@ -375,7 +387,7 @@ export class SafeTrustApiClient {
 
     const querySuffix = qs.toString() ? `?${qs.toString()}` : '';
     const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/properties${querySuffix}`,
+      `${this.baseUrl}/api/v1/properties/search${querySuffix}`,
       {
         method: 'GET',
         headers,
@@ -397,7 +409,9 @@ export class SafeTrustApiClient {
 
     const rawList = data.properties ?? data.apartments ?? [];
     const properties: PropertyListing[] = rawList.map((item) => {
-      const price = Number(item.price ?? item.price_per_night ?? 0);
+      const price = Number(
+        item.nightly_price ?? item.price ?? item.price_per_night ?? 0
+      );
       const deposit = Number(
         item.deposit ?? item.deposit_usdc ?? item.warranty_deposit ?? price * 0.3
       );
@@ -412,6 +426,8 @@ export class SafeTrustApiClient {
             : typeof (item.address as Record<string, unknown>)?.location === 'string'
               ? String((item.address as Record<string, unknown>).location)
               : undefined,
+        propertyType:
+          typeof item.property_type === 'string' ? item.property_type : undefined,
         price,
         deposit,
         bedrooms: Number(item.bedrooms ?? 1),
@@ -423,7 +439,11 @@ export class SafeTrustApiClient {
               : undefined,
         petFriendly: Boolean(item.pet_friendly ?? item.petFriendly ?? false),
         isAvailable:
-          item.is_available !== undefined ? Boolean(item.is_available) : true,
+          item.available !== undefined
+            ? Boolean(item.available)
+            : item.is_available !== undefined
+              ? Boolean(item.is_available)
+              : true,
       };
     });
 
