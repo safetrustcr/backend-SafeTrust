@@ -170,6 +170,35 @@ export function createBookingAgentServer(
       };
   const bookingFundingState = new Map<string, BookingFundingState>();
 
+  /**
+   * The funded transition, shared by booking_status and the approved retry of
+   * an uncertain submission: record the saved deposit (the ledger is
+   * idempotent per booking, so whichever path sees funding first counts it
+   * once), then mark the booking funded. Never signs anything.
+   */
+  const markBookingFunded = (
+    bookingId: string,
+    state: Exclude<BookingFundingState, { status: 'in_flight' }>
+  ): void => {
+    if (state.status === 'uncertain') {
+      ledger.recordDeposit({
+        bookingId,
+        contractId: state.contractId,
+        amountUsdc: state.amountUsdc,
+        assetContract: state.assetContract,
+        txHash: state.txHash,
+      });
+    } else {
+      // A deposit accepted as pending is locked once SafeTrust funds it.
+      ledger.confirmPendingDeposit(bookingId);
+    }
+    const latest = api.getBooking(bookingId);
+    if (latest) {
+      latest.status = 'funded';
+    }
+    bookingFundingState.set(bookingId, { status: 'funded', txHash: state.txHash });
+  };
+
   const toolOk = (data: unknown) => formatToolResult(data, secretKey, false);
 
   const server = new McpServer({
@@ -554,21 +583,7 @@ export function createBookingAgentServer(
       bookingFundingState.set(bookingId, { status: 'in_flight' });
       const reconciled = await api.reconcileBookingFunding(bookingId);
       if (reconciled === 'funded') {
-        ledger.recordDeposit({
-          bookingId,
-          contractId: currentState.contractId,
-          amountUsdc: currentState.amountUsdc,
-          assetContract: currentState.assetContract,
-          txHash: currentState.txHash,
-        });
-        const latestFunded = api.getBooking(bookingId);
-        if (latestFunded) {
-          latestFunded.status = 'funded';
-        }
-        bookingFundingState.set(bookingId, {
-          status: 'funded',
-          txHash: currentState.txHash,
-        });
+        markBookingFunded(bookingId, currentState);
         throw new DepositVerificationError(
           'ALREADY_FUNDED',
           `Booking "${bookingId}" was already funded by prior transaction ${currentState.txHash}. Refusing duplicate signing.`
@@ -976,13 +991,10 @@ export function createBookingAgentServer(
         const status = await api.getBookingStatus(args.booking_id);
         if (status.depositFunded) {
           const state = bookingFundingState.get(args.booking_id);
+          // An in-flight state is a submission or a retry's reconciliation in
+          // progress; that path records the outcome itself.
           if (state && state.status !== 'in_flight') {
-            // A deposit accepted as pending is locked once SafeTrust funds it.
-            ledger.confirmPendingDeposit(args.booking_id);
-            bookingFundingState.set(args.booking_id, {
-              status: 'funded',
-              txHash: state.txHash,
-            });
+            markBookingFunded(args.booking_id, state);
           }
         }
         return toolOk({

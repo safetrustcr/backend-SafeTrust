@@ -919,6 +919,104 @@ describe('MCP Booking Agent Server', () => {
     expect(lines[7]).toBe('Fees 0.11 / 0.50 USDC · Deposit 45.00 / 50.00 USDC');
   });
 
+  it('records an uncertain deposit once when booking_status sees funding before the retry', async () => {
+    const kp = Keypair.random();
+    const contractId = StrKey.encodeContract(Buffer.alloc(32, 49));
+    let reservationStatus = 'escrow_created';
+    let submitCalls = 0;
+
+    const baseFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url;
+      if (url.endsWith('/api/v1/bookings/b_status_first/submit')) {
+        submitCalls += 1;
+        return jsonResponse({ error: 'gateway timeout' }, 504);
+      }
+      if (url.endsWith('/api/reservations/b_status_first')) {
+        return jsonResponse(
+          reservationBody({ reservationId: 'b_status_first', status: reservationStatus, contractId })
+        );
+      }
+      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+    };
+
+    const { server, api, ledger } = createBookingAgentServer({
+      secretKey: kp.secret(),
+      apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch,
+      allowFallbackConfirmation: true,
+      spendingConfig: {
+        maxFeePerCallUsdc: 0.1,
+        feeBudgetUsdc: 0.5,
+        maxDepositUsdc: 50,
+        network: 'testnet',
+        expectedPayTo: PLATFORM_WALLET,
+        expectedAssetContract: TESTNET_USDC,
+      },
+    });
+    api.registerBooking({
+      bookingId: 'b_status_first',
+      propertyId: 'p1',
+      propertyName: 'Villa Status',
+      contractId,
+      checkIn: '2026-12-15',
+      checkOut: '2026-12-20',
+      totalUsdc: 150,
+      depositUsdc: 40,
+      assetCode: 'USDC',
+      assetContract: TESTNET_USDC,
+      unsignedXdr: buildUnsignedFundEscrowXdr({
+        contractId,
+        signerPublicKey: kp.publicKey(),
+        amountUsdc: 40,
+        network: 'testnet',
+      }),
+      status: 'escrow_created',
+      feePaidUsdc: 0.1,
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'status-client', version: '1.0.0' }, { capabilities: {} });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const confirmOnce = async () => {
+      const prep = JSON.parse(
+        getToolText(
+          await client.callTool({ name: 'prepare_deposit', arguments: { booking_id: 'b_status_first' } })
+        )
+      );
+      return client.callTool({
+        name: 'confirm_deposit',
+        arguments: { confirmation_id: prep.confirmation_id, human_confirmed: true },
+      });
+    };
+
+    // 504: the outcome is uncertain and nothing is recorded yet.
+    expect((await confirmOnce()).isError).toBe(true);
+    expect(ledger.getDepositsLockedUsdc()).toBe(0);
+
+    // The status read sees funding first: the saved deposit is recorded.
+    reservationStatus = 'funded';
+    const status = JSON.parse(
+      getToolText(await client.callTool({ name: 'booking_status', arguments: { booking_id: 'b_status_first' } }))
+    );
+    expect(status.deposit_funded).toBe(true);
+    expect(ledger.getDepositsLockedUsdc()).toBe(40);
+    expect(ledger.getSummary().deposits).toEqual([
+      expect.objectContaining({ bookingId: 'b_status_first', amountUsdc: 40 }),
+    ]);
+
+    // A later approved retry or status read does not count it again or sign.
+    const retry = await confirmOnce();
+    expect(retry.isError).toBe(true);
+    expect(getToolText(retry)).toContain('ALREADY_FUNDED');
+    await client.callTool({ name: 'booking_status', arguments: { booking_id: 'b_status_first' } });
+    expect(ledger.getDepositsLockedUsdc()).toBe(40);
+    expect(submitCalls).toBe(1);
+
+    await client.close();
+  });
+
   it('tracks a 202 pending submission apart from locked deposits until SafeTrust funds it', async () => {
     const kp = Keypair.random();
     const contractId = StrKey.encodeContract(Buffer.alloc(32, 48));
