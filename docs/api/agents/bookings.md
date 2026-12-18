@@ -227,3 +227,13 @@ Content-Type: application/json
 - **Hold-to-Booking Idempotency**: If an agent retries `POST /api/v1/bookings` with the same `hold_id` (e.g., due to an HTTP client timeout), the backend detects that the hold has already been converted. It returns the existing `reservation_id`, `contract_id`, `deposit`, `asset`, and `unsigned_xdr` without deploying a second smart contract or charging a second deposit. Because the fee is only settled after this check, a converted hold is **not** charged the $0.10 booking fee again.
 - **Booking Fee Settlement Idempotency**: Settlement receipts are persisted in `safetrust.x402_settlements`, keyed by a hash of the `X-Payment` header. Retrying with the same payment proof reuses the confirmed settlement (including its transaction hash) instead of settling a second time. A still-in-flight settlement for the same proof returns `409 Conflict` / `settlement_pending`.
 - **Transaction Submission Deduplication**: Transaction submissions via `POST /api/v1/bookings/:id/submit` are recorded in `safetrust.escrow_confirmation_retries` with a unique constraint on `(tx_hash, escrow_action)`. Re-submitting the same signed XDR produces zero duplicate on-chain executions.
+
+
+## Booking origin metadata
+
+Holds and reservations record the authenticated origin in the database:
+
+- `created_via` is `agent` for a verified agent session and `web` for a regular user session.
+- `agent_wallet` stores the wallet from the verified agent session token. It is `NULL` for web sessions.
+- These values are derived exclusively from verified authentication context. Client-supplied `created_via` or `agent_wallet` body fields are ignored.
+- When an active hold is converted, its origin metadata is copied to the reservation so the original creator remains auditable.
