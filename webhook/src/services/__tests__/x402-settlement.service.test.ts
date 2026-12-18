@@ -30,6 +30,9 @@ function settledRow(holdId: string | null, reservationId: string | null = null) 
     tx_hash: 'settled-tx-hash',
     hold_id: holdId,
     reservation_id: reservationId,
+    amount_usdc: '0.10',
+    network: 'stellar:testnet',
+    payer_address: 'G_PAYER',
     updated_at: new Date(),
   }
 }
@@ -64,6 +67,9 @@ describe('x402 settlement service', () => {
       transactionHash: 'settled-tx-hash',
       reused: true,
       reservationId: null,
+      amountUsdc: 0.1,
+      network: 'stellar:testnet',
+      payer: 'G_PAYER',
     })
     expect(mockSettleX402Payment).not.toHaveBeenCalled()
   })

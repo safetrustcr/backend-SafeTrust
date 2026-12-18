@@ -8,7 +8,15 @@ import {
   releasePendingHold,
 } from '../../../repositories/hold.repository'
 import { logger } from '../../../middleware/logger'
-import { findSettledHoldFee, settleBookingFee } from '../../../services/x402-settlement.service'
+import {
+  findSettledHoldFee,
+  findSettledPaymentReceipt,
+  settleBookingFee,
+} from '../../../services/x402-settlement.service'
+import {
+  attachPaymentReceipt,
+  paymentReceiptBody,
+} from '../../../middleware/x402-payment.middleware'
 import {
   AuthError,
   ConflictError,
@@ -59,7 +67,7 @@ function isConfirmedNonPayment(error: unknown): boolean {
   return error instanceof ConflictError && error.code === 'settlement_hold_mismatch'
 }
 
-function sendHold(
+async function sendHold(
   res: Response,
   hold: {
     id: string
@@ -67,8 +75,16 @@ function sendHold(
     quote_deposit: string
     asset_code: string
   },
-  total: string
-): void {
+  total: string,
+  payment?: { paymentHeader?: string; amountUsdc: number }
+): Promise<void> {
+  // The settlement row is the receipt of record: it exists for fresh
+  // settlements and for resumed proofs alike, so look it up uniformly.
+  const receipt = payment?.paymentHeader
+    ? await findSettledPaymentReceipt(payment.paymentHeader, payment.amountUsdc)
+    : null
+  if (receipt) attachPaymentReceipt(res, receipt)
+
   res.status(201).json({
     hold_id: hold.id,
     expires_at: new Date(hold.expires_at).toISOString(),
@@ -77,6 +93,7 @@ function sendHold(
       deposit: Number(hold.quote_deposit).toFixed(2),
       asset: hold.asset_code,
     },
+    ...(receipt ? { payment: paymentReceiptBody(receipt) } : {}),
   })
 }
 
@@ -153,7 +170,7 @@ export async function createHoldHandler(
               new Date(current.expires_at).getTime() > Date.now()
 
             if (current?.status === 'active' && live) {
-              sendHold(res, current, current.quote_total)
+              await sendHold(res, current, current.quote_total, payment)
               return
             }
             if (!current || current.status === 'expired' || !live) {
@@ -172,7 +189,7 @@ export async function createHoldHandler(
           throw new ConflictError(`Hold is ${existing.status}`, { code: 'hold_not_active' })
         }
 
-        sendHold(res, existing, existing.quote_total)
+        await sendHold(res, existing, existing.quote_total, payment)
         return
       }
     }
@@ -239,7 +256,7 @@ export async function createHoldHandler(
       throw activationPending()
     }
 
-    sendHold(res, hold, hold.price_total)
+    await sendHold(res, hold, hold.price_total, payment)
   } catch (error) {
     next(error)
   }

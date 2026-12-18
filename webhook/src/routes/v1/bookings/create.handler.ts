@@ -4,9 +4,14 @@ import { createAgentBooking } from '../../../services/booking.service'
 import {
   bindSettlementToReservation,
   findSettledBookingFee,
+  findSettledPaymentReceipt,
   settleBookingFee,
   settlementIdempotencyKey,
 } from '../../../services/x402-settlement.service'
+import {
+  attachPaymentReceipt,
+  paymentReceiptBody,
+} from '../../../middleware/x402-payment.middleware'
 import {
   AuthError,
   ConflictError,
@@ -90,12 +95,22 @@ export async function createBookingHandler(
 
     const status = result.is_existing ? 200 : 201
 
+    // The settlement ledger is the receipt of record: it covers fresh
+    // settlements and reused proofs on idempotent retries alike. A converted
+    // hold retried with a different (verified but unsettled) proof simply has
+    // no receipt to return.
+    const receipt = x402?.paymentHeader
+      ? await findSettledPaymentReceipt(x402.paymentHeader, x402.amountUsdc)
+      : null
+    if (receipt) attachPaymentReceipt(res, receipt)
+
     res.status(status).json({
       reservation_id: result.reservation_id,
       contract_id: result.contract_id,
       deposit: result.deposit,
       asset: result.asset,
       unsigned_xdr: result.unsigned_xdr,
+      ...(receipt ? { payment: paymentReceiptBody(receipt) } : {}),
     })
   } catch (error) {
     next(error)
