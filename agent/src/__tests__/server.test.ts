@@ -980,7 +980,9 @@ describe('MCP Booking Agent Server', () => {
       paymentFetch: baseFetch,
     });
 
-    // 1. A 2-guest hold (60 USDC) must NOT override a 4-guest availability quote (45 USDC)
+    // 1. A 2-guest hold is not used for a 4-guest booking (SafeTrust would book
+    // the hold's own stay), and its 60 USDC quote does not override the
+    // 4-guest availability quote (45 USDC)
     await api.holdDates({
       propertyId: 'p1',
       checkIn: '2026-12-15',
@@ -993,12 +995,21 @@ describe('MCP Booking Agent Server', () => {
       checkOut: '2026-12-18',
       guests: 4,
     });
+    await expect(
+      api.createBooking({
+        propertyId: 'p1',
+        checkIn: '2026-12-15',
+        checkOut: '2026-12-18',
+        guests: 4,
+        holdId: 'h_2guests',
+      })
+    ).rejects.toThrow('does not match the requested booking');
+    expect(bookingCalls).toBe(0);
     const b1 = await api.createBooking({
       propertyId: 'p1',
       checkIn: '2026-12-15',
       checkOut: '2026-12-18',
       guests: 4,
-      holdId: 'h_2guests',
     });
     expect(b1.bookingId).toBe('book_ok_1');
     expect(b1.depositUsdc).toBe(45);

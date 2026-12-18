@@ -103,6 +103,8 @@ Content-Type: application/json
 }
 ```
 
+The booking is created from the hold's own stay. `property_id`, `check_in`, `check_out` and `guests` may be sent alongside `hold_id`; any of them that differs from the hold is rejected with `409` (`code: hold_terms_mismatch`) before the fee is settled.
+
 #### Request Body (Option B - Direct without hold)
 ```json
 {
@@ -151,7 +153,7 @@ The booking fee must be **settled**, not merely verified, before the reservation
 }
 ```
 
-**`409 Conflict`** (Hold not found, hold expired, not owned by caller, or not active)
+**`409 Conflict`** (Hold not found, hold expired, not owned by caller, not active, or its stay differs from the terms sent with it)
 ```json
 {
   "error": "Hold has expired",

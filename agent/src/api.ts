@@ -741,16 +741,28 @@ export class SafeTrustApiClient {
       params.checkOut,
       params.guests
     );
+    const holdMatchesRequest = (hold: HoldRecord): boolean =>
+      hold.propertyId === params.propertyId &&
+      hold.checkIn === params.checkIn &&
+      hold.checkOut === params.checkOut &&
+      hold.guests === params.guests;
     const getMatchingHold = (): HoldRecord | undefined => {
       const raw = params.holdId ? this.holdsById.get(params.holdId) : undefined;
-      return raw &&
-        raw.propertyId === params.propertyId &&
-        raw.checkIn === params.checkIn &&
-        raw.checkOut === params.checkOut &&
-        raw.guests === params.guests
-        ? raw
-        : undefined;
+      return raw && holdMatchesRequest(raw) ? raw : undefined;
     };
+
+    // SafeTrust books the hold's own stay, so a hold for other terms would be
+    // paid for and labeled as this request. Refuse it before paying. A hold
+    // this session does not know is checked by the webhook, which answers 409
+    // `hold_terms_mismatch` before settling the fee.
+    const knownHold = params.holdId ? this.holdsById.get(params.holdId) : undefined;
+    if (knownHold && !holdMatchesRequest(knownHold)) {
+      throw new Error(
+        `${operation}: hold ${knownHold.holdId} is for property ${knownHold.propertyId}, ` +
+          `${knownHold.checkIn} to ${knownHold.checkOut}, ${knownHold.guests} guest(s); ` +
+          'it does not match the requested booking. Nothing was paid.'
+      );
+    }
 
     // The server's quote for this stay, if one is known.
     const knownServerDeposit = (): number | undefined =>

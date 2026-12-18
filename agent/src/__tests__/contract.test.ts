@@ -650,6 +650,41 @@ describe('agent client against the real webhook routes', () => {
     expect(ledger.getFeesReservedUsdc()).toBe(0.01);
   });
 
+  it('refuses a hold that does not match the requested booking before paying', async () => {
+    const alice = makeAgent('alice');
+    const hold = await alice.api.holdDates({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 });
+    const settlementsAfterHold = mockDb.settlements.size;
+
+    // A hold this session placed is checked locally.
+    await expect(
+      alice.api.createBooking({ propertyId: BOOKED_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2, holdId: hold.holdId })
+    ).rejects.toThrow('does not match the requested booking');
+
+    // A hold the session does not know (another session of the same account)
+    // is checked by the webhook before the fee settles.
+    const other = makeAgent('alice');
+    await expect(
+      other.api.createBooking({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 3, holdId: hold.holdId })
+    ).rejects.toThrow(/create_booking failed \(409\).*hold_terms_mismatch/);
+
+    expect(mockDb.settlements.size).toBe(settlementsAfterHold);
+    expect(mockDb.holds.get(hold.holdId)?.status).toBe('active');
+    expect([...mockDb.reservations.values()].filter((r) => r.guest_id === 'alice')).toEqual([]);
+    expect(alice.ledger.getFeesSpentUsdc()).toBe(0.01);
+    expect(other.ledger.getFeesSpentUsdc()).toBe(0);
+    expect(other.ledger.getFeesReservedUsdc()).toBe(0);
+
+    // The matching request still converts the hold.
+    const booking = await other.api.createBooking({
+      propertyId: VILLA_ID,
+      checkIn: CHECK_IN,
+      checkOut: CHECK_OUT,
+      guests: 2,
+      holdId: hold.holdId,
+    });
+    expect(mockDb.reservations.get(booking.bookingId)?.booking_hold_id).toBe(hold.holdId);
+  });
+
   it('shows an unavailable property as unavailable', async () => {
     const { api } = makeAgent('alice');
     const quote = await api.checkAvailability({

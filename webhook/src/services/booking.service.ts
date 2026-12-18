@@ -613,6 +613,17 @@ export async function createAgentBooking(
       throw new ConflictError('Hold is not owned by the caller', { code: 'hold_not_owned' })
     }
 
+    // The reservation is created from the hold's own terms. Stay terms sent
+    // alongside hold_id must name that same stay, so a caller is never charged
+    // for one property while it asked for another. Checked before any fee is
+    // settled, including on an idempotent retry of a converted hold.
+    assertHoldMatchesRequest(hold, {
+      propertyId: directPropertyId,
+      checkIn: directCheckIn,
+      checkOut: directCheckOut,
+      guests: directGuests,
+    })
+
     // Idempotency check: retrying the same converted hold returns existing reservation and XDR
     if (hold.status === 'converted') {
       // The reservation created from this hold may have been cancelled (by the
@@ -962,6 +973,39 @@ export async function createAgentBooking(
     asset: quote.asset,
     wallets,
   })
+}
+
+/**
+ * Reject stay terms that conflict with the hold they came with. Terms the
+ * caller left out are not compared, so a bare hold_id stays convertible.
+ */
+function assertHoldMatchesRequest(
+  hold: { apartment_id: string; check_in: Date | string; check_out: Date | string; guests: number },
+  requested: { propertyId?: string; checkIn?: string; checkOut?: string; guests?: number }
+): void {
+  const mismatched: string[] = []
+  // Property ids compare case-insensitively: the same UUID may arrive upper-cased.
+  if (
+    requested.propertyId !== undefined &&
+    requested.propertyId.toLowerCase() !== String(hold.apartment_id).toLowerCase()
+  ) {
+    mismatched.push('property_id')
+  }
+  if (requested.checkIn !== undefined && requested.checkIn !== toDateOnly(hold.check_in)) {
+    mismatched.push('check_in')
+  }
+  if (requested.checkOut !== undefined && requested.checkOut !== toDateOnly(hold.check_out)) {
+    mismatched.push('check_out')
+  }
+  if (requested.guests !== undefined && requested.guests !== hold.guests) {
+    mismatched.push('guests')
+  }
+  if (mismatched.length > 0) {
+    throw new ConflictError(
+      `Hold does not match the requested booking (${mismatched.join(', ')})`,
+      { code: 'hold_terms_mismatch' }
+    )
+  }
 }
 
 /**
