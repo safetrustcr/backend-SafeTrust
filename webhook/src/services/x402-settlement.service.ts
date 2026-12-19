@@ -32,6 +32,13 @@ export interface X402SettlementInput {
    * persisted so a payment proof can never be reused for a different hold.
    */
   holdId?: string | null
+  /**
+   * User the fee is paid for: the session uid of the caller. Omit (or pass
+   * null) for public paid routes, whose settlements stay unattributed.
+   */
+  userId?: string | null
+  /** Tenant of that session. Null for public paid routes. */
+  tenantId?: string | null
 }
 
 export interface X402SettlementReceipt {
@@ -232,6 +239,8 @@ export async function settleBookingFee(
   const idempotencyKey = settlementIdempotencyKey(input.paymentHeader, input.amountUsdc)
   const purpose = input.purpose ?? 'booking_fee'
   const holdId = input.holdId ?? null
+  const userId = input.userId ?? null
+  const tenantId = input.tenantId ?? null
   const existing = await findSettlement(idempotencyKey)
 
   if (existing?.status === 'settled') {
@@ -271,6 +280,17 @@ export async function settleBookingFee(
               error = NULL,
               attempts = attempts + 1,
               hold_id = COALESCE($3, hold_id),
+              -- First attribution wins: a retry never reassigns a fee that
+              -- already names a user. The session uid is a Firebase uid, so it
+              -- is resolved to the canonical users.id (same rule as
+              -- findUserByUid). The tenant moves with the user: it is taken
+              -- from the claiming session only while the row has no user, so
+              -- the stored pair always names one session.
+              tenant_id = CASE WHEN user_id IS NULL THEN COALESCE($5, tenant_id) ELSE tenant_id END,
+              user_id = COALESCE(
+                user_id,
+                (SELECT id FROM safetrust.users WHERE id = $4 OR firebase_uid = $4 LIMIT 1)
+              ),
               claim_token = gen_random_uuid(),
               updated_at = NOW()
         WHERE idempotency_key = $1
@@ -278,7 +298,7 @@ export async function settleBookingFee(
           AND (status <> 'pending'
                OR updated_at <= NOW() - ($2 || ' milliseconds')::interval)
         RETURNING claim_token`,
-      [idempotencyKey, String(SETTLEMENT_PENDING_TIMEOUT_MS), holdId]
+      [idempotencyKey, String(SETTLEMENT_PENDING_TIMEOUT_MS), holdId, userId, tenantId]
     )
 
     if ((claimed.rowCount ?? 0) === 0) {
@@ -303,8 +323,14 @@ export async function settleBookingFee(
   } else {
     const inserted = await db.query<{ id: string; claim_token: string }>(
       `INSERT INTO safetrust.x402_settlements
-         (idempotency_key, purpose, amount_usdc, network, payer_address, hold_id, status, attempts)
-       VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1)
+         (idempotency_key, purpose, amount_usdc, network, payer_address, hold_id,
+          user_id, tenant_id, status, attempts)
+       -- The user is looked up rather than trusted: the session uid (a Firebase
+       -- uid) is resolved to the canonical users.id, and one with no users row
+       -- is stored as unattributed instead of failing a payment that has
+       -- already been verified.
+       VALUES ($1, $2, $3, $4, $5, $6,
+               (SELECT id FROM safetrust.users WHERE id = $7 OR firebase_uid = $7 LIMIT 1), $8, 'pending', 1)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id, claim_token`,
       [
@@ -314,6 +340,8 @@ export async function settleBookingFee(
         input.network ?? null,
         input.payer ?? null,
         holdId,
+        userId,
+        tenantId,
       ]
     )
     if ((inserted.rowCount ?? 0) === 0) {

@@ -72,6 +72,9 @@ export async function createBookingHandler(
           // Binds the receipt to this hold so the same proof cannot be
           // replayed against a different one.
           holdId: holdId ?? null,
+          // Who the fee was paid for, so it shows up in their agent activity.
+          userId: x402.userId,
+          tenantId: x402.tenantId,
         })
         return {
           reused: receipt.reused,
