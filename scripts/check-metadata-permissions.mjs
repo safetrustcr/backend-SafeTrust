@@ -24,11 +24,11 @@
  * Usage: node scripts/check-metadata-permissions.mjs
  * Exit code 0 when every rule holds, 1 with a list of the violations.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-const METADATA_ROOT = path.join('metadata', 'tenants');
+const METADATA_ROOT = path.join("metadata", "tenants");
 
 /**
  * Tables whose permissions are security sensitive.
@@ -46,46 +46,134 @@ const METADATA_ROOT = path.join('metadata', 'tenants');
  */
 const RULES = [
   {
-    tenant: 'safetrust',
-    table: 'x402_settlements',
+    tenant: "safetrust",
+    table: "x402_settlements",
     writableRoles: [],
     guestHiddenColumns: [
-      'claim_token',
-      'idempotency_key',
-      'error',
-      'attempts',
-      'metadata',
+      "claim_token",
+      "idempotency_key",
+      "error",
+      "attempts",
+      "metadata",
     ],
-    guestFilterPath: ['hold', 'user_id'],
-    guestMustFilterOn: 'X-Hasura-User-Id',
+    guestFilterPath: ["hold", "user_id"],
+    guestMustFilterOn: "X-Hasura-User-Id",
   },
 ];
 
 const WRITE_PERMISSION_KEYS = [
-  'insert_permissions',
-  'update_permissions',
-  'delete_permissions',
+  "insert_permissions",
+  "update_permissions",
+  "delete_permissions",
 ];
 
 function readLines(file) {
-  return fs.readFileSync(file, 'utf8').split('\n');
+  return fs.readFileSync(file, "utf8").split("\n");
 }
 
 function indentOf(line) {
   return line.length - line.trimStart().length;
 }
 
-/** `value # comment` -> `value`; a value that is only a comment becomes ''. */
+/**
+ * `value # comment` -> `value`; a value that is only a comment becomes ''.
+ * A `#` inside a quoted scalar is not a comment, so the scan tracks quotes.
+ */
 function stripTrailingComment(value) {
-  const hash = value.indexOf(' #');
-  return (hash === -1 ? value : value.slice(0, hash)).trim();
+  let quote = null;
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i];
+    if (quote) {
+      if (quote === '"' && char === "\\") {
+        i += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === "#" && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
 }
 
-/** `"claim_token"` and `'claim_token'` both -> `claim_token`. */
+const YAML_ESCAPES = {
+  0: "\0",
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\x85",
+  _: "\xa0",
+  L: "\u2028",
+  P: "\u2029",
+};
+
+/**
+ * `"claim_token"` and `'claim_token'` both -> `claim_token`, with the escapes a
+ * quoted scalar can carry decoded. Hasura reads `"claim\x5ftoken"` as
+ * `claim_token`, so a name that keeps its backslash would slip past the
+ * hidden-column comparison; an escape that cannot be decoded throws instead of
+ * being compared verbatim.
+ */
 function unquote(token) {
   const trimmed = token.trim();
-  const match = trimmed.match(/^(['"])(.*)\1$/);
-  return match ? match[2] : trimmed;
+  const match = trimmed.match(/^(['"])([\s\S]*)\1$/);
+  if (!match) return trimmed;
+  const quote = match[1];
+  const body = match[2];
+  if (quote === "'") return body.replace(/''/g, "'");
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const next = body[i + 1];
+    if (next === undefined) {
+      throw new Error(`unterminated escape in "${trimmed}"`);
+    }
+    if (next === "x" || next === "u" || next === "U") {
+      const width = next === "x" ? 2 : next === "u" ? 4 : 8;
+      const hex = body.slice(i + 2, i + 2 + width);
+      if (hex.length !== width || !/^[0-9A-Fa-f]+$/.test(hex)) {
+        throw new Error(`bad \\${next} escape in "${trimmed}"`);
+      }
+      out += String.fromCodePoint(parseInt(hex, 16));
+      i += 1 + width;
+      continue;
+    }
+    if (!Object.hasOwn(YAML_ESCAPES, next)) {
+      throw new Error(`unsupported escape \\${next} in "${trimmed}"`);
+    }
+    out += YAML_ESCAPES[next];
+    i += 1;
+  }
+  return out;
+}
+
+/** `unquote` for the column lists, where a bad escape is a reported failure. */
+function unquoteColumn(token) {
+  try {
+    return { value: unquote(token) };
+  } catch (error) {
+    return { error: error.message };
+  }
 }
 
 /** `[]` declares no permission; anything else under the key declares one. */
@@ -104,7 +192,7 @@ function topLevelKeys(lines) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.trim().length === 0 || indentOf(line) !== 0) continue;
-    const match = line.match(/^([A-Za-z0-9_]+):(.*)$/);
+    const match = line.match(/^("[^"]*"|'[^']*'|[A-Za-z0-9_]+):(.*)$/);
     if (!match) continue;
     const block = [];
     for (let j = i + 1; j < lines.length; j += 1) {
@@ -116,7 +204,7 @@ function topLevelKeys(lines) {
       block.push(lines[j]);
     }
     entries.push({
-      key: match[1],
+      key: unquote(match[1]),
       value: stripTrailingComment(match[2]),
       block,
     });
@@ -149,13 +237,22 @@ function parseFlowSequence(value) {
   if (!match) return null;
   const body = match[1].trim();
   if (body.length === 0) return [];
-  const items = body.split(',');
+  const items = body.split(",");
   const columns = [];
   for (const item of items) {
     const token = item.trim();
     if (token.length === 0) return null;
     if (/[[\]{}]/.test(token)) return null;
-    columns.push(unquote(token));
+    if (
+      token.startsWith("!") ||
+      token.startsWith("&") ||
+      token.startsWith("*")
+    ) {
+      return null;
+    }
+    const decoded = unquoteColumn(token);
+    if (decoded.error) return null;
+    columns.push(decoded.value);
   }
   return columns;
 }
@@ -167,10 +264,10 @@ function parseFlowSequence(value) {
  */
 function parseColumns(value, nested) {
   if (value.length > 0) {
-    if (value.startsWith('[')) {
+    if (value.startsWith("[")) {
       const columns = parseFlowSequence(value);
       if (!columns) {
-        return { error: 'column list is flow style and cannot be parsed' };
+        return { error: "column list is flow style and cannot be parsed" };
       }
       return { columns };
     }
@@ -179,19 +276,25 @@ function parseColumns(value, nested) {
 
   const columns = [];
   for (const line of nested) {
-    if (line.trim().length === 0 || line.trim().startsWith('#')) continue;
+    if (line.trim().length === 0 || line.trim().startsWith("#")) continue;
     const item = line.match(/^\s*-\s*(.+?)\s*$/);
     if (!item) {
-      return { error: 'column entry is not a plain list item' };
+      return { error: "column entry is not a plain list item" };
     }
-    const token = item[1];
+    const token = stripTrailingComment(item[1]);
     if (/[[\]{}]/.test(token)) {
-      return { error: 'column entry is not a plain scalar' };
+      return { error: "column entry is not a plain scalar" };
     }
-    if (token.startsWith('!') || token.startsWith('&') || token.startsWith('*')) {
-      return { error: 'column entry uses a YAML tag, anchor or alias' };
+    if (
+      token.startsWith("!") ||
+      token.startsWith("&") ||
+      token.startsWith("*")
+    ) {
+      return { error: "column entry uses a YAML tag, anchor or alias" };
     }
-    columns.push(unquote(token));
+    const decoded = unquoteColumn(token);
+    if (decoded.error) return { error: decoded.error };
+    columns.push(decoded.value);
   }
   return { columns };
 }
@@ -201,7 +304,7 @@ function parseColumns(value, nested) {
  * filterValue, filterLines }` entries: one per `- role:` item.
  */
 function selectPermissions(lines) {
-  const block = findTopLevel(lines, 'select_permissions');
+  const block = findTopLevel(lines, "select_permissions");
   if (!block) return [];
 
   const entries = [];
@@ -232,10 +335,10 @@ function selectPermissions(lines) {
     let columns = [];
     let columnsError = null;
     if (columnsIndex === -1) {
-      columnsError = 'no columns key, so the readable columns are unknown';
+      columnsError = "no columns key, so the readable columns are unknown";
     } else {
       const rawValue = stripTrailingComment(
-        entry.lines[columnsIndex].replace(/^\s*columns:/, ''),
+        entry.lines[columnsIndex].replace(/^\s*columns:/, ""),
       );
       const parsed = parseColumns(
         rawValue,
@@ -252,12 +355,18 @@ function selectPermissions(lines) {
     let filterLines = [];
     if (filterIndex !== -1) {
       filterValue = stripTrailingComment(
-        entry.lines[filterIndex].replace(/^\s*filter:/, ''),
+        entry.lines[filterIndex].replace(/^\s*filter:/, ""),
       );
       filterLines = nestedLines(entry.lines, filterIndex);
     }
 
-    return { role: entry.role, columns, columnsError, filterValue, filterLines };
+    return {
+      role: entry.role,
+      columns,
+      columnsError,
+      filterValue,
+      filterLines,
+    };
   });
 }
 
@@ -268,23 +377,23 @@ function selectPermissions(lines) {
  * caller does not own, so only the exact chain is accepted.
  */
 function ownershipFilterProblem(entry, rule) {
-  const expected = `${rule.guestFilterPath.join('.')} = ${rule.guestMustFilterOn}`;
+  const expected = `${rule.guestFilterPath.join(".")} = ${rule.guestMustFilterOn}`;
 
   if (entry.filterValue === null) {
     return `has no guest filter; a guest could read every row (expected ${expected})`;
   }
   if (entry.filterValue.length > 0) {
-    if (entry.filterValue === '{}') {
+    if (entry.filterValue === "{}") {
       return `has an empty guest filter, so a guest could read every row (expected ${expected})`;
     }
     return `writes its guest filter in flow style ("${entry.filterValue}"), which cannot be checked; write it as ${expected}`;
   }
 
   const steps = entry.filterLines
-    .filter((line) => line.trim().length > 0 && !line.trim().startsWith('#'))
+    .filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"))
     .map((line) => ({ indent: indentOf(line), text: line.trim() }));
 
-  const chain = [...rule.guestFilterPath, '_eq'];
+  const chain = [...rule.guestFilterPath, "_eq"];
   if (steps.length !== chain.length) {
     return `guest filter does not restrict every branch to ${expected}`;
   }
@@ -298,12 +407,12 @@ function ownershipFilterProblem(entry, rule) {
       return `guest filter does not restrict every branch to ${expected}`;
     }
     if (isLeaf) {
-      const leaf = unquote((match[2] ?? '').trim());
+      const leaf = unquote((match[2] ?? "").trim());
       if (leaf !== rule.guestMustFilterOn) {
-        return `guest filter compares ${rule.guestFilterPath.join('.')} to "${leaf}" instead of ${rule.guestMustFilterOn}`;
+        return `guest filter compares ${rule.guestFilterPath.join(".")} to "${leaf}" instead of ${rule.guestMustFilterOn}`;
       }
     } else {
-      if ((match[2] ?? '').trim().length > 0) {
+      if ((match[2] ?? "").trim().length > 0) {
         return `guest filter does not restrict every branch to ${expected}`;
       }
       if (step.indent <= previousIndent) {
@@ -318,8 +427,8 @@ function ownershipFilterProblem(entry, rule) {
 
 function checkTenant(tenant) {
   const problems = [];
-  const tablesDir = path.join(METADATA_ROOT, tenant, 'databases', 'tables');
-  const indexPath = path.join(tablesDir, 'tables.yaml');
+  const tablesDir = path.join(METADATA_ROOT, tenant, "databases", "tables");
+  const indexPath = path.join(tablesDir, "tables.yaml");
 
   if (!fs.existsSync(indexPath)) {
     problems.push(`${tenant}: missing ${indexPath}`);
@@ -333,7 +442,7 @@ function checkTenant(tenant) {
 
   const present = fs
     .readdirSync(tablesDir)
-    .filter((name) => name.endsWith('.yaml') && name !== 'tables.yaml');
+    .filter((name) => name.endsWith(".yaml") && name !== "tables.yaml");
 
   for (const file of present) {
     if (!included.includes(file)) {
@@ -372,7 +481,9 @@ function checkTenant(tenant) {
       );
     }
 
-    const guest = selectPermissions(lines).find((entry) => entry.role === 'guest');
+    const guest = selectPermissions(lines).find(
+      (entry) => entry.role === "guest",
+    );
     if (!guest) {
       problems.push(`${tenant}: ${rule.table} has no guest select permission`);
       continue;
@@ -426,10 +537,10 @@ if (isEntrypoint()) {
   }
 
   if (problems.length > 0) {
-    console.error('metadata permissions: failed');
+    console.error("metadata permissions: failed");
     for (const problem of problems) console.error(`  - ${problem}`);
     process.exit(1);
   }
 
-  console.log('metadata permissions: ok');
+  console.log("metadata permissions: ok");
 }
