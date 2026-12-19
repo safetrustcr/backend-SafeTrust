@@ -1,6 +1,5 @@
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express'
 import { paymentMiddleware } from '@x402/express'
-import type { HTTPRequestContext } from '@x402/core/http'
 import { initializeEscrowHandler } from './initialize.handler'
 import { authMiddleware } from '../../middleware/auth.middleware'
 import { apiRouteIpRateLimit } from '../../middleware/rate-limit'
@@ -28,7 +27,6 @@ let cachedPaymentMiddleware: RequestHandler | null = null
 export function buildPaymentMiddleware(): RequestHandler {
   const config = getX402Config()
   const server = getActiveX402ResourceServer()
-  const discovery = escrowInitializeRouteMetadata(config.network)
 
   return paymentMiddleware(
     {
@@ -41,40 +39,7 @@ export function buildPaymentMiddleware(): RequestHandler {
             payTo: config.payTo,
           },
         ],
-        ...discovery,
-        unpaidResponseBody: (context: HTTPRequestContext) => {
-          const extensions = discovery.extensions
-            ? server.enrichExtensions(discovery.extensions, context)
-            : undefined
-          return {
-            contentType: 'application/json',
-            body: {
-              error: 'Payment Required',
-              x402Version: 2,
-              resource: {
-                url: context.adapter.getUrl(),
-                description: discovery.description,
-                mimeType: discovery.mimeType,
-                serviceName: discovery.serviceName,
-                tags: discovery.tags,
-              },
-              accepts: [
-                {
-                  scheme: 'exact',
-                  network: config.network,
-                  asset: {
-                    code: 'USDC',
-                    contract:
-                      config.network === 'stellar:pubnet'
-                        ? 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
-                        : 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
-                  },
-                  facilitator_url: config.facilitatorUrl,
-                  pay_to: config.payTo,
-                },
-              ],
-              ...(extensions && Object.keys(extensions).length > 0 ? { extensions } : {}),
-            },
+        ...escrowInitializeRouteMetadata(config.network),
         description: 'SafeTrust escrow initialization fee',
         mimeType: 'application/json',
         unpaidResponseBody: async () => {
@@ -98,7 +63,8 @@ export function buildPaymentMiddleware(): RequestHandler {
                 description: 'SafeTrust escrow initialization fee',
                 mimeType: 'application/json',
               },
-              'Payment Required'
+              'Payment Required',
+              escrowInitializeRouteMetadata(config.network).extensions
             ),
           }
         },
