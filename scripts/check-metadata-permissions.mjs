@@ -10,15 +10,23 @@
  *      tables.yaml lists a file that does not exist;
  *   2. a table that must stay read-only for guests grows an insert, update or
  *      delete permission, exposes a column that is internal bookkeeping, or
- *      loses the X-Hasura-User-Id filter that keeps rows owner-scoped.
+ *      loses the hold.user_id = X-Hasura-User-Id filter that keeps rows
+ *      owner-scoped.
  *
  * Dependency free on purpose: it runs in CI without `npm ci`.
+ *
+ * It is not a general YAML parser, so it refuses syntax it cannot read instead
+ * of silently treating it as safe: an unparsable column list, a flow-style
+ * guest filter or a nested filter branch is reported as a problem, not
+ * skipped. The metadata files keep one role per `- role:` item in block style,
+ * which is what this check reads.
  *
  * Usage: node scripts/check-metadata-permissions.mjs
  * Exit code 0 when every rule holds, 1 with a list of the violations.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const METADATA_ROOT = path.join('metadata', 'tenants');
 
@@ -31,8 +39,10 @@ const METADATA_ROOT = path.join('metadata', 'tenants');
  * - `guestHiddenColumns` are internal bookkeeping (ownership tokens,
  *   idempotency keys, retry counters, raw provider payloads) and must never
  *   reach the client.
- * - `guestMustFilterOn` requires the guest select filter to reference the
- *   session variable, so a query can never widen past the owner's rows.
+ * - `guestFilterPath` is the relationship chain the guest filter must follow,
+ *   and `guestMustFilterOn` the session variable its leaf must be compared to.
+ *   The filter has to be exactly that chain: one extra branch (`_or`, `_and`,
+ *   `_not`) would let a guest read rows it does not own.
  */
 const RULES = [
   {
@@ -46,6 +56,7 @@ const RULES = [
       'attempts',
       'metadata',
     ],
+    guestFilterPath: ['hold', 'user_id'],
     guestMustFilterOn: 'X-Hasura-User-Id',
   },
 ];
@@ -60,65 +71,249 @@ function readLines(file) {
   return fs.readFileSync(file, 'utf8').split('\n');
 }
 
-/** Lines of one top-level key block, excluding the key line itself. */
-function topLevelBlock(lines, key) {
-  const start = lines.findIndex((line) => line === `${key}:`);
-  if (start === -1) return null;
-  const block = [];
-  for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^\S/.test(lines[i])) break;
-    block.push(lines[i]);
-  }
-  return block;
+function indentOf(line) {
+  return line.length - line.trimStart().length;
+}
+
+/** `value # comment` -> `value`; a value that is only a comment becomes ''. */
+function stripTrailingComment(value) {
+  const hash = value.indexOf(' #');
+  return (hash === -1 ? value : value.slice(0, hash)).trim();
+}
+
+/** `"claim_token"` and `'claim_token'` both -> `claim_token`. */
+function unquote(token) {
+  const trimmed = token.trim();
+  const match = trimmed.match(/^(['"])(.*)\1$/);
+  return match ? match[2] : trimmed;
+}
+
+/** `[]` declares no permission; anything else under the key declares one. */
+function isEmptyFlowSequence(value) {
+  return /^\[\s*\]$/.test(value);
 }
 
 /**
- * Reads the `select_permissions` list into `{ role, columns, filterLines }`
- * entries. The metadata files keep one role per `- role:` item, which is all
- * this check needs; it does not try to be a general YAML parser.
+ * Top-level keys of a metadata file, with the value written on the key line
+ * (already stripped of a trailing comment) and the lines nested under it.
+ * A key written as `update_permissions: # restricted` still has to count as
+ * declaring that permission, so the key line is matched on the key itself.
+ */
+function topLevelKeys(lines) {
+  const entries = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim().length === 0 || indentOf(line) !== 0) continue;
+    const match = line.match(/^([A-Za-z0-9_]+):(.*)$/);
+    if (!match) continue;
+    const block = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (lines[j].trim().length === 0) {
+        block.push(lines[j]);
+        continue;
+      }
+      if (indentOf(lines[j]) === 0) break;
+      block.push(lines[j]);
+    }
+    entries.push({
+      key: match[1],
+      value: stripTrailingComment(match[2]),
+      block,
+    });
+  }
+  return entries;
+}
+
+function findTopLevel(lines, key) {
+  return topLevelKeys(lines).find((entry) => entry.key === key) ?? null;
+}
+
+/** Lines nested one level under `index`, up to the next line at or above it. */
+function nestedLines(lines, index) {
+  const base = indentOf(lines[index]);
+  const nested = [];
+  for (let i = index + 1; i < lines.length; i += 1) {
+    if (lines[i].trim().length === 0) {
+      nested.push(lines[i]);
+      continue;
+    }
+    if (indentOf(lines[i]) <= base) break;
+    nested.push(lines[i]);
+  }
+  return nested;
+}
+
+/** `[id, "claim_token"]` -> ['id', 'claim_token'], or null when not a plain list. */
+function parseFlowSequence(value) {
+  const match = value.match(/^\[(.*)\]$/);
+  if (!match) return null;
+  const body = match[1].trim();
+  if (body.length === 0) return [];
+  const items = body.split(',');
+  const columns = [];
+  for (const item of items) {
+    const token = item.trim();
+    if (token.length === 0) return null;
+    if (/[[\]{}]/.test(token)) return null;
+    columns.push(unquote(token));
+  }
+  return columns;
+}
+
+/**
+ * Reads a `columns:` value in the block or the flow representation.
+ * Returns `{ columns }` or `{ error }`; an unreadable value is never reported
+ * as an empty allowlist, because an empty allowlist would hide every leak.
+ */
+function parseColumns(value, nested) {
+  if (value.length > 0) {
+    if (value.startsWith('[')) {
+      const columns = parseFlowSequence(value);
+      if (!columns) {
+        return { error: 'column list is flow style and cannot be parsed' };
+      }
+      return { columns };
+    }
+    return { error: `cannot parse columns value "${value}"` };
+  }
+
+  const columns = [];
+  for (const line of nested) {
+    if (line.trim().length === 0 || line.trim().startsWith('#')) continue;
+    const item = line.match(/^\s*-\s*(.+?)\s*$/);
+    if (!item) {
+      return { error: 'column entry is not a plain list item' };
+    }
+    const token = item[1];
+    if (/[[\]{}]/.test(token)) {
+      return { error: 'column entry is not a plain scalar' };
+    }
+    if (token.startsWith('!') || token.startsWith('&') || token.startsWith('*')) {
+      return { error: 'column entry uses a YAML tag, anchor or alias' };
+    }
+    columns.push(unquote(token));
+  }
+  return { columns };
+}
+
+/**
+ * Reads the `select_permissions` list into `{ role, columnsError, columns,
+ * filterValue, filterLines }` entries: one per `- role:` item.
  */
 function selectPermissions(lines) {
-  const block = topLevelBlock(lines, 'select_permissions');
+  const block = findTopLevel(lines, 'select_permissions');
   if (!block) return [];
 
   const entries = [];
   let current = null;
-  let mode = null;
 
-  for (const line of block) {
+  for (const line of block.block) {
     const roleMatch = line.match(/^\s*-\s*role:\s*(\S+)\s*$/);
     if (roleMatch) {
-      current = { role: roleMatch[1], columns: [], filterLines: [] };
+      current = {
+        role: unquote(roleMatch[1]),
+        lines: [],
+      };
       entries.push(current);
-      mode = null;
       continue;
     }
     if (!current) continue;
+    current.lines.push(line);
+  }
 
-    if (/^\s*columns:\s*$/.test(line)) {
-      mode = 'columns';
-      continue;
-    }
-    if (/^\s*filter:\s*(.*)$/.test(line)) {
-      mode = 'filter';
-      const inline = line.replace(/^\s*filter:\s*/, '').trim();
-      if (inline) current.filterLines.push(inline);
-      continue;
-    }
-    if (/^\s*(comment|allow_aggregations|computed_fields|preset):/.test(line)) {
-      mode = null;
-      continue;
+  return entries.map((entry) => {
+    const columnsIndex = entry.lines.findIndex((line) =>
+      /^\s*columns:(.*)$/.test(line),
+    );
+    const filterIndex = entry.lines.findIndex((line) =>
+      /^\s*filter:(.*)$/.test(line),
+    );
+
+    let columns = [];
+    let columnsError = null;
+    if (columnsIndex === -1) {
+      columnsError = 'no columns key, so the readable columns are unknown';
+    } else {
+      const rawValue = stripTrailingComment(
+        entry.lines[columnsIndex].replace(/^\s*columns:/, ''),
+      );
+      const parsed = parseColumns(
+        rawValue,
+        nestedLines(entry.lines, columnsIndex),
+      );
+      if (parsed.error) {
+        columnsError = parsed.error;
+      } else {
+        columns = parsed.columns;
+      }
     }
 
-    if (mode === 'columns') {
-      const column = line.match(/^\s*-\s*([A-Za-z0-9_]+)\s*$/);
-      if (column) current.columns.push(column[1]);
-    } else if (mode === 'filter') {
-      current.filterLines.push(line.trim());
+    let filterValue = null;
+    let filterLines = [];
+    if (filterIndex !== -1) {
+      filterValue = stripTrailingComment(
+        entry.lines[filterIndex].replace(/^\s*filter:/, ''),
+      );
+      filterLines = nestedLines(entry.lines, filterIndex);
+    }
+
+    return { role: entry.role, columns, columnsError, filterValue, filterLines };
+  });
+}
+
+/**
+ * The guest filter has to resolve to `<path>.…: X-Hasura-User-Id` and nothing
+ * else. A filter that also carries another branch (`_or: [...]`, a bare
+ * `status: {_eq: settled}`, …) passes a substring search but admits rows the
+ * caller does not own, so only the exact chain is accepted.
+ */
+function ownershipFilterProblem(entry, rule) {
+  const expected = `${rule.guestFilterPath.join('.')} = ${rule.guestMustFilterOn}`;
+
+  if (entry.filterValue === null) {
+    return `has no guest filter; a guest could read every row (expected ${expected})`;
+  }
+  if (entry.filterValue.length > 0) {
+    if (entry.filterValue === '{}') {
+      return `has an empty guest filter, so a guest could read every row (expected ${expected})`;
+    }
+    return `writes its guest filter in flow style ("${entry.filterValue}"), which cannot be checked; write it as ${expected}`;
+  }
+
+  const steps = entry.filterLines
+    .filter((line) => line.trim().length > 0 && !line.trim().startsWith('#'))
+    .map((line) => ({ indent: indentOf(line), text: line.trim() }));
+
+  const chain = [...rule.guestFilterPath, '_eq'];
+  if (steps.length !== chain.length) {
+    return `guest filter does not restrict every branch to ${expected}`;
+  }
+
+  let previousIndent = -1;
+  for (let i = 0; i < chain.length; i += 1) {
+    const step = steps[i];
+    const isLeaf = i === chain.length - 1;
+    const match = step.text.match(/^([A-Za-z0-9_]+):(?:\s*(.*))?$/);
+    if (!match || unquote(match[1]) !== chain[i]) {
+      return `guest filter does not restrict every branch to ${expected}`;
+    }
+    if (isLeaf) {
+      const leaf = unquote((match[2] ?? '').trim());
+      if (leaf !== rule.guestMustFilterOn) {
+        return `guest filter compares ${rule.guestFilterPath.join('.')} to "${leaf}" instead of ${rule.guestMustFilterOn}`;
+      }
+    } else {
+      if ((match[2] ?? '').trim().length > 0) {
+        return `guest filter does not restrict every branch to ${expected}`;
+      }
+      if (step.indent <= previousIndent) {
+        return `guest filter does not nest ${expected}`;
+      }
+      previousIndent = step.indent;
     }
   }
 
-  return entries;
+  return null;
 }
 
 function checkTenant(tenant) {
@@ -162,19 +357,19 @@ function checkTenant(tenant) {
     const tableName = lines
       .map((line) => line.match(/^\s{2}name:\s*(\S+)\s*$/))
       .filter(Boolean)
-      .map((match) => match[1])[0];
+      .map((match) => unquote(match[1]))[0];
     if (tableName !== rule.table) {
       problems.push(
         `${tenant}: ${file} tracks "${tableName}" instead of "${rule.table}"`,
       );
     }
 
-    for (const key of WRITE_PERMISSION_KEYS) {
-      if (lines.some((line) => line === `${key}:`)) {
-        problems.push(
-          `${tenant}: ${rule.table} declares ${key}; writes go through the webhook routes`,
-        );
-      }
+    for (const entry of topLevelKeys(lines)) {
+      if (!WRITE_PERMISSION_KEYS.includes(entry.key)) continue;
+      if (isEmptyFlowSequence(entry.value)) continue;
+      problems.push(
+        `${tenant}: ${rule.table} declares ${entry.key}; writes go through the webhook routes`,
+      );
     }
 
     const guest = selectPermissions(lines).find((entry) => entry.role === 'guest');
@@ -183,23 +378,23 @@ function checkTenant(tenant) {
       continue;
     }
 
-    for (const column of rule.guestHiddenColumns) {
-      if (guest.columns.includes(column)) {
-        problems.push(
-          `${tenant}: ${rule.table} exposes "${column}" to guests`,
-        );
+    if (guest.columnsError) {
+      problems.push(
+        `${tenant}: ${rule.table} guest columns cannot be checked: ${guest.columnsError}`,
+      );
+    } else {
+      for (const column of rule.guestHiddenColumns) {
+        if (guest.columns.includes(column)) {
+          problems.push(
+            `${tenant}: ${rule.table} exposes "${column}" to guests`,
+          );
+        }
       }
     }
 
-    const filter = guest.filterLines.join(' ');
-    if (filter.length === 0) {
-      problems.push(
-        `${tenant}: ${rule.table} has no guest filter; a guest could read every row`,
-      );
-    } else if (!filter.includes(rule.guestMustFilterOn)) {
-      problems.push(
-        `${tenant}: ${rule.table} guest filter does not use ${rule.guestMustFilterOn}`,
-      );
+    const filterProblem = ownershipFilterProblem(guest, rule);
+    if (filterProblem) {
+      problems.push(`${tenant}: ${rule.table} ${filterProblem}`);
     }
   }
 
@@ -216,7 +411,12 @@ export function checkMetadataPermissions() {
   return tenants.flatMap((tenant) => checkTenant(tenant));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  return import.meta.url === pathToFileURL(process.argv[1]).href;
+}
+
+if (isEntrypoint()) {
   let problems;
   try {
     problems = checkMetadataPermissions();
