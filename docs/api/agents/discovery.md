@@ -17,6 +17,14 @@ A request with a valid Firebase bearer token is free. A caller with no authoriza
 
 The anonymous payment path requires `X402_ENABLED=true` and a configured platform wallet; otherwise it returns `503`.
 
+## Bazaar discovery metadata
+
+On Stellar testnet, anonymous `402` challenges for `GET /api/v1/properties/search` and `GET /api/v1/properties/:id/availability` include `extensions.bazaar` metadata (`info` and `schema`) from the x402 Bazaar extension. The metadata describes the query or path parameters and includes example JSON output only. The resource URL advertises the public HTTPS address: configure `TRUST_PROXY` behind a reverse proxy and/or set `X402_PUBLIC_BASE_URL` to the public origin.
+
+The same discovery metadata is declared on `POST /api/escrows/initialize`. Hold and booking routes are not listed because they require a session. Bazaar discovery is kept on testnet only.
+
+See [x402 Bazaar discovery](../../stellar/x402-protocol.md#31-bazaar-discovery-metadata) for the full metadata list and how to check whether the facilitator accepted a listing.
+
 `/api/auth/wallet-challenge` currently verifies and registers a wallet for an already Firebase-authenticated user; it does not issue a wallet-only session. Wallet-only authentication is not supported by this API.
 
 ## Availability and quote

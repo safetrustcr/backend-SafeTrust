@@ -11,6 +11,11 @@ import {
 import { validate } from '../../middleware/validate'
 import { ServiceUnavailableError } from '../../utils/errors'
 import { escrowInitializationSchema } from '../../validation'
+import {
+  ESCROW_INITIALIZE_ROUTE,
+  escrowInitializeRouteMetadata,
+} from '../../config/x402-discovery'
+import { invokeX402Middleware } from '../../middleware/x402-resource-context'
 
 const router = Router()
 
@@ -25,7 +30,7 @@ export function buildPaymentMiddleware(): RequestHandler {
 
   return paymentMiddleware(
     {
-      'POST /api/escrows/initialize': {
+      [ESCROW_INITIALIZE_ROUTE]: {
         accepts: [
           {
             scheme: 'exact',
@@ -34,6 +39,7 @@ export function buildPaymentMiddleware(): RequestHandler {
             payTo: config.payTo,
           },
         ],
+        ...escrowInitializeRouteMetadata(config.network),
         description: 'SafeTrust escrow initialization fee',
         mimeType: 'application/json',
         unpaidResponseBody: async () => {
@@ -57,7 +63,8 @@ export function buildPaymentMiddleware(): RequestHandler {
                 description: 'SafeTrust escrow initialization fee',
                 mimeType: 'application/json',
               },
-              'Payment Required'
+              'Payment Required',
+              escrowInitializeRouteMetadata(config.network).extensions
             ),
           }
         },
@@ -115,7 +122,7 @@ router.post(
       }
     })
 
-    return getPaymentMiddleware()(req, res, next)
+    invokeX402Middleware(getPaymentMiddleware(), req, res, next)
   },
   authMiddleware as unknown as RequestHandler,
   initializeEscrowHandler

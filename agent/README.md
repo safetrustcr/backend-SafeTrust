@@ -85,7 +85,7 @@ npm install
 npm run build
 npm run type-check
 npm test
-npm run demo:testnet
+npm run demo:mock        # offline mock transcript, no backend, no Stellar
 ```
 
 ---
@@ -134,3 +134,18 @@ claude mcp add safetrust-booking \
 - `prepare_deposit` / `confirm_deposit` — Two-step confirmation fallback for clients without elicitation
 - `spending_summary` — View session x402 fees spent, remaining budget, pending fee reservations, and locked deposits
 - `reconcile_fee_reservation` — Query settlement status for a pending x402 fee reservation after an ambiguous paid retry (commits if settled, releases if definitively not settled, keeps pending if unknown)
+
+---
+
+## Live testnet scenario (#931)
+
+`npm run demo:mock` is a mock. The live run is a separate command that talks to a real SafeTrust webhook and Stellar testnet, with no mocks:
+
+```bash
+cd agent
+npm run setup:testnet      # agent, host and platform wallets: XLM from Friendbot + USDC trustline
+# fund the agent wallet with testnet USDC from https://faucet.circle.com (see the guide)
+SAFETRUST_API_URL=https://your-webhook.example npm run scenario:testnet
+```
+
+The full guide, including wallet safety, the Circle faucet, the La Fortuna seed, expected costs and which backend issues the run still waits on, is in [docs/stellar/testnet-scenario.md](../docs/stellar/testnet-scenario.md).
