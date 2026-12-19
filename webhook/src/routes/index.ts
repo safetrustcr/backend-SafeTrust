@@ -17,6 +17,7 @@ import reservationsRoute from './reservations'
 import escrowClaimsRoute from './escrow-claims'
 import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
+import v1AgentServicesRoute from './v1/agent-services'
 
 const router = express.Router()
 
@@ -26,8 +27,9 @@ router.use(healthRoutes)
 // ── 2. Escrows / x402 booking entrypoint ──────────────────────────────────────
 router.use(initializeRoute)
 
-// ── 3. Optional-session agent discovery routes ────────────────────────────────
+// ── 3. Optional-session & paid agent service routes ───────────────────────────
 router.use('/api/v1/properties', v1PropertiesRoute)
+router.use('/api/v1/agent-services', v1AgentServicesRoute)
 
 // ── 4. Authenticated routes (Firebase auth required) ──────────────────────────
 router.use('/api', apiRouteIpRateLimit, authMiddleware as unknown as RequestHandler, apiRateLimit)
