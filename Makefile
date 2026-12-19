@@ -54,6 +54,7 @@ reset: ## Delete local data (LEVEL=volumes|images|system), then start fresh
 	@bin/start $(VERBOSE_FLAG) $(DEPLOY)
 
 stop: ## Stop the stack, keep the data (SERVICE=name for one container)
+	@case "$(SERVICE)" in ""|postgres|graphql-engine|webhook) ;; *) echo "Unknown service: $(SERVICE) (services: postgres, graphql-engine, webhook)." >&2; exit 2 ;; esac
 	@bin/teardown --stop $(SERVICE)
 
 status: ## Show the running containers
