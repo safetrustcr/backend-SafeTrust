@@ -9,6 +9,7 @@ import {
 } from '../../../repositories/hold.repository'
 import { logger } from '../../../middleware/logger'
 import { findSettledHoldFee, settleBookingFee } from '../../../services/x402-settlement.service'
+import { postAgentHoldPlacedMessage } from '../../../services/agent-event-message.service'
 import {
   AuthError,
   ConflictError,
@@ -168,6 +169,18 @@ export async function createHoldHandler(
             logger.error('booking.hold_activation_pending', { holdId: existing.id })
             throw activationPending()
           }
+
+          // This retry activated a paid hold. Post the guest–host message
+          // best-effort; a message failure never breaks the hold response.
+          if (existing.created_via === 'agent') {
+            await postAgentHoldPlacedMessage({
+              tenantId: ctx.tenantId,
+              apartmentId: existing.apartment_id,
+              guestId: existing.user_id,
+              createdVia: existing.created_via,
+              expiresAt: existing.expires_at,
+            }).catch(() => undefined)
+          }
         } else if (existing.status !== 'active') {
           throw new ConflictError(`Hold is ${existing.status}`, { code: 'hold_not_active' })
         }
@@ -239,6 +252,18 @@ export async function createHoldHandler(
         error: lastActivationError,
       })
       throw activationPending()
+    }
+
+    // The hold is committed. Post the guest–host message best-effort; a
+    // message failure is logged and never breaks the hold response.
+    if (hold.created_via === 'agent') {
+      await postAgentHoldPlacedMessage({
+        tenantId: ctx.tenantId,
+        apartmentId: hold.apartment_id,
+        guestId: hold.user_id,
+        createdVia: hold.created_via,
+        expiresAt: hold.expires_at,
+      }).catch(() => undefined)
     }
 
     sendHold(res, hold, hold.price_total)

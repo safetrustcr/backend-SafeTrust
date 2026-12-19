@@ -22,6 +22,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Karate 1.4.1 (Dockerfile.test) hangs on Java 22+ because its bundled
+      # GraalJS is not compatible with newer JDKs (karatelabs/karate#2542).
+      - dependency-name: "eclipse-temurin"
+        versions: [">= 22"]
 
   - package-ecosystem: "docker"
     directory: "/webhook"

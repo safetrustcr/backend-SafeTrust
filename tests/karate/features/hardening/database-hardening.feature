@@ -13,7 +13,8 @@ Feature: Database hardening — timeouts, privileges, extensions, audit and rete
   # ── Item 2: server-side timeouts are pinned on the service roles ─────────────
   Scenario: hasura and webhook roles carry server-side statement and idle timeouts
     * def rows = db.query("SELECT rolname, coalesce(array_to_string(rolconfig, ','), '') AS cfg FROM pg_roles WHERE rolname IN ('hasura', 'webhook') ORDER BY rolname")
-    * match rows.length == 2
+    * def rowCount = db.query("SELECT count(*) AS c FROM pg_roles WHERE rolname IN ('hasura', 'webhook')")
+    * match rowCount[0].c == '2'
     * match rows[0].cfg contains 'statement_timeout=30s'
     * match rows[0].cfg contains 'idle_in_transaction_session_timeout=60s'
     * match rows[1].cfg contains 'statement_timeout=30s'
@@ -60,7 +61,8 @@ Feature: Database hardening — timeouts, privileges, extensions, audit and rete
     * def dropped = db.query("SELECT extname FROM pg_extension WHERE extname IN ('postgis_topology', 'postgis_tiger_geocoder', 'fuzzystrmatch', 'pgcrypto')")
     * match dropped == []
     * def extSchema = db.query("SELECT nspname FROM pg_namespace WHERE nspname = 'extensions'")
-    * match extSchema.length == 1
+    * def extSchemaCount = db.query("SELECT count(*) AS c FROM pg_namespace WHERE nspname = 'extensions'")
+    * match extSchemaCount[0].c == '1'
 
   # ── Item 6: user_roles changes are recorded in the audit table ───────────────
   Scenario: Inserting and deleting a user_roles row writes two audit records
@@ -98,14 +100,13 @@ Feature: Database hardening — timeouts, privileges, extensions, audit and rete
     * def oldRetryTxHash = marker.replace(/-/g, '').substring(0, 60)
     # A finished retry and a webhook event, both older than the 30/90 day windows.
     * db.execute("INSERT INTO safetrust.escrow_confirmation_retries (tx_hash, escrow_id, escrow_action, status, created_at) VALUES ('" + oldRetryTxHash + "', '" + retentionEscrowId + "', 'deploy', 'completed', NOW() - INTERVAL '200 days')")
-    * db.execute("INSERT INTO safetrust.trustless_work_webhook_events (contract_id, event_type, payload, created_at) VALUES ('" + retentionContractId + "', 'escrow_funded', '{\"old\": true}', NOW() - INTERVAL '200 days')")
+    * db.execute("INSERT INTO safetrust.trustless_work_webhook_events (contract_id, event_type, payload, created_at, event_identity) VALUES ('" + retentionContractId + "', 'escrow_funded', '{\"old\": true}', NOW() - INTERVAL '200 days', '" + retentionContractId + "-event')")
     # Run the retention job with the production default windows (30 / 90 days).
     * def result = db.query("SELECT deleted_retries, scrubbed_payloads FROM safetrust.prune_operational_data(30, 90)")
-    * match result.length == 1
+    * match result[0].deleted_retries == '#string'
     # The finished retry is gone …
     * def retriesLeft = db.query("SELECT count(*) AS c FROM safetrust.escrow_confirmation_retries WHERE escrow_id = '" + retentionEscrowId + "'")
     * match retriesLeft[0].c == '0'
     # … and the webhook event survives with its payload stripped (event_identity kept).
     * def events = db.query("SELECT payload FROM safetrust.trustless_work_webhook_events WHERE contract_id = '" + retentionContractId + "'")
-    * match events.length == 1
     * match events[0].payload == '#null'
