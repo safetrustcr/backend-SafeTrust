@@ -212,6 +212,21 @@ export interface X402Context {
   network: string
   /** Raw payment header, used to settle and derive an idempotency key. */
   paymentHeader: string
+  /**
+   * Session uid the fee is paid for. Null on public paid routes, where the
+   * request has no session, so their settlements stay unattributed.
+   */
+  userId?: string | null
+  /** Tenant of that session; null without one. */
+  tenantId?: string | null
+}
+
+/** Who a fee is paid for, taken from the verified session on the request. */
+function sessionAttribution(req: Request): { userId: string | null; tenantId: string | null } {
+  const uid = req.context?.uid
+  if (typeof uid !== 'string' || uid === '') return { userId: null, tenantId: null }
+  const tenantId = req.context?.tenantId
+  return { userId: uid, tenantId: typeof tenantId === 'string' && tenantId !== '' ? tenantId : null }
 }
 
 /**
@@ -340,7 +355,7 @@ export const requireX402Payment =
           ? await options.recoverSettledProof(paymentHeader, amountUsdc)
           : null
         if (recovered) {
-          req.x402 = { ...recovered, paymentHeader }
+          req.x402 = { ...recovered, paymentHeader, ...sessionAttribution(req) }
           next()
           return
         }
@@ -358,6 +373,7 @@ export const requireX402Payment =
         amountUsdc: result.amount_usdc ?? amountUsdc,
         network: result.network ?? network,
         paymentHeader,
+        ...sessionAttribution(req),
       }
       next()
     } catch (error) {

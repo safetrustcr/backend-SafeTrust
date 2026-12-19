@@ -21,6 +21,13 @@ export interface X402Context {
    * booking-fee gate so the fee can be settled and receipted idempotently.
    */
   paymentHeader?: string
+  /**
+   * Session uid the fee is paid for; null on public paid routes (no session).
+   * Persisted on the settlement so a user can see what was spent for them.
+   */
+  userId?: string | null
+  /** Tenant of that session; null without one. */
+  tenantId?: string | null
 }
 
 declare global {
