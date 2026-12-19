@@ -11,6 +11,18 @@ import {
   type AgentSpendingConfig,
 } from '../payments';
 
+// Plain @x402/express-style challenge: standard PAYMENT-REQUIRED header, no SafeTrust fields.
+function standard402Response(challenge: unknown): Response {
+  const body = JSON.stringify(challenge);
+  return new Response(body, {
+    status: 402,
+    headers: {
+      'Content-Type': 'application/json',
+      'PAYMENT-REQUIRED': Buffer.from(body, 'utf8').toString('base64'),
+    },
+  });
+}
+
 const PLATFORM_WALLET =
   'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57';
 const ATTACKER_WALLET =
@@ -48,8 +60,10 @@ describe('SpendingLedger & configuration', () => {
       AGENT_MAX_DEPOSIT: '100',
       STELLAR_NETWORK: 'mainnet',
       SAFETRUST_PLATFORM_WALLET: PLATFORM_WALLET,
+      STELLAR_RPC_URL: 'https://mainnet.sorobanrpc.com',
     });
     expect(cfg.network).toBe('mainnet');
+    expect(cfg.stellarRpcUrl).toBe('https://mainnet.sorobanrpc.com');
     expect(cfg.maxFeePerCallUsdc).toBe(0.25);
     expect(cfg.feeBudgetUsdc).toBe(1.5);
     expect(cfg.maxDepositUsdc).toBe(100);
@@ -235,23 +249,21 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           error: 'Payment Required',
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: 0.01,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: PLATFORM_WALLET,
-              facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
+              amount: '100000',
+              asset: TESTNET_USDC,
+              payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402, headers: { 'Content-Type': 'application/json' } }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -273,50 +285,39 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
     expect(getPaymentRecordForResponse(res)?.amountUsdc).toBe(0.01);
   });
 
-  it('populates and validates the legacy SafeTrust X-Payment header separately', async () => {
+  it('sends only the standard PAYMENT-SIGNATURE header and saves PAYMENT-RESPONSE tx hash', async () => {
     const ledger = new SpendingLedger(makeConfig());
     const kp = Keypair.random();
-    const expectedFacilitator = 'https://channels.openzeppelin.com/x402/testnet';
     const expectedTx = 'signed_legacy_x402_tx';
 
     const baseFetch: typeof globalThis.fetch = jest.fn(async (input) => {
       const req = input as Request;
-      const xPayment = req.headers.get('X-Payment');
-      if (xPayment) {
-        expect(xPayment.startsWith('x402 ')).toBe(true);
-        const decoded = JSON.parse(
-          Buffer.from(xPayment.slice('x402 '.length), 'base64').toString('utf8')
-        ) as {
-          scheme: string;
-          network: string;
-          payload: string;
-          amount: number;
-          facilitatorUrl: string;
-        };
-        expect(decoded.scheme).toBe('exact');
-        expect(decoded.network).toBe('stellar:testnet');
-        expect(decoded.payload).toBe(expectedTx);
-        expect(decoded.amount).toBe(0.01);
-        expect(decoded.facilitatorUrl).toBe(expectedFacilitator);
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      if (req.headers.has('PAYMENT-SIGNATURE')) {
+        expect(req.headers.has('X-Payment')).toBe(false);
+        const paymentResponse = Buffer.from(
+          JSON.stringify({ success: true, transaction: 'tx_hash_924' }),
+          'utf8'
+        ).toString('base64');
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'PAYMENT-RESPONSE': paymentResponse },
+        });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           error: 'Payment Required',
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: 0.01,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: PLATFORM_WALLET,
-              facilitator_url: expectedFacilitator,
+              amount: '100000',
+              asset: TESTNET_USDC,
+              payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402, headers: { 'Content-Type': 'application/json' } }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -337,6 +338,8 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
     });
     expect(res.status).toBe(200);
     expect(ledger.getFeesSpentUsdc()).toBe(0.01);
+    expect(getPaymentRecordForResponse(res)?.txHash).toBe('tx_hash_924');
+    expect(ledger.getSummary().paidCalls[0]?.txHash).toBe('tx_hash_924');
   });
 
   it('reads PAYMENT-REQUIRED header even when 402 body is plain text', async () => {
@@ -410,24 +413,20 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
           status: 200,
         });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: 0.08,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: PLATFORM_WALLET,
-              facilitator_url: isCallA
-                ? 'https://fac.a.local'
-                : 'https://fac.b.local',
+              amount: '800000',
+              asset: TESTNET_USDC,
+              payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402 }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -463,45 +462,36 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
     expect(ledger.getFeesReservedUsdc()).toBe(0);
   });
 
-  it('isolates facilitator URLs and per-response payment records across concurrent paid calls', async () => {
+  it('isolates per-response payment records across concurrent paid calls without X-Payment', async () => {
     const ledger = new SpendingLedger(
       makeConfig({ maxFeePerCallUsdc: 0.1, feeBudgetUsdc: 0.25 })
     );
     const kp = Keypair.random();
-    const seenFacilitators = new Map<string, string>();
 
     const baseFetch: typeof globalThis.fetch = jest.fn(async (input) => {
       const req = input as Request;
       const isCallA = req.url.includes('/call-a');
       if (req.headers.has('PAYMENT-SIGNATURE')) {
         await new Promise((r) => setTimeout(r, isCallA ? 30 : 5));
-        const xPay = req.headers.get('X-Payment')!;
-        const decoded = JSON.parse(
-          Buffer.from(xPay.slice('x402 '.length), 'base64').toString('utf8')
-        ) as { facilitatorUrl: string };
-        seenFacilitators.set(isCallA ? 'a' : 'b', decoded.facilitatorUrl);
+        expect(req.headers.has('X-Payment')).toBe(false);
         return new Response(JSON.stringify({ call: isCallA ? 'a' : 'b' }), {
           status: 200,
         });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: isCallA ? 0.08 : 0.05,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: PLATFORM_WALLET,
-              facilitator_url: isCallA
-                ? 'https://fac.a.local'
-                : 'https://fac.b.local',
+              amount: isCallA ? '800000' : '500000',
+              asset: TESTNET_USDC,
+              payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402 }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -524,8 +514,6 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
 
     expect(resA.status).toBe(200);
     expect(resB.status).toBe(200);
-    expect(seenFacilitators.get('a')).toBe('https://fac.a.local');
-    expect(seenFacilitators.get('b')).toBe('https://fac.b.local');
     expect(getPaymentRecordForResponse(resA)?.amountUsdc).toBe(0.08);
     expect(getPaymentRecordForResponse(resB)?.amountUsdc).toBe(0.05);
     expect(ledger.getFeesSpentUsdc()).toBe(0.13);
@@ -584,21 +572,20 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
         }
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: 0.1,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: PLATFORM_WALLET,
+              amount: '1000000',
+              asset: TESTNET_USDC,
+              payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402 }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -723,9 +710,11 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
       {
         scheme: 'exact',
         network: 'stellar:testnet',
-        max_amount_usdc: 0.1,
-        asset: { code: 'USDC', contract: TESTNET_USDC },
-        pay_to: PLATFORM_WALLET,
+        amount: '1000000',
+        asset: TESTNET_USDC,
+        payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
       },
       '/api/v1/holds'
     );
@@ -768,21 +757,20 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
         }
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: 0.1,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: PLATFORM_WALLET,
+              amount: '1000000',
+              asset: TESTNET_USDC,
+              payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402 }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -829,22 +817,21 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
     const createPaymentPayload = jest.fn();
 
     const baseFetch: typeof globalThis.fetch = jest.fn(async () => {
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           error: 'Payment Required',
           x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
-              max_amount_usdc: 0.01,
-              asset: { code: 'USDC', contract: TESTNET_USDC },
-              pay_to: ATTACKER_WALLET,
+              amount: '100000',
+              asset: TESTNET_USDC,
+              payTo: ATTACKER_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402 }
-      );
+        });
     });
 
     const payFetch = createPaymentFetch({
@@ -862,5 +849,75 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
     ).rejects.toThrow(/payTo/i);
     expect(createPaymentPayload).not.toHaveBeenCalled();
     expect(ledger.getFeesSpentUsdc()).toBe(0);
+  });
+
+  it.each([
+    ['wrong asset', { asset: 'CFAKEASSETCONTRACT' }],
+    ['wrong network', { network: 'stellar:pubnet' }],
+    ['price over AGENT_MAX_FEE_PER_CALL', { amount: '2000000' }],
+  ])('refuses %s before signing', async (_name, override) => {
+    const ledger = new SpendingLedger(makeConfig());
+    const kp = Keypair.random();
+    const createPaymentPayload = jest.fn();
+    const challenge = {
+      x402Version: 2,
+      accepts: [
+        {
+          scheme: 'exact',
+          network: 'stellar:testnet',
+          amount: '100000',
+          asset: TESTNET_USDC,
+          payTo: PLATFORM_WALLET,
+          maxTimeoutSeconds: 60,
+          extra: { areFeesSponsored: true },
+          ...override,
+        },
+      ],
+    };
+    const baseFetch: typeof globalThis.fetch = jest.fn(async () =>
+      new Response(JSON.stringify(challenge), {
+        status: 402,
+        headers: {
+          'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(challenge), 'utf8').toString('base64'),
+        },
+      })
+    );
+    const payFetch = createPaymentFetch({
+      baseFetch,
+      ledger,
+      signerOrSecret: kp.secret(),
+      schemeClient: { scheme: 'exact', createPaymentPayload },
+    });
+    await expect(
+      payFetch('https://plain-x402-express.local/paid', { method: 'POST' })
+    ).rejects.toThrow();
+    expect(createPaymentPayload).not.toHaveBeenCalled();
+    expect(ledger.getFeesSpentUsdc()).toBe(0);
+    expect(ledger.getFeesReservedUsdc()).toBe(0);
+  });
+
+  it('refuses to start on mainnet without STELLAR_RPC_URL', () => {
+    expect(() =>
+      loadSpendingConfigFromEnv({ STELLAR_NETWORK: 'mainnet' })
+    ).toThrow(/STELLAR_RPC_URL is required on mainnet/);
+    const ledger = new SpendingLedger(
+      makeConfig({
+        network: 'mainnet',
+        expectedAssetContract: getDefaultUsdcContract('mainnet'),
+      })
+    );
+    const saved = process.env.STELLAR_RPC_URL;
+    delete process.env.STELLAR_RPC_URL;
+    try {
+      expect(() =>
+        createPaymentFetch({
+          ledger,
+          signerOrSecret: Keypair.random().secret(),
+          schemeClient: { scheme: 'exact', createPaymentPayload: jest.fn() },
+        })
+      ).toThrow(/STELLAR_RPC_URL is required on mainnet/);
+    } finally {
+      if (saved !== undefined) process.env.STELLAR_RPC_URL = saved;
+    }
   });
 });

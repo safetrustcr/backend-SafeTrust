@@ -251,10 +251,13 @@ export class SafeTrustApiClient {
         rpcUrl: options.stellarRpcUrl ?? process.env.STELLAR_RPC_URL,
       });
     } else {
+      const stellarRpcUrl =
+        options.stellarRpcUrl ?? process.env.STELLAR_RPC_URL;
       this.payFetch = createPaymentFetch({
         baseFetch: this.baseFetch,
         ledger: this.ledger,
         signerOrSecret: options.secretKey.trim(),
+        rpcConfig: stellarRpcUrl ? { url: stellarRpcUrl } : undefined,
       });
     }
   }
