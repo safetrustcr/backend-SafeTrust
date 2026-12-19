@@ -140,11 +140,19 @@ export function createBookingAgentServer(
     );
   }
 
-  const baseSpendingConfig = options.spendingConfig ?? loadSpendingConfigFromEnv();
-  const spendingConfig: AgentSpendingConfig = options.paymentProtocol
-    ? { ...baseSpendingConfig, paymentProtocol: options.paymentProtocol }
-    : baseSpendingConfig;
-  const ledger = options.ledger ?? new SpendingLedger(spendingConfig);
+  // Only load environment configuration when it will actually be used:
+  // a supplied ledger carries its own effective config, and unused env
+  // values must not reject startup before overrides are applied.
+  const ledger =
+    options.ledger ??
+    new SpendingLedger(
+      options.paymentProtocol
+        ? {
+            ...(options.spendingConfig ?? loadSpendingConfigFromEnv()),
+            paymentProtocol: options.paymentProtocol,
+          }
+        : (options.spendingConfig ?? loadSpendingConfigFromEnv())
+    );
   const api =
     options.apiClient ??
     new SafeTrustApiClient({
