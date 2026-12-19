@@ -23,13 +23,14 @@ ifneq ($(TENANTS),)
   endif
 endif
 
-LEVEL ?= volumes
-
-ifeq ($(filter $(LEVEL),volumes images system),)
-  $(error LEVEL must be volumes, images or system, not '$(LEVEL)')
-endif
-ifneq ($(words $(LEVEL)),1)
-  $(error LEVEL must be volumes, images or system, not '$(LEVEL)')
+ifneq ($(filter reset,$(MAKECMDGOALS)),)
+  LEVEL ?= volumes
+  ifneq ($(words $(LEVEL)),1)
+    $(error LEVEL must be volumes, images or system, not '$(LEVEL)')
+  endif
+  ifeq ($(filter volumes images system,$(LEVEL)),)
+    $(error LEVEL must be volumes, images or system, not '$(LEVEL)')
+  endif
 endif
 
 # No tenant given means all of them.
