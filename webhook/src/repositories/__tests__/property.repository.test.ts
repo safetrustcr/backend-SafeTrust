@@ -17,6 +17,8 @@ describe('property.repository', () => {
       location: 'San Juan',
       minBedrooms: 2,
       maxPrice: '100.00',
+      maxTotalPrice: '500.00',
+      propertyType: ['house', 'cottage'],
       guests: 4,
       checkIn: '2099-12-15',
       checkOut: '2099-12-20',
@@ -31,6 +33,10 @@ describe('property.repository', () => {
     const [sql, params] = (query as jest.Mock).mock.calls[0]
     expect(sql).toContain('safetrust.search_apartments')
     expect(sql).toContain('a.bedrooms >= $5')
+    expect(sql).toContain('property_type')
+    expect(sql).toContain('$9::text[]')
+    expect(sql).toContain('$10::numeric')
+    expect(sql).toContain('($7::date - $6::date)::integer')
     expect(sql).toContain("r.status <> 'cancelled'")
     expect(sql).toContain("h.status IN ('pending_payment', 'active')")
     expect(params).toEqual([
@@ -42,6 +48,8 @@ describe('property.repository', () => {
       '2099-12-15',
       '2099-12-20',
       3,
+      ['house', 'cottage'],
+      '500.00',
       2,
       1,
     ])

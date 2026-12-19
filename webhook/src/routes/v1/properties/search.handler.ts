@@ -9,8 +9,18 @@ export async function searchProperties(
   req: Request,
   res: Response
 ): Promise<Response> {
-  const { check_in, check_out, guests, location, min_bedrooms, max_price, page, limit } =
-    propertySearchQuerySchema.parse(req.query)
+  const {
+    check_in,
+    check_out,
+    guests,
+    location,
+    min_bedrooms,
+    max_price,
+    max_total_price,
+    property_type,
+    page,
+    limit,
+  } = propertySearchQuerySchema.parse(req.query)
 
   try {
     const result = await findProperties({
@@ -20,6 +30,8 @@ export async function searchProperties(
       location,
       minBedrooms: min_bedrooms,
       maxPrice: max_price,
+      maxTotalPrice: max_total_price,
+      propertyType: property_type,
       limit,
       offset: (page - 1) * limit,
     })
@@ -37,6 +49,7 @@ export async function searchProperties(
           name: property.name,
           description: property.description,
           address: property.address,
+          property_type: property.property_type,
           bedrooms: property.bedrooms,
           max_guests: property.max_guests,
           available: property.available,

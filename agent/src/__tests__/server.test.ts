@@ -28,6 +28,7 @@ describe('MCP Booking Agent Server', () => {
       amountUsdc: 45,
       network: 'testnet',
     });
+    let searchUrl: URL | undefined;
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
@@ -48,6 +49,7 @@ describe('MCP Booking Agent Server', () => {
         );
       }
       if (url.includes('/api/v1/properties')) {
+        searchUrl = new URL(url);
         return new Response(
           JSON.stringify({
             total: 1,
@@ -55,9 +57,11 @@ describe('MCP Booking Agent Server', () => {
               {
                 id: 'p1',
                 name: 'Villa Arenal Vista',
-                price: 50,
-                warranty_deposit: 45,
+                nightly_price: '50.00',
+                deposit: '45.00',
                 bedrooms: 2,
+                property_type: 'house',
+                available: true,
               },
             ],
           }),
@@ -134,11 +138,24 @@ describe('MCP Booking Agent Server', () => {
     // Search properties (free)
     const searchOut = await client.callTool({
       name: 'search_properties',
-      arguments: { guests: 4, min_bedrooms: 2 },
+      arguments: {
+        guests: 4,
+        min_bedrooms: 2,
+        max_price: 100,
+        property_type: ['house', 'cottage'],
+        max_total_price: '200.00',
+      },
     });
     const searchText = getToolText(searchOut);
     expect(searchText).toContain('Villa Arenal Vista');
+    expect(searchText).toContain('"propertyType":"house"');
+    expect(searchText).toContain('"price":50');
+    expect(searchText).toContain('"isAvailable":true');
     expect(searchText).not.toContain(secretKey);
+    expect(searchUrl?.pathname).toBe('/api/v1/properties/search');
+    expect(searchUrl?.searchParams.get('property_type')).toBe('house,cottage');
+    expect(searchUrl?.searchParams.get('max_price')).toBe('100');
+    expect(searchUrl?.searchParams.get('max_total_price')).toBe('200.00');
 
     // Calling fund_deposit without elicitation returns confirmation_id and does NOT sign
     const prepOut = await client.callTool({
