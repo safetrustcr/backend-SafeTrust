@@ -107,7 +107,11 @@ describe('v1 booking holds routes', () => {
     expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u1', tenantId: 'safetrust', payerAddress: 'GPAYER' }))
     // The 0.01 USDC hold fee is settled before the hold is activated.
     expect(mockSettleBookingFee).toHaveBeenCalledWith(
-      expect.objectContaining({ paymentHeader: 'abc', amountUsdc: 0.01, purpose: 'hold_fee', holdId: 'h1' })
+      expect.objectContaining({
+        paymentHeader: 'abc', amountUsdc: 0.01, purpose: 'hold_fee', holdId: 'h1',
+        // The fee is attributed to the user it was paid for (#941).
+        userId: 'u1', tenantId: 'safetrust',
+      })
     )
     expect(mockSettleBookingFee.mock.invocationCallOrder[0]).toBeLessThan(
       mockQuery.mock.invocationCallOrder[0]

@@ -344,6 +344,9 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
         paymentHeader: 'valid-x402-proof',
         amountUsdc: 0.10,
         network: 'stellar:testnet',
+        // The booking fee is attributed to the user it was paid for (#941).
+        userId: 'agent-1',
+        tenantId: 'safetrust',
       })
     )
   })
