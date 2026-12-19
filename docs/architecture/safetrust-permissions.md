@@ -88,3 +88,56 @@ relationships return `null` for the other participant; the chat shows names
 from `safetrust_chat_participants`, which exposes the first name only, never
 email or phone. `tests/karate/features/chat/apartment-chat.feature` covers these
 rules.
+
+## Agent payments
+
+`safetrust.x402_settlements` is tracked and read-only for `guest` and `host`.
+It records one row per x402 settlement attempt, so it holds the bookkeeping a
+client must never see or change: `claim_token` (the ownership token of the
+request currently settling the row), `idempotency_key`, `error`, `attempts` and
+`metadata`.
+
+| Role | Select | Insert | Update | Delete |
+| --- | --- | --- | --- | --- |
+| `guest` | Settlements of the caller's own holds, through the `hold` relationship where `hold.user_id = X-Hasura-User-Id`: `id`, `purpose`, `amount_usdc`, `network`, `hold_id`, `status`, `tx_hash`, `created_at`, `updated_at` | none | none | none |
+| `host` | none | none | none | none |
+| `admin` | All columns and rows, including the settlement bookkeeping columns | none declared; the built-in admin role bypasses permissions | none declared; the built-in admin role bypasses permissions | none declared; the built-in admin role bypasses permissions |
+
+Writes happen only in the webhook settlement service; no `guest` or `host`
+permission grants an insert, update or delete, so a client cannot claim a
+settlement, mark one as settled or retry one on its own. `admin` is different:
+Hasura's built-in `admin` role performs any operation on any table, and
+`metadata/deploy-tenant.sh` treats it as the full-access role, so an
+admin-secret request or an `admin`-role token can update `status`,
+`claim_token` or `attempts` and write bypasses the permission blocks above
+entirely. That is why the admin secret stays in the settlement service. The
+role is not granted by this change, but it is not out of reach either:
+`/sync-user` admits admin users, and `syncClaims` copies the caller's roles
+into `x-hasura-allowed-roles` and writes the claims to Firebase
+(`webhook/src/routes/auth/index.ts`, `webhook/src/services/claims.ts`), so a
+client whose account already carries the `admin` assignment receives the
+bypass described above. Restricting an operator to updating `status` only
+would need a non-reserved role, the same bypass `escrow-claims-api.md` records
+for `safetrust_escrow_claims`.
+
+A settlement that is not attached to a hold (`hold_id IS NULL`, for example a
+booking fee paid by a public visitor) is not visible to guests. Linking those
+rows to a user through `x402_settlements.user_id` is the change described in
+[#941](https://github.com/safetrustcr/backend-SafeTrust/issues/941); until that
+column exists the guest filter goes through the hold.
+
+`metadata/tenants/*/databases/tables` is checked by
+`scripts/check-metadata-permissions.mjs` in CI: a table file missing from
+`tables.yaml`, a write permission on a read-only table, a hidden column leaking
+into a guest select, or a guest filter that is not exactly
+`hold.user_id = X-Hasura-User-Id` fails the `Hasura Metadata Permissions` job
+before the Docker stack starts. The script reads the metadata files directly
+rather than through a YAML library, so it reports column lists and filters it
+cannot parse as failures instead of treating them as empty.
+
+The agent approval and spending-limit tables (`agent_approval_requests`,
+`agent_spending_limits`) are not tracked yet because their migrations land with
+[#943](https://github.com/safetrustcr/backend-SafeTrust/issues/943) and
+[#944](https://github.com/safetrustcr/backend-SafeTrust/issues/944). They are
+added to the same rules in `scripts/check-metadata-permissions.mjs` (guest
+select only, no `claim_token`, no writes) in the follow-up that tracks them.

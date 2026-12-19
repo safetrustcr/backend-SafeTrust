@@ -1,0 +1,546 @@
+#!/usr/bin/env node
+/**
+ * check-metadata-permissions.mjs
+ *
+ * Guards the Hasura metadata of the tenant directories against two mistakes
+ * that no other check catches until `hasura metadata apply` runs against a
+ * live database, or worse, until a guest reads data that is not theirs:
+ *
+ *   1. a table file is not listed in its directory's tables.yaml, or
+ *      tables.yaml lists a file that does not exist;
+ *   2. a table that must stay read-only for guests grows an insert, update or
+ *      delete permission, exposes a column that is internal bookkeeping, or
+ *      loses the hold.user_id = X-Hasura-User-Id filter that keeps rows
+ *      owner-scoped.
+ *
+ * Dependency free on purpose: it runs in CI without `npm ci`.
+ *
+ * It is not a general YAML parser, so it refuses syntax it cannot read instead
+ * of silently treating it as safe: an unparsable column list, a flow-style
+ * guest filter or a nested filter branch is reported as a problem, not
+ * skipped. The metadata files keep one role per `- role:` item in block style,
+ * which is what this check reads.
+ *
+ * Usage: node scripts/check-metadata-permissions.mjs
+ * Exit code 0 when every rule holds, 1 with a list of the violations.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const METADATA_ROOT = path.join("metadata", "tenants");
+
+/**
+ * Tables whose permissions are security sensitive.
+ *
+ * - `writableRoles` lists the roles that may ever write. Empty means the table
+ *   is written by the webhook service only, so no role may have an insert,
+ *   update or delete permission.
+ * - `guestHiddenColumns` are internal bookkeeping (ownership tokens,
+ *   idempotency keys, retry counters, raw provider payloads) and must never
+ *   reach the client.
+ * - `guestFilterPath` is the relationship chain the guest filter must follow,
+ *   and `guestMustFilterOn` the session variable its leaf must be compared to.
+ *   The filter has to be exactly that chain: one extra branch (`_or`, `_and`,
+ *   `_not`) would let a guest read rows it does not own.
+ */
+const RULES = [
+  {
+    tenant: "safetrust",
+    table: "x402_settlements",
+    writableRoles: [],
+    guestHiddenColumns: [
+      "claim_token",
+      "idempotency_key",
+      "error",
+      "attempts",
+      "metadata",
+    ],
+    guestFilterPath: ["hold", "user_id"],
+    guestMustFilterOn: "X-Hasura-User-Id",
+  },
+];
+
+const WRITE_PERMISSION_KEYS = [
+  "insert_permissions",
+  "update_permissions",
+  "delete_permissions",
+];
+
+function readLines(file) {
+  return fs.readFileSync(file, "utf8").split("\n");
+}
+
+function indentOf(line) {
+  return line.length - line.trimStart().length;
+}
+
+/**
+ * `value # comment` -> `value`; a value that is only a comment becomes ''.
+ * A `#` inside a quoted scalar is not a comment, so the scan tracks quotes.
+ */
+function stripTrailingComment(value) {
+  let quote = null;
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i];
+    if (quote) {
+      if (quote === '"' && char === "\\") {
+        i += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === "#" && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+const YAML_ESCAPES = {
+  0: "\0",
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\x85",
+  _: "\xa0",
+  L: "\u2028",
+  P: "\u2029",
+};
+
+/**
+ * `"claim_token"` and `'claim_token'` both -> `claim_token`, with the escapes a
+ * quoted scalar can carry decoded. Hasura reads `"claim\x5ftoken"` as
+ * `claim_token`, so a name that keeps its backslash would slip past the
+ * hidden-column comparison; an escape that cannot be decoded throws instead of
+ * being compared verbatim.
+ */
+function unquote(token) {
+  const trimmed = token.trim();
+  const match = trimmed.match(/^(['"])([\s\S]*)\1$/);
+  if (!match) return trimmed;
+  const quote = match[1];
+  const body = match[2];
+  if (quote === "'") return body.replace(/''/g, "'");
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const next = body[i + 1];
+    if (next === undefined) {
+      throw new Error(`unterminated escape in "${trimmed}"`);
+    }
+    if (next === "x" || next === "u" || next === "U") {
+      const width = next === "x" ? 2 : next === "u" ? 4 : 8;
+      const hex = body.slice(i + 2, i + 2 + width);
+      if (hex.length !== width || !/^[0-9A-Fa-f]+$/.test(hex)) {
+        throw new Error(`bad \\${next} escape in "${trimmed}"`);
+      }
+      out += String.fromCodePoint(parseInt(hex, 16));
+      i += 1 + width;
+      continue;
+    }
+    if (!Object.hasOwn(YAML_ESCAPES, next)) {
+      throw new Error(`unsupported escape \\${next} in "${trimmed}"`);
+    }
+    out += YAML_ESCAPES[next];
+    i += 1;
+  }
+  return out;
+}
+
+/** `unquote` for the column lists, where a bad escape is a reported failure. */
+function unquoteColumn(token) {
+  try {
+    return { value: unquote(token) };
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
+/** `[]` declares no permission; anything else under the key declares one. */
+function isEmptyFlowSequence(value) {
+  return /^\[\s*\]$/.test(value);
+}
+
+/**
+ * Top-level keys of a metadata file, with the value written on the key line
+ * (already stripped of a trailing comment) and the lines nested under it.
+ * A key written as `update_permissions: # restricted` still has to count as
+ * declaring that permission, so the key line is matched on the key itself.
+ */
+function topLevelKeys(lines) {
+  const entries = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim().length === 0 || indentOf(line) !== 0) continue;
+    const match = line.match(/^("[^"]*"|'[^']*'|[A-Za-z0-9_]+):(.*)$/);
+    if (!match) continue;
+    const block = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (lines[j].trim().length === 0) {
+        block.push(lines[j]);
+        continue;
+      }
+      if (indentOf(lines[j]) === 0) break;
+      block.push(lines[j]);
+    }
+    entries.push({
+      key: unquote(match[1]),
+      value: stripTrailingComment(match[2]),
+      block,
+    });
+  }
+  return entries;
+}
+
+function findTopLevel(lines, key) {
+  return topLevelKeys(lines).find((entry) => entry.key === key) ?? null;
+}
+
+/** Lines nested one level under `index`, up to the next line at or above it. */
+function nestedLines(lines, index) {
+  const base = indentOf(lines[index]);
+  const nested = [];
+  for (let i = index + 1; i < lines.length; i += 1) {
+    if (lines[i].trim().length === 0) {
+      nested.push(lines[i]);
+      continue;
+    }
+    if (indentOf(lines[i]) <= base) break;
+    nested.push(lines[i]);
+  }
+  return nested;
+}
+
+/** `[id, "claim_token"]` -> ['id', 'claim_token'], or null when not a plain list. */
+function parseFlowSequence(value) {
+  const match = value.match(/^\[(.*)\]$/);
+  if (!match) return null;
+  const body = match[1].trim();
+  if (body.length === 0) return [];
+  const items = body.split(",");
+  const columns = [];
+  for (const item of items) {
+    const token = item.trim();
+    if (token.length === 0) return null;
+    if (/[[\]{}]/.test(token)) return null;
+    if (
+      token.startsWith("!") ||
+      token.startsWith("&") ||
+      token.startsWith("*")
+    ) {
+      return null;
+    }
+    const decoded = unquoteColumn(token);
+    if (decoded.error) return null;
+    columns.push(decoded.value);
+  }
+  return columns;
+}
+
+/**
+ * Reads a `columns:` value in the block or the flow representation.
+ * Returns `{ columns }` or `{ error }`; an unreadable value is never reported
+ * as an empty allowlist, because an empty allowlist would hide every leak.
+ */
+function parseColumns(value, nested) {
+  if (value.length > 0) {
+    if (value.startsWith("[")) {
+      const columns = parseFlowSequence(value);
+      if (!columns) {
+        return { error: "column list is flow style and cannot be parsed" };
+      }
+      return { columns };
+    }
+    return { error: `cannot parse columns value "${value}"` };
+  }
+
+  const columns = [];
+  for (const line of nested) {
+    if (line.trim().length === 0 || line.trim().startsWith("#")) continue;
+    const item = line.match(/^\s*-\s*(.+?)\s*$/);
+    if (!item) {
+      return { error: "column entry is not a plain list item" };
+    }
+    const token = stripTrailingComment(item[1]);
+    if (/[[\]{}]/.test(token)) {
+      return { error: "column entry is not a plain scalar" };
+    }
+    if (
+      token.startsWith("!") ||
+      token.startsWith("&") ||
+      token.startsWith("*")
+    ) {
+      return { error: "column entry uses a YAML tag, anchor or alias" };
+    }
+    const decoded = unquoteColumn(token);
+    if (decoded.error) return { error: decoded.error };
+    columns.push(decoded.value);
+  }
+  return { columns };
+}
+
+/**
+ * Reads the `select_permissions` list into `{ role, columnsError, columns,
+ * filterValue, filterLines }` entries: one per `- role:` item.
+ */
+function selectPermissions(lines) {
+  const block = findTopLevel(lines, "select_permissions");
+  if (!block) return [];
+
+  const entries = [];
+  let current = null;
+
+  for (const line of block.block) {
+    const roleMatch = line.match(/^\s*-\s*role:\s*(\S+)\s*$/);
+    if (roleMatch) {
+      current = {
+        role: unquote(roleMatch[1]),
+        lines: [],
+      };
+      entries.push(current);
+      continue;
+    }
+    if (!current) continue;
+    current.lines.push(line);
+  }
+
+  return entries.map((entry) => {
+    const columnsIndex = entry.lines.findIndex((line) =>
+      /^\s*columns:(.*)$/.test(line),
+    );
+    const filterIndex = entry.lines.findIndex((line) =>
+      /^\s*filter:(.*)$/.test(line),
+    );
+
+    let columns = [];
+    let columnsError = null;
+    if (columnsIndex === -1) {
+      columnsError = "no columns key, so the readable columns are unknown";
+    } else {
+      const rawValue = stripTrailingComment(
+        entry.lines[columnsIndex].replace(/^\s*columns:/, ""),
+      );
+      const parsed = parseColumns(
+        rawValue,
+        nestedLines(entry.lines, columnsIndex),
+      );
+      if (parsed.error) {
+        columnsError = parsed.error;
+      } else {
+        columns = parsed.columns;
+      }
+    }
+
+    let filterValue = null;
+    let filterLines = [];
+    if (filterIndex !== -1) {
+      filterValue = stripTrailingComment(
+        entry.lines[filterIndex].replace(/^\s*filter:/, ""),
+      );
+      filterLines = nestedLines(entry.lines, filterIndex);
+    }
+
+    return {
+      role: entry.role,
+      columns,
+      columnsError,
+      filterValue,
+      filterLines,
+    };
+  });
+}
+
+/**
+ * The guest filter has to resolve to `<path>.…: X-Hasura-User-Id` and nothing
+ * else. A filter that also carries another branch (`_or: [...]`, a bare
+ * `status: {_eq: settled}`, …) passes a substring search but admits rows the
+ * caller does not own, so only the exact chain is accepted.
+ */
+function ownershipFilterProblem(entry, rule) {
+  const expected = `${rule.guestFilterPath.join(".")} = ${rule.guestMustFilterOn}`;
+
+  if (entry.filterValue === null) {
+    return `has no guest filter; a guest could read every row (expected ${expected})`;
+  }
+  if (entry.filterValue.length > 0) {
+    if (entry.filterValue === "{}") {
+      return `has an empty guest filter, so a guest could read every row (expected ${expected})`;
+    }
+    return `writes its guest filter in flow style ("${entry.filterValue}"), which cannot be checked; write it as ${expected}`;
+  }
+
+  const steps = entry.filterLines
+    .filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"))
+    .map((line) => ({ indent: indentOf(line), text: line.trim() }));
+
+  const chain = [...rule.guestFilterPath, "_eq"];
+  if (steps.length !== chain.length) {
+    return `guest filter does not restrict every branch to ${expected}`;
+  }
+
+  let previousIndent = -1;
+  for (let i = 0; i < chain.length; i += 1) {
+    const step = steps[i];
+    const isLeaf = i === chain.length - 1;
+    const match = step.text.match(/^([A-Za-z0-9_]+):(?:\s*(.*))?$/);
+    if (!match || unquote(match[1]) !== chain[i]) {
+      return `guest filter does not restrict every branch to ${expected}`;
+    }
+    if (isLeaf) {
+      const leaf = unquote((match[2] ?? "").trim());
+      if (leaf !== rule.guestMustFilterOn) {
+        return `guest filter compares ${rule.guestFilterPath.join(".")} to "${leaf}" instead of ${rule.guestMustFilterOn}`;
+      }
+    } else {
+      if ((match[2] ?? "").trim().length > 0) {
+        return `guest filter does not restrict every branch to ${expected}`;
+      }
+      if (step.indent <= previousIndent) {
+        return `guest filter does not nest ${expected}`;
+      }
+      previousIndent = step.indent;
+    }
+  }
+
+  return null;
+}
+
+function checkTenant(tenant) {
+  const problems = [];
+  const tablesDir = path.join(METADATA_ROOT, tenant, "databases", "tables");
+  const indexPath = path.join(tablesDir, "tables.yaml");
+
+  if (!fs.existsSync(indexPath)) {
+    problems.push(`${tenant}: missing ${indexPath}`);
+    return problems;
+  }
+
+  const included = readLines(indexPath)
+    .map((line) => line.match(/^-\s*"!include\s+(\S+)"\s*$/))
+    .filter(Boolean)
+    .map((match) => match[1]);
+
+  const present = fs
+    .readdirSync(tablesDir)
+    .filter((name) => name.endsWith(".yaml") && name !== "tables.yaml");
+
+  for (const file of present) {
+    if (!included.includes(file)) {
+      problems.push(`${tenant}: ${file} is not listed in tables.yaml`);
+    }
+  }
+  for (const file of included) {
+    if (!fs.existsSync(path.join(tablesDir, file))) {
+      problems.push(`${tenant}: tables.yaml includes missing file ${file}`);
+    }
+  }
+
+  for (const rule of RULES.filter((entry) => entry.tenant === tenant)) {
+    const file = path.join(tablesDir, `public_${rule.table}.yaml`);
+    if (!fs.existsSync(file)) {
+      problems.push(`${tenant}: ${rule.table} is expected at ${file}`);
+      continue;
+    }
+
+    const lines = readLines(file);
+    const tableName = lines
+      .map((line) => line.match(/^\s{2}name:\s*(\S+)\s*$/))
+      .filter(Boolean)
+      .map((match) => unquote(match[1]))[0];
+    if (tableName !== rule.table) {
+      problems.push(
+        `${tenant}: ${file} tracks "${tableName}" instead of "${rule.table}"`,
+      );
+    }
+
+    for (const entry of topLevelKeys(lines)) {
+      if (!WRITE_PERMISSION_KEYS.includes(entry.key)) continue;
+      if (isEmptyFlowSequence(entry.value)) continue;
+      problems.push(
+        `${tenant}: ${rule.table} declares ${entry.key}; writes go through the webhook routes`,
+      );
+    }
+
+    const guest = selectPermissions(lines).find(
+      (entry) => entry.role === "guest",
+    );
+    if (!guest) {
+      problems.push(`${tenant}: ${rule.table} has no guest select permission`);
+      continue;
+    }
+
+    if (guest.columnsError) {
+      problems.push(
+        `${tenant}: ${rule.table} guest columns cannot be checked: ${guest.columnsError}`,
+      );
+    } else {
+      for (const column of rule.guestHiddenColumns) {
+        if (guest.columns.includes(column)) {
+          problems.push(
+            `${tenant}: ${rule.table} exposes "${column}" to guests`,
+          );
+        }
+      }
+    }
+
+    const filterProblem = ownershipFilterProblem(guest, rule);
+    if (filterProblem) {
+      problems.push(`${tenant}: ${rule.table} ${filterProblem}`);
+    }
+  }
+
+  return problems;
+}
+
+export function checkMetadataPermissions() {
+  const tenants = fs
+    .readdirSync(METADATA_ROOT, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+
+  return tenants.flatMap((tenant) => checkTenant(tenant));
+}
+
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  return import.meta.url === pathToFileURL(process.argv[1]).href;
+}
+
+if (isEntrypoint()) {
+  let problems;
+  try {
+    problems = checkMetadataPermissions();
+  } catch (error) {
+    console.error(`metadata permissions: ${error.message}`);
+    process.exit(1);
+  }
+
+  if (problems.length > 0) {
+    console.error("metadata permissions: failed");
+    for (const problem of problems) console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+
+  console.log("metadata permissions: ok");
+}

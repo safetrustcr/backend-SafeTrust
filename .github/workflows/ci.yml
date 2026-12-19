@@ -129,6 +129,29 @@ jobs:
           path: tests/results/
           if-no-files-found: ignore
 
+  metadata-permissions:
+    name: Hasura Metadata Permissions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs before the Docker stack: a metadata file that is missing from
+      # tables.yaml, or that hands a guest a write permission, fails here
+      # instead of at `hasura metadata apply` or, worse, in production.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Check metadata permissions
+        run: node scripts/check-metadata-permissions.mjs
+
   docs-link-check:
     name: Documentation Link Check
     runs-on: ubuntu-latest
