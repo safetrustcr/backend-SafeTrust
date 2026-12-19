@@ -10,6 +10,7 @@ import {
 import { getQuoteForProperty, QuoteResult } from './quote'
 import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.service'
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
+import { postAgentBookingCreatedMessage } from './agent-event-message.service'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -787,7 +788,7 @@ export async function createAgentBooking(
       return resInsert.rows[0].id
     })
 
-    return finishNewBooking({
+    const result = await finishNewBooking({
       reservationId,
       propertyId,
       userId,
@@ -796,6 +797,20 @@ export async function createAgentBooking(
       asset: quote.asset,
       wallets,
     })
+
+    const createdVia = hold.created_via ?? 'web'
+    if (createdVia === 'agent') {
+      await postAgentBookingCreatedMessage({
+        tenantId,
+        apartmentId: propertyId,
+        guestId: userId,
+        createdVia,
+        checkIn,
+        checkOut,
+      }).catch(() => undefined)
+    }
+
+    return result
   }
 
   // ── 2. Direct booking flow without hold ─────────────────────────────────────
@@ -969,7 +984,7 @@ export async function createAgentBooking(
   })
 
   // ── 3. Deploy escrow & issue funding XDR ───────────────────────────────────
-  return finishNewBooking({
+  const result = await finishNewBooking({
     reservationId,
     propertyId,
     userId,
@@ -978,6 +993,19 @@ export async function createAgentBooking(
     asset: quote.asset,
     wallets,
   })
+
+  if (createdVia === 'agent') {
+    await postAgentBookingCreatedMessage({
+      tenantId,
+      apartmentId: propertyId,
+      guestId: userId,
+      createdVia,
+      checkIn,
+      checkOut,
+    }).catch(() => undefined)
+  }
+
+  return result
 }
 
 /**
