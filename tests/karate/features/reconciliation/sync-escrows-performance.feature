@@ -25,7 +25,7 @@ Feature: POST /reconciliation/sync-escrows — Big O linear scaling verification
 
   Background:
     * url webhookUrl
-    * configure headers = { 'Content-Type': 'application/json' }
+    * configure headers = { 'Content-Type': 'application/json', 'x-hasura-event-secret': '#(eventSecret)' }
     * def clearPerfFixtures =
     """
     function() {

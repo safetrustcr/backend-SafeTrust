@@ -6,7 +6,17 @@ Background:
 Scenario: Endpoint returns 402 when X-Payment header is missing
   Given path '/api/escrows/initialize'
   And header X-Payment-Protocol = 'x402'
-  And request { contractId: 'test-123', signer: 'GABC...' }
+  And request
+  """
+  {
+    "contract_id": "test-123",
+    "marker": "test-marker",
+    "approver": "test-approver",
+    "releaser": "test-releaser",
+    "amount": 100,
+    "escrow_type": "single_release"
+  }
+  """
   When method POST
   Then status 402
   And match header payment-required == '#notnull'
@@ -21,7 +31,17 @@ Scenario: Endpoint returns 402 when X-Payment header is missing
 Scenario: Endpoint returns 402 with invalid X-Payment header
   Given path '/api/escrows/initialize'
   And header X-Payment = 'invalid-header-format'
-  And request { contractId: 'test-123' }
+  And request
+  """
+  {
+    "contract_id": "test-123",
+    "marker": "test-marker",
+    "approver": "test-approver",
+    "releaser": "test-releaser",
+    "amount": 100,
+    "escrow_type": "single_release"
+  }
+  """
   When method POST
   Then status 402
   And match header payment-required == '#notnull'
