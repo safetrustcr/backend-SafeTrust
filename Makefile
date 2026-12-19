@@ -7,7 +7,7 @@ TENANT_ACTIONS := start restart reset
 
 # Make reads every word after `make` as a target, so `make start safetrust`
 # asks for two: `start` and `safetrust`. Pick out the tenants to pass them on.
-TENANTS := $(foreach g,$(MAKECMDGOALS),$(filter $(g),$(ALL_TENANTS)))
+TENANTS := $(filter $(ALL_TENANTS),$(MAKECMDGOALS))
 UNKNOWN := $(filter-out $(ACTIONS) $(ALL_TENANTS),$(MAKECMDGOALS))
 
 # Stop before running anything, so a typo can't start the wrong thing.
@@ -54,8 +54,11 @@ reset: ## Delete local data (LEVEL=volumes|images|system), then start fresh
 	@bin/start $(VERBOSE_FLAG) $(DEPLOY)
 
 stop: ## Stop the stack, keep the data (SERVICE=name for one container)
-	@case "$(SERVICE)" in ""|postgres|graphql-engine|webhook) ;; *) echo "Unknown service: $(SERVICE) (services: postgres, graphql-engine, webhook)." >&2; exit 2 ;; esac
-	@bin/teardown --stop $(SERVICE)
+	@case "$$SERVICE" in \
+	  "") bin/teardown --stop ;; \
+	  postgres|graphql-engine|webhook) bin/teardown --stop "$$SERVICE" ;; \
+	  *) echo "Unknown service: $$SERVICE (services: postgres, graphql-engine, webhook)." >&2; exit 2 ;; \
+	esac
 
 status: ## Show the running containers
 	@docker compose ps
