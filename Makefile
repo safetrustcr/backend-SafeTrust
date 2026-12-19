@@ -2,7 +2,7 @@
 #   make start safetrust hotel_industry
 
 ALL_TENANTS    := $(notdir $(wildcard metadata/tenants/*))
-ACTIONS        := help start restart reset
+ACTIONS        := help start restart reset stop status logs
 TENANT_ACTIONS := start restart reset
 
 # Make reads every word after `make` as a target, so `make start safetrust`
@@ -16,6 +16,9 @@ ifneq ($(UNKNOWN),)
 endif
 ifneq ($(TENANTS),)
   ifeq ($(filter $(TENANT_ACTIONS),$(MAKECMDGOALS)),)
+    $(error Tenants only work with: $(TENANT_ACTIONS). For example: make start $(TENANTS))
+  endif
+  ifneq ($(filter-out $(TENANT_ACTIONS),$(filter $(ACTIONS),$(MAKECMDGOALS))),)
     $(error Tenants only work with: $(TENANT_ACTIONS). For example: make start $(TENANTS))
   endif
 endif
@@ -49,6 +52,15 @@ restart: ## Recreate the containers, keep the data
 reset: ## Delete local data (LEVEL=volumes|images|system), then start fresh
 	@bin/teardown --$(LEVEL)
 	@bin/start $(VERBOSE_FLAG) $(DEPLOY)
+
+stop: ## Stop the stack, keep the data (SERVICE=name for one container)
+	@bin/teardown --stop $(SERVICE)
+
+status: ## Show the running containers
+	@docker compose ps
+
+logs: ## Follow the container logs
+	@docker compose logs -f
 
 # The tenant names are already passed to the action above, so do nothing here.
 $(ALL_TENANTS):
