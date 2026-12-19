@@ -143,4 +143,102 @@ describe('x402 settlement service', () => {
     expect(String(failedUpdate?.[0])).toContain('claim_token = $3')
     expect(failedUpdate?.[1]).toEqual([expect.any(String), expect.any(String), 'claim-1'])
   })
+
+  describe('attribution to the user the fee was paid for (#941)', () => {
+    /** Fresh proof: no existing row, insert succeeds, settlement confirms. */
+    function freshProof() {
+      mockQuery.mockImplementation(async (sql: string) => {
+        if (String(sql).includes('INSERT INTO safetrust.x402_settlements')) {
+          return { rowCount: 1, rows: [{ id: 's1', claim_token: 'claim-1' }] }
+        }
+        if (String(sql).trimStart().toUpperCase().startsWith('SELECT')) return { rows: [] }
+        return { rowCount: 1, rows: [] }
+      })
+    }
+    const insertCall = () =>
+      mockQuery.mock.calls.find((c) => String(c[0]).includes('INSERT INTO safetrust.x402_settlements'))!
+
+    it('saves the user and tenant on a hold fee', async () => {
+      freshProof()
+
+      await settleBookingFee({
+        paymentHeader: PROOF, amountUsdc: 0.01, purpose: 'hold_fee', holdId: HOLD_ID,
+        userId: 'guest-1', tenantId: 'safetrust',
+      })
+
+      const [sql, params] = insertCall()
+      expect(String(sql)).toContain('user_id, tenant_id')
+      expect(params).toEqual([
+        expect.any(String), 'hold_fee', 0.01, null, null, HOLD_ID, 'guest-1', 'safetrust',
+      ])
+    })
+
+    it('saves the user and tenant on a booking fee', async () => {
+      freshProof()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'guest-1', tenantId: 'safetrust' })
+
+      const [, params] = insertCall()
+      expect(params).toEqual([
+        expect.any(String), 'booking_fee', AMOUNT, null, null, null, 'guest-1', 'safetrust',
+      ])
+    })
+
+    it('stores a public paid call with user_id NULL', async () => {
+      freshProof()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT })
+
+      const [, params] = insertCall()
+      expect(params.slice(-2)).toEqual([null, null])
+    })
+
+    it('looks the user up instead of trusting it, so an unknown uid never fails a verified payment', async () => {
+      freshProof()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'ghost', tenantId: 'safetrust' })
+
+      expect(String(insertCall()[0])).toContain('(SELECT id FROM safetrust.users WHERE id = $7)')
+    })
+
+    it('fills the user when a retry takes over an unattributed row, without reassigning one that has a user', async () => {
+      mockQuery.mockImplementation(async (sql: string) => {
+        const text = String(sql)
+        if (text.trimStart().toUpperCase().startsWith('SELECT')) {
+          return { rows: [{ status: 'failed', hold_id: null, reservation_id: null, tx_hash: null, updated_at: new Date() }] }
+        }
+        if (text.includes("SET status = 'pending'")) return { rowCount: 1, rows: [{ claim_token: 'claim-2' }] }
+        return { rowCount: 1, rows: [] }
+      })
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'guest-1', tenantId: 'safetrust' })
+
+      const claim = mockQuery.mock.calls.find((c) => String(c[0]).includes("SET status = 'pending'"))!
+      expect(String(claim[0])).toContain('user_id = COALESCE(user_id,')
+      expect(String(claim[0])).toContain('tenant_id = COALESCE(tenant_id, $5)')
+      expect(claim[1].slice(-2)).toEqual(['guest-1', 'safetrust'])
+    })
+
+    it('a replay reuses the same row and writes nothing', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [settledRow(HOLD_ID)] })
+
+      const receipt = await settleBookingFee({
+        paymentHeader: PROOF, amountUsdc: AMOUNT, holdId: HOLD_ID, userId: 'guest-1', tenantId: 'safetrust',
+      })
+
+      expect(receipt.reused).toBe(true)
+      expect(mockQuery).toHaveBeenCalledTimes(1)
+      expect(String(mockQuery.mock.calls[0][0]).trimStart().toUpperCase()).toMatch(/^SELECT/)
+    })
+
+    it('links the reservation to the fee after the booking is created', async () => {
+      mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+
+      await bindSettlementToReservation('key-1', RES_ID)
+
+      const [sql, params] = mockQuery.mock.calls[0]
+      expect(String(sql)).toContain('SET reservation_id = $2')
+      expect(params).toEqual(['key-1', RES_ID])
+    })
+  })
 })
