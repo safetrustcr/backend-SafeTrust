@@ -122,6 +122,7 @@ interface ReservationAttemptRow {
   check_out_date: Date | string
   contract_id: string | null
   unsigned_xdr: string | null
+  created_via: 'web' | 'agent'
 }
 
 /** Normalise a DATE/TIMESTAMPTZ value to a YYYY-MM-DD booking date. */
@@ -310,6 +311,7 @@ async function loadReservationAttempt(
   const result = await db.query<ReservationAttemptRow>(
     `
     SELECT r.id, r.apartment_id, r.guest_id, r.check_in_date, r.check_out_date,
+           r.created_via,
            e.contract_id AS contract_id,
            tx.unsigned_xdr AS unsigned_xdr
     FROM safetrust.reservations r
@@ -495,6 +497,18 @@ async function resumeBookingAttempt(params: {
 
   logger.info('agent_booking.resumed', { reservationId, contractId })
 
+  if (attempt.created_via === 'agent') {
+    await postAgentBookingCreatedMessage({
+      tenantId,
+      apartmentId: propertyId,
+      guestId: userId,
+      createdVia: 'agent',
+      checkIn,
+      checkOut,
+      dedupeKey: reservationId,
+    }).catch(() => undefined)
+  }
+
   return {
     reservation_id: reservationId,
     contract_id: contractId,
@@ -550,6 +564,17 @@ async function resumeSettledBooking(params: {
   }
 
   if (attempt.contract_id && attempt.unsigned_xdr) {
+    if (attempt.created_via === 'agent') {
+      await postAgentBookingCreatedMessage({
+        tenantId,
+        apartmentId: propertyId,
+        guestId: userId,
+        createdVia: 'agent',
+        checkIn,
+        checkOut,
+        dedupeKey: attempt.id,
+      }).catch(() => undefined)
+    }
     return {
       reservation_id: attempt.id,
       contract_id: attempt.contract_id,
@@ -634,6 +659,17 @@ export async function createAgentBooking(
       }
 
       if (hold.reservation_id && hold.contract_id && hold.unsigned_xdr) {
+        if (hold.created_via === 'agent') {
+          await postAgentBookingCreatedMessage({
+            tenantId,
+            apartmentId: hold.apartment_id,
+            guestId: userId,
+            createdVia: 'agent',
+            checkIn: toDateOnly(hold.check_in),
+            checkOut: toDateOnly(hold.check_out),
+            dedupeKey: hold.reservation_id,
+          }).catch(() => undefined)
+        }
         return {
           reservation_id: hold.reservation_id,
           contract_id: hold.contract_id,
@@ -807,6 +843,7 @@ export async function createAgentBooking(
         createdVia,
         checkIn,
         checkOut,
+        dedupeKey: reservationId,
       }).catch(() => undefined)
     }
 
@@ -1002,6 +1039,7 @@ export async function createAgentBooking(
       createdVia,
       checkIn,
       checkOut,
+      dedupeKey: reservationId,
     }).catch(() => undefined)
   }
 

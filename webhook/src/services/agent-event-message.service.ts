@@ -31,6 +31,8 @@ interface PostAgentEventMessageInput extends AgentEventMessageContext {
   checkIn?: string
   checkOut?: string
   amount?: string | number
+  /** Reservation-scoped key that makes retries idempotent. */
+  dedupeKey?: string
 }
 
 // ── Service ────────────────────────────────────────────────────────────────────
@@ -42,7 +44,8 @@ interface PostAgentEventMessageInput extends AgentEventMessageContext {
  * upserts the conversation and inserts the message together. A failure is
  * logged and swallowed so it never rolls back or fails the hold, booking or
  * approval. Only `created_via = 'agent'` actions post messages. The message
- * sender is the guest.
+ * sender is the guest. Existing conversations that are not active (blocked or
+ * archived) are skipped, matching the Hasura chat write rule.
  */
 export async function postAgentEventMessage(
   input: PostAgentEventMessageInput
@@ -57,23 +60,33 @@ export async function postAgentEventMessage(
       }
 
       const body = buildBody(input, apartment.name)
-      const conversationId = await upsertConversation(client, {
+      const conversation = await upsertConversation(client, {
         apartmentId: input.apartmentId,
         hostId: apartment.owner_id,
         guestId: input.guestId,
         tenantId: input.tenantId,
       })
+      if (conversation.status !== 'active') {
+        logger.info('agent_event_message.conversation_not_active', {
+          eventType: input.eventType,
+          conversationId: conversation.id,
+          status: conversation.status,
+        })
+        return null
+      }
 
       const message = await insertConversationMessage(client, {
-        conversationId,
+        conversationId: conversation.id,
         senderId: input.guestId,
         body,
         isAutomated: true,
         eventType: input.eventType,
         tenantId: input.tenantId,
+        ...(input.dedupeKey !== undefined ? { dedupeKey: input.dedupeKey } : {}),
       })
+      if (!message) return null
 
-      return { conversationId, messageId: message.id }
+      return { conversationId: conversation.id, messageId: message.id }
     })
   } catch (error) {
     logger.error('agent_event_message.failed', {
@@ -122,7 +135,7 @@ export async function postAgentHoldPlacedMessage(
 }
 
 export async function postAgentBookingCreatedMessage(
-  input: AgentEventMessageContext & { checkIn: string; checkOut: string }
+  input: AgentEventMessageContext & { checkIn: string; checkOut: string; dedupeKey?: string }
 ): Promise<{ conversationId: string; messageId: string } | null> {
   return postAgentEventMessage({
     ...input,

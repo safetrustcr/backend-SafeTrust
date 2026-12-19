@@ -45,7 +45,7 @@ describe('agent-event-message.service', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedFindApartment.mockResolvedValue({ name: 'Villa Arenal Vista', owner_id: 'host-1' })
-    mockedUpsert.mockResolvedValue('conv-1')
+    mockedUpsert.mockResolvedValue({ id: 'conv-1', status: 'active' })
     mockedInsert.mockImplementation(async (_client, input) => ({
       id: 'msg-1',
       conversation_id: input.conversationId,
@@ -118,6 +118,44 @@ describe('agent-event-message.service', () => {
     expect(mockedWithTransaction).not.toHaveBeenCalled()
     expect(mockedUpsert).not.toHaveBeenCalled()
     expect(mockedInsert).not.toHaveBeenCalled()
+  })
+
+  it('skips insertion into a blocked conversation', async () => {
+    mockedUpsert.mockResolvedValueOnce({ id: 'conv-1', status: 'blocked' })
+
+    await expect(
+      postAgentHoldPlacedMessage({ ...base, expiresAt: '2026-12-19T14:45:00.000Z' })
+    ).resolves.toBeNull()
+
+    expect(mockedInsert).not.toHaveBeenCalled()
+  })
+
+  it('skips insertion into an archived conversation', async () => {
+    mockedUpsert.mockResolvedValueOnce({ id: 'conv-1', status: 'archived' })
+
+    await expect(
+      postAgentBookingCreatedMessage({ ...base, checkIn: '2027-01-10', checkOut: '2027-01-13' })
+    ).resolves.toBeNull()
+
+    expect(mockedInsert).not.toHaveBeenCalled()
+  })
+
+  it('resolves null when the dedupe key already inserted the message', async () => {
+    mockedInsert.mockResolvedValueOnce(null)
+
+    await expect(
+      postAgentBookingCreatedMessage({
+        ...base,
+        checkIn: '2027-01-10',
+        checkOut: '2027-01-13',
+        dedupeKey: 'res-1',
+      })
+    ).resolves.toBeNull()
+
+    expect(mockedInsert).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ dedupeKey: 'res-1' })
+    )
   })
 
   it('logs a message failure and resolves null so the action is not broken', async () => {

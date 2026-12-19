@@ -115,6 +115,7 @@ describe('agent booking event messages', () => {
       createdVia: 'agent',
       checkIn: '2027-01-10',
       checkOut: '2027-01-13',
+      dedupeKey: 'res-1',
     })
   })
 

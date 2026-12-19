@@ -29,25 +29,35 @@ describe('conversation.repository', () => {
 
   describe('upsertConversation', () => {
     it('creates idempotently on the unique conversation constraint', async () => {
-      const { client, query } = makeClient([{ id: 'conv-1' }])
+      const { client, query } = makeClient([{ id: 'conv-1', status: 'active' }])
 
-      await upsertConversation(client, {
+      await expect(upsertConversation(client, {
         apartmentId: 'apt-1',
         hostId: 'host-1',
         guestId: 'guest-1',
         tenantId: 'safetrust',
-      })
+      })).resolves.toEqual({ id: 'conv-1', status: 'active' })
 
       const [sql, params] = query.mock.calls[0]
       expect(sql).toMatch(/INSERT INTO safetrust\.conversations/)
       expect(sql).toMatch(/ON CONFLICT ON CONSTRAINT unique_conversation/)
-      expect(sql).toMatch(/RETURNING id/)
+      expect(sql).toMatch(/RETURNING id, status/)
       expect(sql).toMatch(/DO UPDATE SET status = safetrust\.conversations\.status/)
       expect(params).toEqual(['apt-1', 'host-1', 'guest-1', 'safetrust'])
     })
 
+    it('returns the stored status so blocked conversations can be skipped', async () => {
+      const { client } = makeClient([{ id: 'conv-1', status: 'blocked' }])
+
+      await expect(upsertConversation(client, {
+        apartmentId: 'apt-1',
+        hostId: 'host-1',
+        guestId: 'guest-1',
+      })).resolves.toEqual({ id: 'conv-1', status: 'blocked' })
+    })
+
     it('defaults the tenant to safetrust', async () => {
-      const { client, query } = makeClient([{ id: 'conv-1' }])
+      const { client, query } = makeClient([{ id: 'conv-1', status: 'active' }])
 
       await upsertConversation(client, {
         apartmentId: 'apt-1',
@@ -83,7 +93,8 @@ describe('conversation.repository', () => {
       expect(result).toEqual(row)
       const [sql, params] = query.mock.calls[0]
       expect(sql).toMatch(/INSERT INTO safetrust\.messages/)
-      expect(sql).toMatch(/is_automated, event_type, tenant_id/)
+      expect(sql).toMatch(/is_automated, event_type, tenant_id, dedupe_key/)
+      expect(sql).toMatch(/ON CONFLICT \(conversation_id, event_type, dedupe_key\)/)
       expect(params).toEqual([
         'conv-1',
         'guest-1',
@@ -91,7 +102,24 @@ describe('conversation.repository', () => {
         true,
         'agent_hold_placed',
         'safetrust',
+        null,
       ])
+    })
+
+    it('returns null when the dedupe key conflicts with an existing message', async () => {
+      const { client, query } = makeClient([])
+
+      const result = await insertConversationMessage(client, {
+        conversationId: 'conv-1',
+        senderId: 'guest-1',
+        body: 'Your assistant held Villa',
+        isAutomated: true,
+        eventType: 'agent_hold_placed',
+        dedupeKey: 'res-1',
+      })
+
+      expect(result).toBeNull()
+      expect(query.mock.calls[0][1][6]).toBe('res-1')
     })
   })
 })
