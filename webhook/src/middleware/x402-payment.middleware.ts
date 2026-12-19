@@ -4,6 +4,7 @@ import type {
   PaymentRequirements,
 } from '@x402/core/types'
 import {
+  formatUsdcAmount,
   getActiveX402ResourceServer,
   getX402Config,
   resolveStellarNetwork,
@@ -66,7 +67,7 @@ export async function requirementsFor(amountUsdc: number): Promise<PaymentRequir
       {
         scheme: 'exact',
         payTo: config.payTo,
-        price: `$${amountUsdc.toFixed(2)}`,
+        price: `$${formatUsdcAmount(amountUsdc)}`,
         network: config.network,
       },
     ],
@@ -211,6 +212,54 @@ export interface X402Context {
   network: string
   /** Raw payment header, used to settle and derive an idempotency key. */
   paymentHeader: string
+}
+
+/**
+ * The fields of a confirmed settlement a route needs to receipt. Structurally
+ * compatible with `X402SettlementReceipt` without importing the service (the
+ * service already imports this module).
+ */
+export interface X402PaymentReceipt {
+  transactionHash: string | null
+  network: string | null
+  payer: string | null
+  amountUsdc: number
+  reused: boolean
+}
+
+/**
+ * x402 v2 settlement receipt: the same `{ success, transaction, network, payer }`
+ * shape `@x402/express` emits, base64-encoded into `PAYMENT-RESPONSE`.
+ */
+export function paymentReceiptSettleResponse(
+  receipt: X402PaymentReceipt
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    success: true,
+    transaction: receipt.transactionHash ?? '',
+  }
+  if (receipt.network) body.network = receipt.network
+  if (receipt.payer) body.payer = receipt.payer
+  return body
+}
+
+/** Attach the `PAYMENT-RESPONSE` header for a confirmed settlement. */
+export function attachPaymentReceipt(res: Response, receipt: X402PaymentReceipt): void {
+  res.set(
+    'PAYMENT-RESPONSE',
+    Buffer.from(JSON.stringify(paymentReceiptSettleResponse(receipt))).toString('base64')
+  )
+}
+
+/** The `payment` object embedded in paid-route JSON responses. */
+export function paymentReceiptBody(receipt: X402PaymentReceipt): Record<string, unknown> {
+  return {
+    transaction: receipt.transactionHash,
+    network: receipt.network,
+    amount_usdc: receipt.amountUsdc,
+    payer: receipt.payer,
+    reused: receipt.reused,
+  }
 }
 
 /**

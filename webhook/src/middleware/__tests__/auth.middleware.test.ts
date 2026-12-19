@@ -1,6 +1,7 @@
 import { authMiddleware, resolveSessionTenantId } from '../auth.middleware'
 import { getAuth } from 'firebase-admin/auth'
 import db from '../../db/pool'
+import { issueWalletSessionToken } from '../../lib/wallet-session'
 
 // Mock firebase-admin/auth
 jest.mock('firebase-admin/auth', () => ({
@@ -276,6 +277,43 @@ describe('authMiddleware', () => {
       req.headers['authorization'] = 'Bearer mock-token'
 
       await authMiddleware(req, res, next)
+      expect(res.status).toHaveBeenCalledWith(401)
+      expect(next).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('wallet-session tokens', () => {
+    const OLD_SECRET = process.env.WALLET_SESSION_SECRET
+
+    beforeEach(() => {
+      process.env.WALLET_SESSION_SECRET = 'test-wallet-secret'
+    })
+
+    afterAll(() => {
+      process.env.WALLET_SESSION_SECRET = OLD_SECRET
+    })
+
+    it('authenticates a wallet-only agent without calling Firebase', async () => {
+      const token = issueWalletSessionToken({
+        uid: 'stellar_deadbeef',
+        walletAddress: 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57',
+        tenantId: 'safetrust',
+      })!
+      req.headers['authorization'] = `Bearer ${token}`
+
+      await authMiddleware(req, res, next)
+
+      expect(getAuth).not.toHaveBeenCalled()
+      expect(req.context).toMatchObject({ uid: 'stellar_deadbeef', tenantId: 'safetrust' })
+      expect(req.user).toMatchObject({ uid: 'stellar_deadbeef', role: 'guest' })
+      expect(next).toHaveBeenCalled()
+    })
+
+    it('rejects a forged wallet-session token', async () => {
+      req.headers['authorization'] = 'Bearer wlt1.forged.signature'
+
+      await authMiddleware(req, res, next)
+
       expect(res.status).toHaveBeenCalledWith(401)
       expect(next).not.toHaveBeenCalled()
     })

@@ -122,9 +122,18 @@ Content-Type: application/json
   "contract_id": "CAATN5DTEST000000000000000000000000000000000000000000001",
   "deposit": "45.00",
   "asset": "USDC",
-  "unsigned_xdr": "AAAAAgAAAAB..."
+  "unsigned_xdr": "AAAAAgAAAAB...",
+  "payment": {
+    "transaction": "<stellar-settlement-tx-hash>",
+    "network": "stellar:testnet",
+    "amount_usdc": 0.10,
+    "payer": "G<agent-payer-wallet>",
+    "reused": false
+  }
 }
 ```
+
+The `payment` object is the persisted x402 settlement receipt. The same receipt is also returned as a base64-encoded `PAYMENT-RESPONSE` header (`{ "success": true, "transaction": ..., "network": ..., "payer": ... }`), matching the header `@x402/express` emits on `/api/escrows/initialize`. Both `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` are exposed to browser clients through CORS. `payment` is omitted when the request presented a verified proof that was never settled (for example an idempotent retry of a converted hold paid with a different proof).
 
 **`402 Payment Required`** (Missing or invalid x402 payment proof for the $0.10 booking fee, or settlement was not confirmed)
 

@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
 import { Response } from 'express'
 import { AuthenticatedRequest } from '../../middleware/auth.middleware'
 import type { ChainType, ListWalletsResponse, WalletDto } from '../../domain'
 import { logger } from '../../middleware/logger'
+import { stellarSignInUid } from '../../lib/wallet-session'
 import { listWallets, WalletRow } from '../../repositories/wallet.repository'
 import { makeWalletPrimary, unlinkUserWallet } from '../../services/wallet.service'
 import {
@@ -25,8 +25,7 @@ export function toDto(row: WalletRow): WalletDto {
 
 export function isSignInWallet(uid: string, address: string): boolean {
   if (!uid?.startsWith('stellar_')) return false
-  const hash = createHash('sha256').update(address).digest('hex')
-  return `stellar_${hash}` === uid
+  return stellarSignInUid(address) === uid
 }
 
 export function signInWalletFor(uid: string, rows: WalletRow[]): string | null {

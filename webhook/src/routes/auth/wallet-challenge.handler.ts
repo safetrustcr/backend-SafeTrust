@@ -12,16 +12,16 @@ import {
   ValidationError,
 } from '../../utils/errors'
 
-const TENANT_ID = 'safetrust'
+export const TENANT_ID = 'safetrust'
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
 
-function getWalletConfig(): { domain: string; network: string } | null {
+export function getWalletConfig(): { domain: string; network: string } | null {
   const domain = process.env.WALLET_CHALLENGE_DOMAIN?.trim().toLowerCase()
   if (!domain) return null
   return { domain, network: process.env.STELLAR_NETWORK ?? 'testnet' }
 }
 
-async function isSingleSignerAccount(address: string, network: string): Promise<boolean> {
+export async function isSingleSignerAccount(address: string, network: string): Promise<boolean> {
   const horizon = network === 'mainnet'
     ? 'https://horizon.stellar.org'
     : 'https://horizon-testnet.stellar.org'
@@ -42,7 +42,7 @@ async function isSingleSignerAccount(address: string, network: string): Promise<
     && (t.high_threshold ?? 0) <= weight
 }
 
-function challengeMessage(input: {
+export function challengeMessage(input: {
   uid: string
   walletAddress: string
   tenant: string
