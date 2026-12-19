@@ -1,0 +1,68 @@
+name: MPP service
+
+on:
+  push:
+    paths:
+      - 'x402/mpp/**'
+      - 'webhook/src/app.ts'
+      - 'webhook/src/middleware/mpp-internal-signature.middleware.ts'
+      - 'webhook/src/routes/mpp-internal.route.ts'
+      - 'webhook/src/routes/index.ts'
+      - 'webhook/src/routes/apartments/**'
+      - 'webhook/.env.example'
+      - '.env.example'
+      - 'docker-compose.yml'
+      - '.github/workflows/mpp.yml'
+  pull_request:
+    paths:
+      - 'x402/mpp/**'
+      - 'webhook/src/app.ts'
+      - 'webhook/src/middleware/mpp-internal-signature.middleware.ts'
+      - 'webhook/src/routes/mpp-internal.route.ts'
+      - 'webhook/src/routes/index.ts'
+      - 'webhook/src/routes/apartments/**'
+      - 'webhook/.env.example'
+      - '.env.example'
+      - 'docker-compose.yml'
+      - '.github/workflows/mpp.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: x402/mpp/package-lock.json
+      - run: npm ci
+        working-directory: x402/mpp
+      - run: npm test
+        working-directory: x402/mpp
+      - run: npm run type-check
+        working-directory: x402/mpp
+      - run: npm run build
+        working-directory: x402/mpp
+      - run: npm ls @stellar/mpp mppx @stellar/stellar-sdk viem
+        working-directory: x402/mpp
+
+  webhook-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: webhook/package-lock.json
+      - run: npm ci
+        working-directory: webhook
+      - run: npx jest --runInBand src/middleware/__tests__/mpp-internal-signature.middleware.test.ts
+        working-directory: webhook
+      - run: npm run type-check
+        working-directory: webhook

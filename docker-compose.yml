@@ -65,6 +65,11 @@ services:
       POSTGRES_DB: postgres
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      X402_ENABLED: ${X402_ENABLED:-false}
+      STELLAR_NETWORK: ${STELLAR_NETWORK:-testnet}
+      SAFETRUST_PLATFORM_WALLET: ${SAFETRUST_PLATFORM_WALLET:-}
+      MPP_ENABLED: ${MPP_ENABLED:-false}
+      MPP_INTERNAL_SECRET: ${MPP_INTERNAL_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,6 +81,34 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+    networks:
+      - safetrust-network
+    restart: unless-stopped
+
+  mpp:
+    build:
+      context: .
+      dockerfile: x402/mpp/Dockerfile
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      MPP_ENABLED: ${MPP_ENABLED:-false}
+      MPP_SECRET_KEY: ${MPP_SECRET_KEY:-}
+      MPP_INTERNAL_SECRET: ${MPP_INTERNAL_SECRET:-}
+      MPP_FEE_PAYER_SECRET: ${MPP_FEE_PAYER_SECRET:-}
+      SAFETRUST_PLATFORM_WALLET: ${SAFETRUST_PLATFORM_WALLET:-}
+      STELLAR_NETWORK: ${STELLAR_NETWORK:-testnet}
+      WEBHOOK_URL: http://webhook:3000
+    depends_on:
+      webhook:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     networks:
       - safetrust-network
     restart: unless-stopped

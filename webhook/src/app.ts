@@ -5,6 +5,23 @@ import helmet from 'helmet'
 import dotenv from 'dotenv'
 dotenv.config()
 
+if (process.env.MPP_ENABLED !== undefined &&
+    process.env.MPP_ENABLED !== 'true' &&
+    process.env.MPP_ENABLED !== 'false') {
+  throw new Error('MPP_ENABLED must be either true or false')
+}
+
+if (process.env.MPP_ENABLED === 'true') {
+  const secret = process.env.MPP_INTERNAL_SECRET
+  if (
+    !secret ||
+    secret.length < 32 ||
+    /placeholder|your[-_ ]|replace|change[-_ ]?me|example|<|>/i.test(secret)
+  ) {
+    throw new Error('MPP_INTERNAL_SECRET must be set to a non-placeholder value of at least 32 characters')
+  }
+}
+
 import routes from './routes'
 import reconciliationRoutes from './routes/reconciliation/sync-escrows.route'
 
