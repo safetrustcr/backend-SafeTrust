@@ -444,12 +444,11 @@ export function loadSpendingConfigFromEnv(
     env.SAFETRUST_USDC_CONTRACT ?? getDefaultUsdcContract(network)
   ).trim();
 
+  // Note: no mainnet RPC guard here. The effective configuration may come
+  // from a supplied ledger / explicit override / payment-protocol override
+  // rather than the environment, so createPaymentFetch enforces the
+  // mainnet STELLAR_RPC_URL requirement against the effective x402 config.
   const stellarRpcUrl = env.STELLAR_RPC_URL?.trim() || undefined;
-  if (network === 'mainnet' && paymentProtocol === 'x402' && !stellarRpcUrl) {
-    throw new Error(
-      'STELLAR_RPC_URL is required on mainnet: the @x402/stellar SDK has no default mainnet RPC. Refusing to start.'
-    );
-  }
 
   return {
     maxFeePerCallUsdc,
@@ -1201,6 +1200,55 @@ function isDefinitivePaymentRejection(response: Response): boolean {
 }
 
 /**
+ * Pre-validate a standard 402 challenge against the ledger (dry check, no
+ * reservation) before the SDK sees it. The SDK applies its spend controls
+ * during requirement selection, before `onBeforePaymentCreation`, so an
+ * over-cap / wrong-asset / wrong-network challenge would otherwise surface
+ * as a generic SDK error and lose the domain `SpendingLimitError` code.
+ * If at least one offered requirement passes, the stock SDK flow proceeds
+ * (SDK caps retained as a second barrier, reservation still made in
+ * `onBeforePaymentCreation`). Unparseable challenges are left to the SDK.
+ */
+async function assertChallengeWithinLedgerLimits(
+  response: Response,
+  ledger: SpendingLedger
+): Promise<void> {
+  let challenge: unknown = null;
+  const header = response.headers.get('PAYMENT-REQUIRED');
+  if (header) {
+    challenge = parseSettlementResponseHeader(header);
+  }
+  if (!challenge) {
+    try {
+      challenge = JSON.parse(await response.clone().text()) as unknown;
+    } catch {
+      return;
+    }
+  }
+  if (!challenge || typeof challenge !== 'object') {
+    return;
+  }
+  const accepts = (challenge as { accepts?: unknown }).accepts;
+  if (!Array.isArray(accepts) || accepts.length === 0) {
+    return;
+  }
+  let firstError: SpendingLimitError | null = null;
+  for (const accept of accepts) {
+    try {
+      ledger.verifyBeforePay(accept as Raw402Requirement);
+      return;
+    } catch (err) {
+      if (err instanceof SpendingLimitError && !firstError) {
+        firstError = err;
+      }
+    }
+  }
+  if (firstError) {
+    throw firstError;
+  }
+}
+
+/**
  * Create an `@x402/fetch` payment-enabled fetch function bound to the session
  * `SpendingLedger` and the user's Stellar signer.
  *
@@ -1332,6 +1380,19 @@ export function createPaymentFetch(
       }
 
       const response = await baseFetch(req);
+
+      if (!isPaidRetry && response.status === 402) {
+        // Preserve domain error codes: SDK spend controls run before
+        // onBeforePaymentCreation, so validate the challenge here first.
+        try {
+          await assertChallengeWithinLedgerLimits(response, ledger);
+        } catch (err) {
+          if (err instanceof SpendingLimitError) {
+            callSpendingLimitError = err;
+          }
+          throw err;
+        }
+      }
 
       if (isPaidRetry && callReservation) {
         if (response.ok) {

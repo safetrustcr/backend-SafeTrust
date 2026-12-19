@@ -251,13 +251,16 @@ export class SafeTrustApiClient {
         rpcUrl: options.stellarRpcUrl ?? process.env.STELLAR_RPC_URL,
       });
     } else {
-      const stellarRpcUrl =
-        options.stellarRpcUrl ?? process.env.STELLAR_RPC_URL;
+      // Forward only an explicit override; createPaymentFetch applies its
+      // ledger-then-environment fallback, so an env URL must not be
+      // promoted above the ledger's configured RPC URL here.
       this.payFetch = createPaymentFetch({
         baseFetch: this.baseFetch,
         ledger: this.ledger,
         signerOrSecret: options.secretKey.trim(),
-        rpcConfig: stellarRpcUrl ? { url: stellarRpcUrl } : undefined,
+        rpcConfig: options.stellarRpcUrl
+          ? { url: options.stellarRpcUrl }
+          : undefined,
       });
     }
   }

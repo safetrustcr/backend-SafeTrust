@@ -852,10 +852,16 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
   });
 
   it.each([
-    ['wrong asset', { asset: 'CFAKEASSETCONTRACT' }],
-    ['wrong network', { network: 'stellar:pubnet' }],
-    ['price over AGENT_MAX_FEE_PER_CALL', { amount: '2000000' }],
-  ])('refuses %s before signing', async (_name, override) => {
+    ['wrong asset', { asset: 'CFAKEASSETCONTRACT' }, 'ASSET_MISMATCH'],
+    ['wrong network', { network: 'stellar:pubnet' }, 'NETWORK_MISMATCH'],
+    [
+      'price over AGENT_MAX_FEE_PER_CALL',
+      { amount: '2000000' },
+      'FEE_PER_CALL_EXCEEDED',
+    ],
+  ])(
+    'refuses %s before signing with domain error code',
+    async (_name, override, expectedCode) => {
     const ledger = new SpendingLedger(makeConfig());
     const kp = Keypair.random();
     const createPaymentPayload = jest.fn();
@@ -888,18 +894,23 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
       signerOrSecret: kp.secret(),
       schemeClient: { scheme: 'exact', createPaymentPayload },
     });
-    await expect(
-      payFetch('https://plain-x402-express.local/paid', { method: 'POST' })
-    ).rejects.toThrow();
+    const err = await payFetch('https://plain-x402-express.local/paid', {
+      method: 'POST',
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SpendingLimitError);
+    expect((err as SpendingLimitError).code).toBe(expectedCode);
     expect(createPaymentPayload).not.toHaveBeenCalled();
     expect(ledger.getFeesSpentUsdc()).toBe(0);
     expect(ledger.getFeesReservedUsdc()).toBe(0);
-  });
+    }
+  );
 
-  it('refuses to start on mainnet without STELLAR_RPC_URL', () => {
-    expect(() =>
-      loadSpendingConfigFromEnv({ STELLAR_NETWORK: 'mainnet' })
-    ).toThrow(/STELLAR_RPC_URL is required on mainnet/);
+  it('refuses effective mainnet x402 config without STELLAR_RPC_URL', () => {
+    // Env loader alone must not reject: effective config may come from a
+    // supplied ledger / overrides instead of the environment.
+    expect(
+      loadSpendingConfigFromEnv({ STELLAR_NETWORK: 'mainnet' }).network
+    ).toBe('mainnet');
     const ledger = new SpendingLedger(
       makeConfig({
         network: 'mainnet',
@@ -916,6 +927,21 @@ describe('createPaymentFetch (@x402/fetch integration)', () => {
           schemeClient: { scheme: 'exact', createPaymentPayload: jest.fn() },
         })
       ).toThrow(/STELLAR_RPC_URL is required on mainnet/);
+      // A ledger-configured RPC URL satisfies the guard with no env URL.
+      const ledgerWithRpc = new SpendingLedger(
+        makeConfig({
+          network: 'mainnet',
+          expectedAssetContract: getDefaultUsdcContract('mainnet'),
+          stellarRpcUrl: 'https://ledger-rpc.example',
+        })
+      );
+      expect(() =>
+        createPaymentFetch({
+          ledger: ledgerWithRpc,
+          signerOrSecret: Keypair.random().secret(),
+          schemeClient: { scheme: 'exact', createPaymentPayload: jest.fn() },
+        })
+      ).not.toThrow();
     } finally {
       if (saved !== undefined) process.env.STELLAR_RPC_URL = saved;
     }
