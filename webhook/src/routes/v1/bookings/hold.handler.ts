@@ -187,6 +187,8 @@ export async function createHoldHandler(
       checkOut,
       guests,
       payerAddress: req.x402?.payer ?? null,
+      createdVia: ctx.actor === 'agent' ? 'agent' : 'web',
+      agentWallet: ctx.actor === 'agent' ? ctx.agentWallet ?? null : null,
     })
     holdId = hold.id
 

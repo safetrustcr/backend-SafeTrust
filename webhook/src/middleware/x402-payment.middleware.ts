@@ -31,19 +31,6 @@ export interface X402Engine {
     header: string,
     requiredAmount: number
   ) => Promise<X402SettlementResult>
-  /** Build the payment requirement advertised in the 402 challenge. */
-  buildPaymentRequirement: (
-    amountUsdc: number,
-    network: string,
-    facilitatorUrl: string,
-    payTo: string
-  ) => string
-}
-
-/** USDC Soroban contract used by the x402 `exact` Stellar scheme. */
-const USDC_CONTRACTS: Record<string, string> = {
-  'stellar:pubnet': 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
-  'stellar:testnet': 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
 }
 
 interface ValidationResult {
@@ -71,7 +58,7 @@ function decodePaymentPayload(header: string): PaymentPayload {
 }
 
 /** Payment requirements for an amount, built by the registered Stellar scheme. */
-async function requirementsFor(amountUsdc: number): Promise<PaymentRequirements[]> {
+export async function requirementsFor(amountUsdc: number): Promise<PaymentRequirements[]> {
   const config = getX402Config()
   const server = getActiveX402ResourceServer()
   return server.buildPaymentRequirementsFromOptions(
@@ -84,6 +71,32 @@ async function requirementsFor(amountUsdc: number): Promise<PaymentRequirements[
       },
     ],
     {}
+  )
+}
+
+function buildResourceInfo(req: Request, amountUsdc: number) {
+  const protocol = req.protocol || 'https'
+  const host = typeof req.get === 'function' ? req.get('host') : req.headers?.host
+  const path = req.originalUrl || req.url || '/'
+  const url = host ? `${protocol}://${host}${path}` : path
+  return {
+    url,
+    description: `SafeTrust x402 payment ($${amountUsdc.toFixed(2)} USDC)`,
+    mimeType: 'application/json',
+  }
+}
+
+async function buildPaymentRequiredChallenge(
+  req: Request,
+  amountUsdc: number,
+  errorMessage = 'Payment Required'
+) {
+  const server = getActiveX402ResourceServer()
+  const requirements = await requirementsFor(amountUsdc)
+  return server.createPaymentRequiredResponse(
+    requirements,
+    buildResourceInfo(req, amountUsdc),
+    errorMessage
   )
 }
 
@@ -155,20 +168,6 @@ async function verifyPayment(
  * transaction are the ones the protocol defines.
  */
 const defaultEngine: X402Engine = {
-  buildPaymentRequirement(amountUsdc, network, facilitatorUrl, payTo) {
-    return JSON.stringify({
-      scheme: 'exact',
-      network,
-      maxAmountRequired: amountUsdc,
-      asset: {
-        code: 'USDC',
-        contract: USDC_CONTRACTS[network] ?? USDC_CONTRACTS['stellar:testnet'],
-      },
-      facilitator_url: facilitatorUrl,
-      pay_to: payTo,
-    })
-  },
-
   async validateX402Payment(header, requiredAmount) {
     const { result } = await verifyPayment(header, requiredAmount)
     return JSON.stringify(result)
@@ -289,11 +288,6 @@ export const requireX402Payment =
     // Same network the resource server verifies against, so the challenge can
     // never advertise requirements that verification would reject.
     const network = verificationNetwork()
-    const facilitatorUrl =
-      process.env.X402_FACILITATOR_URL ??
-      (network === 'stellar:pubnet'
-        ? 'https://channels.openzeppelin.com/x402'
-        : 'https://channels.openzeppelin.com/x402/testnet')
     const platformWallet = process.env.SAFETRUST_PLATFORM_WALLET?.trim() ?? ''
     if (!platformWallet) {
       res.status(503).json({
@@ -307,22 +301,13 @@ export const requireX402Payment =
 
     try {
       if (!paymentHeader) {
-        const requirement = JSON.parse(
-          engine.buildPaymentRequirement(
-            amountUsdc,
-            network,
-            facilitatorUrl,
-            platformWallet
-          )
+        const challenge = await buildPaymentRequiredChallenge(
+          req,
+          amountUsdc,
+          'Payment Required'
         )
-        const challenge = {
-          error: 'Payment Required',
-          x402Version: 2,
-          accepts: [requirement],
-        }
 
         // v2 clients read the challenge from `PAYMENT-REQUIRED`, base64 JSON.
-        // The body keeps the shape older clients already parse.
         res.set(
           'PAYMENT-REQUIRED',
           Buffer.from(JSON.stringify(challenge)).toString('base64')
@@ -345,10 +330,19 @@ export const requireX402Payment =
           return
         }
 
+        const challenge = await buildPaymentRequiredChallenge(
+          req,
+          amountUsdc,
+          result.invalid_reason || 'Invalid x402 payment'
+        )
+        res.set(
+          'PAYMENT-REQUIRED',
+          Buffer.from(JSON.stringify(challenge)).toString('base64')
+        )
         res.status(402).json({
+          ...challenge,
           error: 'Invalid x402 payment',
           invalid_reason: result.invalid_reason,
-          x402Version: 2,
         })
         return
       }

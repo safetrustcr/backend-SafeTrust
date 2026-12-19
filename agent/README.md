@@ -49,6 +49,7 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 | :--- | :--- | :--- |
 | `STELLAR_SECRET_KEY` | Stellar secret key (`S...`) for the user's wallet | **Required** |
 | `STELLAR_NETWORK` | `testnet` or `mainnet` | `testnet` |
+| `AGENT_PAYMENT_PROTOCOL` | Payment protocol for paid endpoints: `x402` or `mpp` | `x402` |
 | `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3001` |
 | `SAFETRUST_PLATFORM_WALLET` | Expected SafeTrust `payTo` address for x402 fees | Testnet platform wallet |
 | `AGENT_MAX_FEE_PER_CALL` | Max x402 fee per API call (USDC) | `0.10` |
@@ -72,8 +73,14 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 
 ## Build & Test
 
+Install and build the isolated MPP client package first, then build and test the agent:
+
 ```bash
-cd agent
+cd x402/mpp
+npm install
+npm run build
+
+cd ../../agent
 npm install
 npm run build
 npm run type-check
@@ -85,7 +92,7 @@ npm run demo:mock        # offline mock transcript, no backend, no Stellar
 
 ## Setup with Claude Desktop / Claude Code
 
-First build the package (`cd agent && npm install && npm run build`), then add the server to your MCP configuration.
+First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../../agent && npm install && npm run build`), then add the server to your MCP configuration.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 ```json
