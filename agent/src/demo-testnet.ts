@@ -8,6 +8,18 @@ import {
 } from './payments';
 import { SafeTrustApiClient } from './api';
 
+// Plain @x402/express-style challenge: standard PAYMENT-REQUIRED header, no SafeTrust fields.
+function standard402Response(challenge: unknown): Response {
+  const body = JSON.stringify(challenge);
+  return new Response(body, {
+    status: 402,
+    headers: {
+      'Content-Type': 'application/json',
+      'PAYMENT-REQUIRED': Buffer.from(body, 'utf8').toString('base64'),
+    },
+  });
+}
+
 export interface RunTestnetTranscriptOptions {
   /** Optional fixed Stellar secret key (defaults to STELLAR_SECRET_KEY env var or random testnet key) */
   secretKey?: string;
@@ -73,36 +85,31 @@ export async function runTestnetTranscript(
     });
 
   // Same challenge requireX402Payment answers with (x402-payment.middleware.ts).
-  const paymentRequired = (amountUsdc: number): Response => {
-    const challenge = {
+  // Plain @x402/express-style challenge; `amount` is in the asset's base
+  // units (7 decimals), so '100000' is 0.01 USDC.
+  const paymentRequired = (amount: string): Response =>
+    standard402Response({
       error: 'Payment Required',
       x402Version: 2,
       accepts: [
         {
           scheme: 'exact',
           network: 'stellar:testnet',
-          maxAmountRequired: amountUsdc,
-          asset: { code: 'USDC', contract: config.expectedAssetContract },
-          facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
-          pay_to: config.expectedPayTo,
+          amount,
+          asset: config.expectedAssetContract,
+          payTo: config.expectedPayTo,
+          maxTimeoutSeconds: 60,
+          extra: { areFeesSponsored: true },
         },
       ],
-    };
-    return new Response(JSON.stringify(challenge), {
-      status: 402,
-      headers: {
-        'Content-Type': 'application/json',
-        'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(challenge)).toString('base64'),
-      },
     });
-  };
 
   const mockFetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
     const hasPayment =
-      request.headers.has('PAYMENT-SIGNATURE') || request.headers.has('X-Payment');
+      request.headers.has('PAYMENT-SIGNATURE');
 
     if (request.headers.get('Authorization') !== 'Bearer demo-firebase-id-token') {
       return json({ error: 'Unauthorized', message: 'Invalid or expired token' }, 401);
@@ -159,7 +166,7 @@ export async function runTestnetTranscript(
     }
 
     if (method === 'POST' && url.pathname === '/api/v1/bookings/hold') {
-      if (!hasPayment) return paymentRequired(0.01);
+      if (!hasPayment) return paymentRequired('100000');
       holdPaid = true;
       return json(
         {
@@ -172,7 +179,7 @@ export async function runTestnetTranscript(
     }
 
     if (method === 'POST' && url.pathname === '/api/v1/bookings') {
-      if (!hasPayment) return paymentRequired(0.1);
+      if (!hasPayment) return paymentRequired('1000000');
       bookingPaid = true;
       return json(
         {

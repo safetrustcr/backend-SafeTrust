@@ -96,6 +96,17 @@ function makeMppCredentialHeader(txPayload = 'signed_mpp_tx_xdr'): string {
   return `Payment ${encodeBase64Url(credential)}`;
 }
 
+function standard402Response(challenge: unknown): Response {
+  const body = JSON.stringify(challenge);
+  return new Response(body, {
+    status: 402,
+    headers: {
+      'Content-Type': 'application/json',
+      'PAYMENT-REQUIRED': Buffer.from(body, 'utf8').toString('base64'),
+    },
+  });
+}
+
 describe('AGENT_PAYMENT_PROTOCOL configuration', () => {
   it('defaults to x402 when AGENT_PAYMENT_PROTOCOL is unset', () => {
     expect(loadPaymentProtocolFromEnv({})).toBe('x402');
@@ -244,7 +255,7 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
 
     const x402BaseFetch: typeof globalThis.fetch = jest.fn(async (input) => {
       const req = input instanceof Request ? input : new Request(input);
-      if (req.headers.get('PAYMENT-SIGNATURE') || req.headers.get('X-Payment')) {
+      if (req.headers.get('PAYMENT-SIGNATURE')) {
         const settlementHeader = Buffer.from(
           JSON.stringify({ success: true, transaction: x402TxHash }),
           'utf8'
@@ -257,21 +268,21 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
           },
         });
       }
-      return new Response(
-        JSON.stringify({
+      return standard402Response({
           error: 'Payment Required',
+          x402Version: 2,
           accepts: [
             {
               scheme: 'exact',
               network: 'stellar:testnet',
               amount: '50000', // 0.005 USDC
-              asset: { code: 'USDC', contract: TESTNET_USDC },
+              asset: TESTNET_USDC,
               payTo: PLATFORM_WALLET,
+              maxTimeoutSeconds: 60,
+              extra: { areFeesSponsored: true },
             },
           ],
-        }),
-        { status: 402, headers: { 'Content-Type': 'application/json' } }
-      );
+        });
     });
 
     const mppBaseFetch: typeof globalThis.fetch = jest.fn(async (input) => {
@@ -512,7 +523,7 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
         const req = input instanceof Request ? input : new Request(input);
 
         if (protocol === 'x402') {
-          if (req.headers.get('PAYMENT-SIGNATURE') || req.headers.get('X-Payment')) {
+          if (req.headers.get('PAYMENT-SIGNATURE')) {
             return new Response(JSON.stringify(holdPayload), {
               status: 200,
               headers: {
@@ -524,20 +535,20 @@ describe('createMppPaymentFetch (@safetrust/mpp integration)', () => {
               },
             });
           }
-          return new Response(
-            JSON.stringify({
+          return standard402Response({
+              x402Version: 2,
               accepts: [
                 {
                   scheme: 'exact',
                   network: 'stellar:testnet',
                   amount: '50000',
-                  asset: { code: 'USDC', contract: TESTNET_USDC },
+                  asset: TESTNET_USDC,
                   payTo: PLATFORM_WALLET,
+                  maxTimeoutSeconds: 60,
+                  extra: { areFeesSponsored: true },
                 },
               ],
-            }),
-            { status: 402, headers: { 'Content-Type': 'application/json' } }
-          );
+            });
         }
 
         if (req.headers.get('Authorization')?.startsWith('Payment ')) {

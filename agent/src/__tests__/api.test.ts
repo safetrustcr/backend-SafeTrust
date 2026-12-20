@@ -20,8 +20,37 @@ import {
   searchBody,
 } from './helpers/backend-contract';
 
+// Plain @x402/express-style challenge: standard PAYMENT-REQUIRED header, no
+// SafeTrust fields (the client reads this since #965).
+function standard402Response(challenge: unknown): Response {
+  const body = JSON.stringify(challenge);
+  return new Response(body, {
+    status: 402,
+    headers: {
+      'Content-Type': 'application/json',
+      'PAYMENT-REQUIRED': Buffer.from(body, 'utf8').toString('base64'),
+    },
+  });
+}
+
 const PLATFORM_WALLET = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57';
 const TESTNET_USDC = getDefaultUsdcContract('testnet');
+/** 0.01 USDC hold fee, in the asset's 7-decimal base units. */
+const TESTNET_HOLD_CHALLENGE = {
+  error: 'Payment Required',
+  x402Version: 2,
+  accepts: [
+    {
+      scheme: 'exact',
+      network: 'stellar:testnet',
+      amount: '100000',
+      asset: TESTNET_USDC,
+      payTo: PLATFORM_WALLET,
+      maxTimeoutSeconds: 60,
+      extra: { areFeesSponsored: true },
+    },
+  ],
+};
 const BASE_URL = 'https://testnet.safetrust.local';
 
 function makeLedger(): SpendingLedger {
@@ -387,23 +416,7 @@ describe('SafeTrustApiClient contract with the webhook', () => {
       if (url.pathname === '/api/v1/bookings/hold') {
         const proof = request.headers.get('PAYMENT-SIGNATURE');
         if (!proof) {
-          return jsonResponse(
-            {
-              error: 'Payment Required',
-              x402Version: 2,
-              accepts: [
-                {
-                  scheme: 'exact',
-                  network: 'stellar:testnet',
-                  maxAmountRequired: 0.01,
-                  asset: { code: 'USDC', contract: TESTNET_USDC },
-                  facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
-                  pay_to: PLATFORM_WALLET,
-                },
-              ],
-            },
-            402
-          );
+          return standard402Response(TESTNET_HOLD_CHALLENGE);
         }
         sentProof = proof;
         // Ambiguous outcome: the fee may or may not have settled.
@@ -476,21 +489,7 @@ describe('SafeTrustApiClient contract with the webhook', () => {
       const url = new URL(request.url);
       if (url.pathname === '/api/v1/bookings/hold') {
         if (!request.headers.get('PAYMENT-SIGNATURE')) {
-          return jsonResponse(
-            {
-              error: 'Payment Required',
-              accepts: [
-                {
-                  scheme: 'exact',
-                  network: 'stellar:testnet',
-                  maxAmountRequired: 0.01,
-                  asset: { code: 'USDC', contract: TESTNET_USDC },
-                  pay_to: PLATFORM_WALLET,
-                },
-              ],
-            },
-            402
-          );
+          return standard402Response(TESTNET_HOLD_CHALLENGE);
         }
         return jsonResponse(holdBody({ holdId: 'h1' }), 201);
       }
