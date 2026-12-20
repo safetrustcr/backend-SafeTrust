@@ -3,7 +3,7 @@ import express from 'express'
 import request from 'supertest'
 import { verifyMppInternalSignature } from '../mpp-internal-signature.middleware'
 
-const secret = 'internal-signature-test-secret-at-least-32-chars'
+const secret = 'test-only-' + 'x'.repeat(40)
 const routePath = '/internal/mpp/test'
 
 function createApp() {
