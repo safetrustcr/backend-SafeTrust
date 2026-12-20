@@ -93,6 +93,8 @@ Troubleshooting: [bin/start guide](docs/infra/bin-start.md).
 
 ```bash
 bin/test                            # Karate API tests in Docker
+node --test scripts/check-docs.test.mts
+node scripts/check-docs.mts          # Verify the docs index and relative links
 npm --prefix webhook ci
 npm --prefix webhook run type-check
 npm --prefix webhook test

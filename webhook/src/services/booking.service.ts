@@ -34,6 +34,8 @@ export interface CreateBookingParams {
   checkOut?: string
   guests?: number
   payerWallet?: string | null
+  createdVia?: 'web' | 'agent'
+  agentWallet?: string | null
   /**
    * Settles the booking fee. Invoked only when a new reservation is about to
    * be created, so retries of an already-converted hold are never charged.
@@ -107,6 +109,8 @@ interface HoldRow {
   unsigned_xdr: string | null
   quote_deposit: string | null
   asset_code: string | null
+  created_via: 'web' | 'agent'
+  agent_wallet: string | null
 }
 
 interface ReservationAttemptRow {
@@ -277,7 +281,9 @@ async function loadHold(holdId: string, tenantId: string): Promise<HoldRow | und
            e.contract_id AS contract_id,
            tx.unsigned_xdr AS unsigned_xdr,
            h.quote_deposit,
-           h.asset_code
+           h.asset_code,
+           h.created_via,
+           h.agent_wallet
     FROM safetrust.booking_holds h
     LEFT JOIN safetrust.reservations r
       ON r.booking_hold_id = h.id
@@ -595,6 +601,8 @@ export async function createAgentBooking(
     checkOut: directCheckOut,
     guests: directGuests,
     payerWallet,
+    createdVia = 'web',
+    agentWallet = null,
     chargeBookingFee,
     bindBookingFeeReservation,
     resolveBookingFeeBinding,
@@ -756,8 +764,10 @@ export async function createAgentBooking(
           total_amount,
           asset_code,
           status,
-          tenant_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'escrow_created', $8)
+          tenant_id,
+          created_via,
+          agent_wallet
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'escrow_created', $8, $9, $10)
         RETURNING id
         `,
         [
@@ -769,6 +779,8 @@ export async function createAgentBooking(
           Number(quote.total),
           quote.asset,
           tenantId,
+          hold.created_via ?? 'web',
+          hold.agent_wallet ?? null,
         ]
       )
 
@@ -917,8 +929,10 @@ export async function createAgentBooking(
           total_amount,
           asset_code,
           status,
-          tenant_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, 'escrow_created', $7)
+          tenant_id,
+          created_via,
+          agent_wallet
+        ) VALUES ($1, $2, $3, $4, $5, $6, 'escrow_created', $7, $8, $9)
         RETURNING id
         `,
         [
@@ -929,6 +943,8 @@ export async function createAgentBooking(
           Number(quote.total),
           quote.asset,
           tenantId,
+          createdVia,
+          createdVia === 'agent' ? agentWallet : null,
         ]
       )
     } catch (error) {

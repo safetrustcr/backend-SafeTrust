@@ -274,10 +274,10 @@ start_containers() {
   begin_phase containers
   if [[ "$RESET_DATABASE" == "true" ]]; then
     echo "🧹 Resetting containers and database volumes..."
-    docker compose down -v
+    bin/teardown --volumes --yes
   elif [[ "$RESTART_CONTAINERS" == "true" ]]; then
     echo "🔄 Restarting containers (preserving database volumes)..."
-    docker compose down
+    bin/teardown --stop
   fi
 
   # Postgres first. The entrypoint creates the least-privilege roles only when

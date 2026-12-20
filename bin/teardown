@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Stop the SafeTrust stack or remove its local data.
+#
+# The tenants share a Postgres container and data volume, so destructive modes
+# affect every tenant.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
+
+MODE=""
+ASSUME_YES=false
+HAS_SERVICES=false
+SERVICES=()
+
+usage() {
+  cat <<'USAGE'
+Usage: bin/teardown MODE [options] [service ...]
+
+Modes (choose exactly one):
+  --stop [service ...]  Stop the stack and keep its data. With services, stop
+                        only those containers.
+  --volumes             Remove the stack's containers, networks and data volumes.
+  --images              --volumes, plus the stack's images and dangling images.
+  --system              --images, plus all unused Docker data on this machine.
+                        Always requires typing "delete everything".
+
+Options:
+  --yes                 Skip the confirmation for --volumes and --images.
+  -h, --help            Show this help.
+
+Services: postgres, graphql-engine, webhook.
+USAGE
+}
+
+die() {
+  echo "❌ Error: $*" >&2
+  exit 1
+}
+
+confirm() {
+  local phrase="$1" answer
+  if [[ "$phrase" == "yes" && "$ASSUME_YES" == "true" ]]; then
+    return 0
+  fi
+  if [[ ! -t 0 ]]; then
+    if [[ "$phrase" == "yes" ]]; then
+      die "This needs a terminal to ask you. Add --yes to skip the question."
+    fi
+    die 'This always asks you to type "delete everything", so it needs a terminal.'
+  fi
+  IFS= read -r -p "Type \"$phrase\" to continue: " answer
+  if [[ "$answer" != "$phrase" ]]; then
+    echo "Cancelled."
+    exit 1
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --stop|--volumes|--images|--system)
+      [[ -z "$MODE" ]] || die "Choose only one of --stop, --volumes, --images, --system."
+      MODE="${1#--}"
+      ;;
+    --yes) ASSUME_YES=true ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "Unknown option: $1 (run 'bin/teardown --help')" ;;
+    *)
+      SERVICES+=("$1")
+      HAS_SERVICES=true
+      ;;
+  esac
+  shift
+done
+
+if [[ -z "$MODE" ]]; then
+  usage
+  exit 1
+fi
+
+if [[ "$HAS_SERVICES" == true && "$MODE" != "stop" ]]; then
+  die "Service names only work with --stop."
+fi
+
+if [[ "$HAS_SERVICES" == true ]]; then
+  for service in "${SERVICES[@]}"; do
+    case "$service" in
+      postgres|graphql-engine|webhook) ;;
+      *) die "Unknown service: $service (services: postgres, graphql-engine, webhook)." ;;
+    esac
+  done
+fi
+
+case "$MODE" in
+  stop)
+    if [[ "$HAS_SERVICES" == false ]]; then
+      docker compose down
+    else
+      docker compose stop "${SERVICES[@]}"
+    fi
+    ;;
+  volumes)
+    echo "This removes the containers, networks and database volumes of this stack, for every tenant."
+    confirm yes
+    docker compose down -v --remove-orphans
+    ;;
+  images)
+    echo "This removes the containers, networks, database volumes and images of this stack, for every tenant,"
+    echo "and the dangling images on this machine."
+    confirm yes
+    docker compose down -v --rmi all --remove-orphans
+    docker image prune -f
+    ;;
+  system)
+    echo "First, this removes the SafeTrust stack's containers, networks and images, plus the shared"
+    echo "database volumes for every tenant. It then prunes unused Docker resources across the"
+    echo "entire machine, including other projects' stopped containers, networks, images, build cache"
+    echo "and volumes."
+    docker system df
+    confirm "delete everything"
+    docker compose down -v --rmi all --remove-orphans
+    docker system prune -a --volumes -f
+    ;;
+esac

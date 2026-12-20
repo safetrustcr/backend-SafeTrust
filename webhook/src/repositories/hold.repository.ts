@@ -30,6 +30,8 @@ export interface HoldRow {
   asset_code: string
   payer_address: string | null
   expires_at: Date
+  created_via: 'web' | 'agent'
+  agent_wallet: string | null
 }
 
 export interface CreateHoldInput {
@@ -40,6 +42,8 @@ export interface CreateHoldInput {
   checkOut: string
   guests: number
   payerAddress?: string | null
+  createdVia?: 'web' | 'agent'
+  agentWallet?: string | null
 }
 
 /**
@@ -141,8 +145,8 @@ export async function createHold(input: CreateHoldInput): Promise<HoldRow & { pr
       const inserted = await client.query<HoldRow>(
         `INSERT INTO safetrust.booking_holds
            (tenant_id, apartment_id, user_id, check_in, check_out, guests, status,
-            quote_total, quote_deposit, payer_address, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'pending_payment', $7, $8, $9, NOW() + ($10 || ' milliseconds')::interval)
+            quote_total, quote_deposit, payer_address, expires_at, created_via, agent_wallet)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending_payment', $7, $8, $9, NOW() + ($10 || ' milliseconds')::interval, $11, $12)
          RETURNING *`,
         [
           input.tenantId,
@@ -155,6 +159,8 @@ export async function createHold(input: CreateHoldInput): Promise<HoldRow & { pr
           quote.deposit,
           input.payerAddress ?? null,
           String(HOLD_DURATION_MS),
+          input.createdVia ?? 'web',
+          input.createdVia === 'agent' ? input.agentWallet ?? null : null,
         ]
       )
       return { ...inserted.rows[0], price_total: quote.total }
@@ -185,7 +191,8 @@ export async function findHoldById(
 ): Promise<HoldRow | undefined> {
   const found = await query<HoldRow>(
     `SELECT id, tenant_id, apartment_id, user_id, check_in, check_out, guests, status,
-            quote_total, quote_deposit, asset_code, payer_address, expires_at
+            quote_total, quote_deposit, asset_code, payer_address, expires_at,
+            created_via, agent_wallet
        FROM safetrust.booking_holds
       WHERE id = $1 AND tenant_id = $2`,
     [holdId, tenantId]
