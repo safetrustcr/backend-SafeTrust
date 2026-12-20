@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { NextFunction, Request, Response } from 'express'
+import { logger } from './logger'
 
 interface MppInternalRequest extends Request {
   rawBody?: Buffer
@@ -40,7 +41,7 @@ export function verifyMppInternalSignature(
 
   const secret = process.env.MPP_INTERNAL_SECRET?.trim()
   if (!isConfiguredSecret(secret)) {
-    console.error('[mpp-internal-auth] MPP_INTERNAL_SECRET is missing or invalid')
+    logger.error('mpp_internal.secret_invalid')
     res.status(503).json({ error: 'Internal payment service is not configured' })
     return
   }
