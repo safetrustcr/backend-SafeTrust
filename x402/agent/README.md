@@ -74,14 +74,14 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 
 ## Build & Test
 
-Install and build the isolated MPP client package first, then build and test the agent:
+Install and build the MPP client package first, then build and test the agent:
 
 ```bash
 cd x402/mpp
 npm install
 npm run build
 
-cd ../../agent
+cd ../agent
 npm install
 npm run build
 npm run type-check
@@ -93,7 +93,10 @@ npm run demo:testnet
 
 ## Setup with Claude Desktop / Claude Code
 
-First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../../agent && npm install && npm run build`), then add the server to your MCP configuration.
+First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../agent && npm install && npm run build`), then add the server to your MCP configuration.
+
+If you already configured this agent before it moved, update the path in your
+Claude configuration from `agent/dist/index.js` to `x402/agent/dist/index.js`.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 ```json
@@ -101,7 +104,7 @@ First build the MPP client and agent packages (`cd x402/mpp && npm install && np
   "mcpServers": {
     "safetrust-booking": {
       "command": "node",
-      "args": ["/absolute/path/to/backend-SafeTrust/agent/dist/index.js"],
+      "args": ["/absolute/path/to/backend-SafeTrust/x402/agent/dist/index.js"],
       "env": {
         "STELLAR_SECRET_KEY": "S...",
         "STELLAR_NETWORK": "testnet",
@@ -121,7 +124,7 @@ claude mcp add safetrust-booking \
   -e STELLAR_SECRET_KEY=S... \
   -e STELLAR_NETWORK=testnet \
   -e SAFETRUST_API_URL=http://localhost:3001 \
-  -- node /absolute/path/to/backend-SafeTrust/agent/dist/index.js
+  -- node /absolute/path/to/backend-SafeTrust/x402/agent/dist/index.js
 ```
 
 ## Available MCP Tools

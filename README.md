@@ -177,6 +177,9 @@ hasura migrate apply --database-name safetrust --down all \
 In-depth guides, covering architecture, escrow lifecycle, APIs, analytics and backups, are in
 [`docs/`](docs/README.md).
 
+The x402 payment packages and how they connect are documented in
+[`x402/README.md`](x402/README.md).
+
 ---
 
 ## 🤝 Contributing

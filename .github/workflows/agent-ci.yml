@@ -3,12 +3,12 @@ name: agent ci
 on:
   push:
     paths:
-      - 'agent/**'
+      - 'x402/agent/**'
       - 'x402/mpp/**'
       - '.github/workflows/agent-ci.yml'
   pull_request:
     paths:
-      - 'agent/**'
+      - 'x402/agent/**'
       - 'x402/mpp/**'
       - '.github/workflows/agent-ci.yml'
 
@@ -35,7 +35,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             x402/mpp/package-lock.json
-            agent/package-lock.json
+            x402/agent/package-lock.json
 
       - name: Install MPP client dependencies
         working-directory: x402/mpp
@@ -50,17 +50,17 @@ jobs:
         run: npm run build
 
       - name: Install agent dependencies
-        working-directory: agent
+        working-directory: x402/agent
         run: npm ci
 
       - name: Type-check agent
-        working-directory: agent
+        working-directory: x402/agent
         run: npm run type-check
 
       - name: Build agent
-        working-directory: agent
+        working-directory: x402/agent
         run: npm run build
 
       - name: Run agent unit tests
-        working-directory: agent
+        working-directory: x402/agent
         run: npm test
