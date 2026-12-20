@@ -1,14 +1,16 @@
 'use strict'
 
-import { query } from './db'
+import { hotelQuery } from '../db/pool'
+import { sendHotelConversationMessage } from './hotel-conversation.service'
+import { logger } from '../middleware/logger'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 interface HotelEscrowParties {
-  apartmentId: string
-  hostId:      string
-  guestId:     string
-  escrowId:    string
+  reservationId: string
+  hostId:        string
+  guestId:       string
+  escrowId:      string
 }
 
 interface NotifyHotelEscrowConversationParams {
@@ -17,15 +19,23 @@ interface NotifyHotelEscrowConversationParams {
   body:       string
 }
 
-interface ConversationPayload {
-  apartmentId: string
-  hostId:      string
-  guestId:     string
-  senderId:    string
-  body:        string
-  isAutomated: boolean
-  eventType:   string
-  escrowId:    string
+interface NotifyOptions {
+  /** Upper bound on how long a lifecycle response waits for the notification. */
+  timeoutMs?: number
+}
+
+/**
+ * Time budget for a lifecycle notification. Lifecycle handlers await the
+ * notification after their transaction commits, so this caps how long a slow
+ * database can hold the TrustlessWork callback response open.
+ */
+export const NOTIFICATION_TIMEOUT_MS = 3_000
+
+class NotificationTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`notification exceeded ${timeoutMs}ms time budget`)
+    this.name = 'NotificationTimeoutError'
+  }
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -37,125 +47,117 @@ interface ConversationPayload {
 export async function resolveHotelEscrowParties(
   contractId: string
 ): Promise<HotelEscrowParties | null> {
-  const result = await query<{
+  // Hotel escrows are rows of hotel_industry.escrow_transactions, so the whole
+  // lookup stays inside the hotel_industry database. A contract id that only
+  // exists in safetrust is not a hotel escrow and resolves to null.
+  const result = await hotelQuery<{
+    reservation_id:        string
     escrow_transaction_id: string
-    apartment_id:          string
     host_id:               string
     guest_id:              string
   }>(
     `SELECT
-       et.id           AS escrow_transaction_id,
-       r.apartment_id,
-       host_u.id       AS host_id,
-       guest_u.id      AS guest_id
-     FROM public.escrow_transactions et
-     JOIN hotel_industry.reservations res
-       ON et.reservation_id = res.id
-     JOIN hotel_industry.rooms r
-       ON res.room_id = r.room_id
-     LEFT JOIN hotel_industry.escrow_transaction_users host_etu
-       ON host_etu.escrow_transaction_id = et.id
-      AND UPPER(host_etu.role) IN ('OWNER', 'HOST')
-     LEFT JOIN hotel_industry.users host_u
-       ON host_u.email = host_etu.user_email
-     LEFT JOIN hotel_industry.escrow_transaction_users guest_etu
-       ON guest_etu.escrow_transaction_id = et.id
-      AND UPPER(guest_etu.role) IN ('RENTER', 'GUEST')
-     LEFT JOIN hotel_industry.users guest_u
-       ON guest_u.email = guest_etu.user_email
-     WHERE et.contract_id = $1
+       escrow.reservation_id,
+       escrow.id       AS escrow_transaction_id,
+       host.user_id    AS host_id,
+       guest.user_id   AS guest_id
+     FROM hotel_industry.escrow_transactions escrow
+     JOIN hotel_industry.escrow_transaction_users host
+       ON host.escrow_transaction_id = escrow.id
+      AND host.role = 'OWNER'
+     JOIN hotel_industry.escrow_transaction_users guest
+       ON guest.escrow_transaction_id = escrow.id
+      AND guest.role = 'RENTER'
+     WHERE escrow.contract_id = $1
+     ORDER BY host.is_primary DESC NULLS LAST, guest.is_primary DESC NULLS LAST,
+              host.user_id, guest.user_id
      LIMIT 1`,
     [contractId]
   )
 
   const row = result.rows[0]
-  if (!row?.apartment_id || !row?.host_id || !row?.guest_id) {
-    return null
-  }
+  if (!row) return null
 
   return {
-    apartmentId: row.apartment_id,
-    hostId:      row.host_id,
-    guestId:     row.guest_id,
-    escrowId:    row.escrow_transaction_id,
+    reservationId: row.reservation_id,
+    hostId:        row.host_id,
+    guestId:       row.guest_id,
+    escrowId:      row.escrow_transaction_id,
   }
-}
-
-export function webhookBaseUrl(): string {
-  if (process.env.WEBHOOK_BASE_URL) {
-    return process.env.WEBHOOK_BASE_URL.replace(/\/$/, '')
-  }
-  const port = process.env.WEBHOOK_PORT ?? process.env.PORT ?? '3001'
-  return `http://127.0.0.1:${port}`
 }
 
 /**
- * Best-effort automated lifecycle message into the hotel conversation.
- * Never throws — escrow status updates must not fail because of messaging.
+ * Settle with `work`, or reject once `timeoutMs` elapses. The budget bounds
+ * how long the caller waits; it does not cancel `work`, whose transaction
+ * either commits or rolls back on its own.
  */
-export async function notifyHotelEscrowConversation({
+async function withinTimeBudget<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new NotificationTimeoutError(timeoutMs)), timeoutMs)
+  })
+  try {
+    return await Promise.race([work, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function deliverHotelEscrowMessage({
   contractId,
   eventType,
   body,
 }: NotifyHotelEscrowConversationParams): Promise<void> {
+  const parties = await resolveHotelEscrowParties(contractId)
+
+  if (!parties) {
+    logger.info('hotel_conversation.notification_skipped', { contractId, reason: 'no_parties' })
+    return
+  }
+
+  await sendHotelConversationMessage({
+    reservationId:       parties.reservationId,
+    hostId:              parties.hostId,
+    guestId:             parties.guestId,
+    escrowTransactionId: parties.escrowId,
+    senderId:            parties.guestId,
+    body,
+    isAutomated:         true,
+    eventType,
+  })
+
+  logger.info('hotel_conversation.notification_sent', { contractId, eventType })
+}
+
+// ── Service ────────────────────────────────────────────────────────────────────
+
+/**
+ * Best-effort automated lifecycle message into the hotel conversation.
+ *
+ * Calls the conversation service in-process and resolves within
+ * `NOTIFICATION_TIMEOUT_MS`. Never throws — escrow status updates must not
+ * fail or stall because of messaging.
+ */
+export async function notifyHotelEscrowConversation(
+  params: NotifyHotelEscrowConversationParams,
+  { timeoutMs = NOTIFICATION_TIMEOUT_MS }: NotifyOptions = {}
+): Promise<void> {
+  const work = deliverHotelEscrowMessage(params)
+  // The timeout may win the race; keep a late rejection from going unhandled.
+  work.catch(() => undefined)
+
   try {
-    const parties = await resolveHotelEscrowParties(contractId)
-
-    if (!parties) {
-      console.log(
-        `[conversations/send] ⏭ skip — no hotel escrow parties for contractId: ${contractId}`
-      )
-      return
-    }
-
-    const payload: ConversationPayload = {
-      apartmentId: parties.apartmentId,
-      hostId:      parties.hostId,
-      guestId:     parties.guestId,
-      senderId:    parties.guestId,
-      body,
-      isAutomated: true,
-      eventType,
-      escrowId:    parties.escrowId,
-    }
-
-    const internalSecret = process.env.INTERNAL_SERVICE_SECRET
-    if (!internalSecret) {
-      console.error('[conversations/send] ❌ INTERNAL_SERVICE_SECRET not set')
-      return
-    }
-
-    const res = await fetch(
-      `${webhookBaseUrl()}/api/hotel/conversations/send`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type':      'application/json',
-          'x-internal-secret': internalSecret,
-        },
-        body: JSON.stringify(payload),
-      }
-    )
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      console.error(
-        `[conversations/send] ❌ automated message failed — status: ${res.status} ${text}`
-      )
-      return
-    }
-
-    console.log(
-      `[conversations/send] ✅ automated message sent — event_type: ${eventType}`
-    )
+    await withinTimeBudget(work, timeoutMs)
   } catch (error) {
-    const err = error as Error
-    console.error(`[conversations/send] ❌ error — ${err.message}`)
+    logger.error('hotel_conversation.notification_failed', {
+      contractId: params.contractId,
+      eventType: params.eventType,
+      error,
+    })
   }
 }
 
 export default {
   resolveHotelEscrowParties,
   notifyHotelEscrowConversation,
-  webhookBaseUrl,
 }

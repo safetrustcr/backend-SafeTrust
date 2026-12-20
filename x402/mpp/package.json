@@ -1,16 +1,29 @@
 {
-  "name": "@safetrust/mpp-service",
-  "version": "1.0.0",
+  "name": "@safetrust/mpp",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "description": "SafeTrust MPP service and client utilities for Stellar",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "test": "vitest run",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@stellar/mpp": "0.7.1",
@@ -20,6 +33,11 @@
     "helmet": "8.2.0",
     "mppx": "0.6.31",
     "viem": "2.53.1"
+  },
+  "overrides": {
+    "axios": "^1.22.0",
+    "toml": "^5.0.1",
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/express": "5.0.6",

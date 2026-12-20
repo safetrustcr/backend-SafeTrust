@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
-# Configuration
-BUILD_DIR="$(pwd)/build"
+# Configuration — paths relative to the script location, matching build-metadata.sh
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/build}"
 HASURA_ENDPOINT="http://localhost:8080"
-HASURA_ADMIN_SECRET="${HASURA_GRAPHQL_ADMIN_SECRET:-myadminsecretkey}"
-
-# Clean up temp directories on exit
-cleanup() {
-    if [[ -n "${TEMP_DIR:-}" && -d "$TEMP_DIR" ]]; then
-        rm -rf "$TEMP_DIR"
-    fi
-}
-trap cleanup EXIT
+# Required at runtime — never hardcode a secret in this script.
+HASURA_ADMIN_SECRET="${HASURA_ADMIN_SECRET:-}"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # create_metadata_source
@@ -67,17 +61,27 @@ EOL
         echo "No databases.yaml found, using tenant name: $tenant_name" >&2
     fi
 
+    # Robust source existence check: list configured sources and test membership
+    # with jq, instead of matching the string "error" in a response body.
+    local tenant_env_var
+    tenant_env_var="$(printf '%s' "$tenant_name" | tr '[:lower:]-' '[:upper:]_')_DATABASE_URL"
     echo "Checking if source ${tenant_name} already exists..." >&2
-    local check_source
-    check_source=$(curl -s -X POST "${hasura_endpoint}/v1/metadata" \
+    local sources_resp
+    sources_resp=$(curl -sS -X POST "${hasura_endpoint}/v1/metadata" \
         -H "X-Hasura-Admin-Secret: ${admin_secret}" \
         -H "Content-Type: application/json" \
-        -d "{\"type\": \"pg_get_source_tables\", \"args\": {\"source\": \"${tenant_name}\"}}")
+        -d '{"type": "export_metadata", "args": {}}')
 
-    if [[ "$check_source" == *"error"* ]]; then
+    if echo "$sources_resp" | jq -e --arg n "$tenant_name" \
+        '((.metadata // .).sources // []) | any(.name == $n)' >/dev/null 2>&1; then
+        echo "Source $tenant_name already exists, skipping creation" >&2
+    else
         echo "Source $tenant_name doesn't exist, creating it..." >&2
-        local source_response
-        source_response=$(curl -s -X POST "${hasura_endpoint}/v1/metadata" \
+        local source_file
+        local source_code
+        source_file=$(mktemp)
+        source_code=$(curl -sS -o "$source_file" -w '%{http_code}' \
+            -X POST "${hasura_endpoint}/v1/metadata" \
             -H "X-Hasura-Admin-Secret: ${admin_secret}" \
             -H "Content-Type: application/json" \
             -d "{
@@ -86,21 +90,22 @@ EOL
                     \"name\": \"${tenant_name}\",
                     \"configuration\": {
                         \"connection_info\": {
-                            \"database_url\": {\"from_env\": \"PG_DATABASE_URL\"},
+                            \"database_url\": {\"from_env\": \"${tenant_env_var}\"},
                             \"isolation_level\": \"read-committed\",
                             \"use_prepared_statements\": false
                         }
                     }
                 }
             }")
+        local source_body
+        source_body=$(cat "$source_file")
+        rm -f "$source_file"
 
-        if [[ "$source_response" == *"error"* ]]; then
+        if [ "$source_code" != "200" ] || echo "$source_body" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
             echo "❌ Failed to create source for $tenant_name" >&2
-            echo "Error: $source_response" >&2
+            echo "Error: $source_body" >&2
             return 1
         fi
-    else
-        echo "Source $tenant_name already exists, skipping creation" >&2
     fi
 
     echo "✅ Tenant source created/verified: $tenant_name" >&2
@@ -109,8 +114,8 @@ EOL
 
 # ─────────────────────────────────────────────────────────────────────────────
 # process_metadata_tables
-# Returns non-zero if any table fails to track
-# ─────────────────────────────────────────────────────────────────────────────
+# Bulk-tracks all tables in a single pg_track_tables call per tenant.
+# -----------------------------------------------------------------------------
 process_metadata_tables() {
     local tenant="$1"
     local tenant_name="$2"
@@ -126,89 +131,321 @@ process_metadata_tables() {
         return 0
     fi
 
-    local track_failures=0
+    local table_files=()
+    while IFS= read -r -d '' f; do
+        case "$(basename "$f")" in
+            tables.yaml | functions.yaml) continue ;;
+            *) table_files+=("$f") ;;
+        esac
+    done < <(find "$tables_dir" -maxdepth 1 -type f -name '*.yaml' -print0)
 
-    for table_file in "$tables_dir"/*.yaml; do
-        [ -f "$table_file" ] || continue
+    if [ "${#table_files[@]}" -eq 0 ]; then
+        echo "⚠️  No table definitions found for $tenant_name"
+        return 0
+    fi
 
-        local base_name
-        base_name=$(basename "$table_file" .yaml)
-
-        if [[ "$base_name" == "tables" ]]; then
-            echo "ℹ️  Warning: Could not determine table name from $table_file, skipping"
-            continue
-        fi
-
-        local table_name table_schema custom_name
-        table_name=$(yq e '.table.name' "$table_file" 2>/dev/null | tr -d '\r')
-        table_schema=$(yq e '.table.schema' "$table_file" 2>/dev/null | tr -d '\r')
-        custom_name=$(yq e '.configuration.custom_name' "$table_file" 2>/dev/null | tr -d '\r')
-
-        if [ -z "$table_schema" ] || [ "$table_schema" = "null" ]; then
-            table_schema="public"
-        fi
-
-        if [ -z "$table_name" ] || [ "$table_name" = "null" ]; then
-            echo "ℹ️  Warning: Could not determine table name from $table_file, skipping"
-            continue
-        fi
-
-        echo "⚙️  Adding table: $table_name (schema: $table_schema) to tenant $tenant_name"
-
-        local configuration_json
-        configuration_json=$(yq -o json e '.configuration' "$table_file" 2>/dev/null)
-        if [ "$configuration_json" = "null" ] || [ -z "$configuration_json" ]; then
-            configuration_json="{}"
-        fi
-
-        local track_payload
-        track_payload=$(cat <<EOF
-{
-    "type": "pg_track_table",
-    "args": {
-        "source": "${tenant_name}",
-        "table": {
-            "name": "${table_name}",
-            "schema": "${table_schema}"
-        },
-        "configuration": ${configuration_json}
+    # One yq pass over all table YAML, then a single jq pass to shape the args.
+    local all_desired_tables
+    all_desired_tables=$(yq -o json e '.' "${table_files[@]}" 2>/dev/null \
+        | jq -s 'map(select(type == "object" and ((.table.name? // "") != ""))) | map({ table: { name: .table.name, schema: (.table.schema // "public") }, configuration: (.configuration // {}) })') || {
+        echo "❌ Failed to read table metadata for $tenant_name" >&2
+        return 1
     }
-}
-EOF
-)
 
+    # Fetch current metadata to find missing tables and reconcile existing configurations.
+    local existing_metadata
+    existing_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+        -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+        -H "Content-Type: application/json" \
+        -d '{"type":"export_metadata","args":{}}') || return 1
+    # Untrack tables the YAML no longer lists, so a table dropped by a migration
+    # does not leave Hasura with inconsistent metadata. cascade also removes
+    # relationships and permissions that point at it.
+    local tables_to_untrack
+    tables_to_untrack=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \
+        '[$desired[].table] as $wanted
+         | [$metadata | (.metadata // .).sources[]? | select(.name == $source) | .tables[]?.table
+            | select(. as $t | $wanted | index($t) | not)]') || return 1
+
+    if [ "$tables_to_untrack" != "[]" ]; then
+        echo "🔎 Untracking tables no longer in metadata for $tenant_name: $(echo "$tables_to_untrack" | jq -r 'map(.schema + "." + .name) | join(", ")')"
+
+        # Once Hasura restarts after a migration drops a table, the table is
+        # still exported but marked inconsistent, and pg_untrack_table refuses it
+        # ("already-untracked"). Those entries are removed from the metadata
+        # instead; tables Hasura still holds go through pg_untrack_table.
+        local inconsistent_metadata
+        inconsistent_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d '{"type":"get_inconsistent_metadata","args":{}}') || return 1
+        local stale_tables
+        stale_tables=$(jq -cn --arg source "$tenant_name" \
+            --argjson inconsistent "$inconsistent_metadata" --argjson untrack "$tables_to_untrack" \
+            '[$inconsistent.inconsistent_objects[]? | select(.type == "table" and (.definition | type) == "object")
+              | select((.name // "") | endswith(" in source " + $source)) | .definition | {schema, name}] as $gone
+             | $untrack | map(select(. as $t | $gone | index($t)))') || return 1
+        local live_untrack_actions
+        live_untrack_actions=$(jq -cn --arg source "$tenant_name" \
+            --argjson untrack "$tables_to_untrack" --argjson stale "$stale_tables" \
+            '$untrack | map(select(. as $t | $stale | index($t) | not)
+             | {type: "pg_untrack_table", args: {source: $source, table: ., cascade: true}})') || return 1
+
+        if [ "$live_untrack_actions" != "[]" ]; then
+            local untrack_response
+            untrack_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d "$(jq -cn --argjson actions "$live_untrack_actions" '{type:"bulk", args:$actions}')") || {
+                echo "❌ Error untracking tables for $tenant_name: $untrack_response" >&2
+                return 1
+            }
+        fi
+
+        if [ "$stale_tables" != "[]" ]; then
+            echo "🔎 Removing tables whose database table no longer exists for $tenant_name: $(echo "$stale_tables" | jq -r 'map(.schema + "." + .name) | join(", ")')"
+            # Export again (after the untracks above) with the resource version,
+            # so a concurrent metadata change makes the replace fail instead of
+            # being overwritten.
+            local current_metadata
+            current_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d '{"type":"export_metadata","version":2,"args":{}}') || return 1
+            local replace_payload
+            replace_payload=$(jq -c --arg source "$tenant_name" --argjson stale "$stale_tables" \
+                '. as $current | {type: "replace_metadata", version: 2, resource_version: $current.resource_version,
+                  args: {allow_inconsistent_metadata: true,
+                         metadata: ($current.metadata | .sources |= map(
+                           if .name == $source then .tables |= map(select(.table as $t | $stale | index($t) | not)) else . end))}}' \
+                <<<"$current_metadata") || return 1
+            local replace_response
+            replace_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                --data-binary @- <<<"$replace_payload") || {
+                echo "❌ Error removing dropped tables for $tenant_name: $replace_response" >&2
+                return 1
+            }
+        fi
+    fi
+
+    local tables_json
+    tables_json=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \
+        '[$metadata | (.metadata // .).sources[] | select(.name == $source) | .tables[]?.table] as $tracked | $desired | map(select(.table as $object | $tracked | index($object) | not))') || return 1
+
+    if [ -n "$tables_json" ] && [ "$tables_json" != "[]" ] && [ "$tables_json" != "null" ]; then
+        local track_payload
+        track_payload=$(jq -cn --arg source "$tenant_name" --argjson tables "$tables_json" \
+            '{type:"pg_track_tables", args:{source:$source, tables:($tables | map(. + {source:$source}))}}')
+
+        echo "🔎 Bulk-tracking tables for $tenant_name..."
         local track_response
-        track_response=$(curl -s -X POST "${hasura_endpoint}/v1/metadata" \
+        track_response=$(curl -sS -X POST "${hasura_endpoint}/v1/metadata" \
             -H "X-Hasura-Admin-Secret: ${admin_secret}" \
             -H "Content-Type: application/json" \
             -d "$track_payload")
 
-        echo "🔎 Tracking table $table_name..."
-        if [[ "$track_response" == *'"message":"success"'* ]] || \
-           [[ "$track_response" == *'already tracked'* ]] || \
-           [[ -z "$track_response" ]]; then
-            echo "✅ Successfully tracked table $table_name"
-        elif [[ "$track_response" == *'"error"'* ]]; then
-            echo "❌ Error tracking table $table_name: $track_response"
-            track_failures=$(( track_failures + 1 ))
-        else
-            echo "✅ Successfully tracked table $table_name"
+        if echo "$track_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+            echo "❌ Error tracking tables for $tenant_name: $track_response"
+            return 1
         fi
-    done
-
-    if [ "$track_failures" -gt 0 ]; then
-        echo "❌ ${track_failures} table(s) failed to track for $tenant_name"
-        return 1
+        echo "✅ Successfully tracked tables for $tenant_name"
+    else
+        echo "ℹ️  All tables already tracked for $tenant_name"
     fi
 
-    echo "✅ Metadata deployment for $tenant_name tenant completed"
+    # Reconcile configuration for already-tracked tables whose configuration differs from YAML
+    local table_customizations
+    table_customizations=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_tables" \
+        'def norm: if . == null then {} else . as $cfg | ((($cfg.column_config // {}) | to_entries | map(select(.value.custom_name? != null) | {key: .key, value: .value.custom_name}) | from_entries) as $derived | ($cfg + {custom_column_names: ((($cfg.custom_column_names // {}) + $derived)), column_config: {}}) | with_entries(select(((.key == "custom_root_fields" or .key == "column_config" or .key == "custom_column_names") and ((.value == null) or (.value == {}) or (.value == []))) | not))) end;
+         [$metadata | (.metadata // .).sources[]? | select(.name == $source) | .tables[]?] as $tracked |
+         $desired | map(. as $d | ($tracked | map(select(.table == $d.table)) | .[0]) as $current |
+         select($current != null and (($current.configuration | norm) != ($d.configuration | norm))) |
+         {type: "pg_set_table_customization", args: {source: $source, table: .table, configuration: .configuration}})') || return 1
+
+    if [ -n "$table_customizations" ] && [ "$table_customizations" != "[]" ] && [ "$table_customizations" != "null" ]; then
+        echo "🔎 Reconciling table configurations for $tenant_name..."
+        local table_customizations_payload
+        table_customizations_payload=$(jq -cn --argjson actions "$table_customizations" '{type:"bulk", args:$actions}')
+        local table_customizations_response
+        table_customizations_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d "$table_customizations_payload") || {
+            echo "❌ Error reconciling table configurations for $tenant_name: $table_customizations_response" >&2
+            return 1
+        }
+
+        if echo "$table_customizations_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+            echo "❌ Error reconciling table configurations for $tenant_name: $table_customizations_response" >&2
+            return 1
+        fi
+        echo "✅ Successfully reconciled table configurations for $tenant_name"
+    fi
+
+    local raw_tables_json
+    raw_tables_json=$(yq -o json e '.' "${table_files[@]}" 2>/dev/null \
+        | jq -s 'map(if type == "array" then .[] else . end) | map(select(type == "object" and ((.table.name? // "") != "")))') || true
+
+    # Create relationships before permissions: select filters such as
+    # `conversation: {guest_id: ...}` are rejected until the relationship exists.
+    local desired_rels
+    desired_rels=$(echo "$raw_tables_json" | jq --arg source "$tenant_name" \
+        '[.[] | . as $tbl | { name: $tbl.table.name, schema: ($tbl.table.schema // "public") } as $t
+          | ((.object_relationships // [])[] | {kind: "object", args: { source: $source, table: $t, name: .name, using: .using }}),
+            ((.array_relationships // [])[] | {kind: "array", args: { source: $source, table: $t, name: .name, using: .using }})]' 2>/dev/null || echo "[]")
+
+    if [ -n "$desired_rels" ] && [ "$desired_rels" != "[]" ] && [ "$desired_rels" != "null" ]; then
+        local rel_meta
+        rel_meta=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d '{"type":"export_metadata","args":{}}') || return 1
+
+        local rels_to_create
+        rels_to_create=$(jq -cn --arg source "$tenant_name" \
+            --argjson metadata "$rel_meta" --argjson desired "$desired_rels" \
+            '[$metadata | (.metadata // .).sources[]? | select(.name == $source) | .tables[]? | .table as $t | ((.object_relationships // []) + (.array_relationships // []))[]? | {table: $t, name: .name}] as $tracked | $desired | map(select(. as $d | $tracked | any(.table == $d.args.table and .name == $d.args.name) | not))') || return 1
+
+        if [ -n "$rels_to_create" ] && [ "$rels_to_create" != "[]" ]; then
+            echo "🔎 Creating table relationships for $tenant_name..."
+            local rels_payload rels_response
+            rels_payload=$(jq -cn --argjson rels "$rels_to_create" \
+                '{type:"bulk", args:($rels | map({type:("pg_create_" + .kind + "_relationship"), args:.args}))}')
+            rels_response=$(curl -sS -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d "$rels_payload") || return 1
+            if echo "$rels_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+                echo "❌ Error creating table relationships for $tenant_name: $rels_response" >&2
+                return 1
+            fi
+            echo "✅ Table relationships created for $tenant_name"
+        fi
+    fi
+
+    # Reconcile select, insert and update permissions: create what the YAML adds,
+    # replace what it changes and drop what it removes. `admin` is Hasura's
+    # built-in full-access role, so YAML may list it but it is skipped here.
+    local current_meta
+    local managed_table_write_kinds
+    managed_table_write_kinds=$(echo "$raw_tables_json" | jq -c '
+        [.[] as $tbl
+         | ["select", "insert", "update"][] as $kind
+         | select($tbl[($kind + "_permissions")] != null)
+         | { table: { name: $tbl.table.name, schema: ($tbl.table.schema // "public") }, kind: $kind }]
+    ') || return 1
+
+    if [ -n "$managed_table_write_kinds" ] && [ "$managed_table_write_kinds" != "[]" ] && [ "$managed_table_write_kinds" != "null" ]; then
+        local desired_table_write_perms current_table_write_perms
+        desired_table_write_perms=$(echo "$raw_tables_json" | jq -c --arg source "$tenant_name" '
+            [.[] as $tbl
+             | ["select", "insert", "update"][] as $kind
+             | ($tbl[($kind + "_permissions")] // [])[]?
+             | select(.role != "admin")
+             | { source: $source,
+                 table: { name: $tbl.table.name, schema: ($tbl.table.schema // "public") },
+                 kind: $kind,
+                 role: .role,
+                 permission: .permission }]
+        ') || return 1
+
+        current_meta=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d '{"type":"export_metadata","args":{}}') || return 1
+        current_table_write_perms=$(jq -cn --arg source "$tenant_name" --argjson metadata "$current_meta" '
+            [($metadata.metadata // $metadata).sources[]?
+             | select(.name == $source)
+             | .tables[]? as $entry
+             | $entry.table as $table
+             | ["select", "insert", "update"][] as $kind
+             | $entry[($kind + "_permissions")][]? as $permission
+             | { table: $table, kind: $kind, role: $permission.role, permission: $permission.permission }]
+        ') || return 1
+
+        local table_write_perms_to_drop table_write_perms_to_create
+        table_write_perms_to_drop=$(jq -cn \
+            --arg source "$tenant_name" \
+            --argjson current "$current_table_write_perms" \
+            --argjson desired "$desired_table_write_perms" \
+            --argjson managed "$managed_table_write_kinds" '
+            # Hasura exports neither comments nor a missing check the way YAML has them.
+            def norm: del(.comment) | with_entries(select(.value != null));
+            [$current[] as $permission
+             | select($permission.role != "admin")
+             | select(any($managed[]; .table == $permission.table and .kind == $permission.kind))
+             | select(any($desired[];
+                 .table == $permission.table and
+                 .kind == $permission.kind and
+                 .role == $permission.role and
+                 (.permission | norm) == ($permission.permission | norm)
+               ) | not)
+             | { source: $source, table: $permission.table, kind: $permission.kind, role: $permission.role }]
+        ') || return 1
+        table_write_perms_to_create=$(jq -cn \
+            --argjson current "$current_table_write_perms" \
+            --argjson desired "$desired_table_write_perms" '
+            def norm: del(.comment) | with_entries(select(.value != null));
+            [$desired[] as $permission
+             | select(any($current[];
+                 .table == $permission.table and
+                 .kind == $permission.kind and
+                 .role == $permission.role and
+                 (.permission | norm) == ($permission.permission | norm)
+               ) | not)
+             | $permission]
+        ') || return 1
+
+        local table_write_perms_payload table_write_perms_response
+        table_write_perms_payload=$(jq -cn \
+            --argjson drops "$table_write_perms_to_drop" \
+            --argjson creates "$table_write_perms_to_create" '
+            { type: "bulk",
+              args:
+                ([$drops[] | {
+                    type: ("pg_drop_" + .kind + "_permission"),
+                    args: { source: .source, table: .table, role: .role }
+                 }] +
+                 [$creates[] | {
+                    type: ("pg_create_" + .kind + "_permission"),
+                    args: { source: .source, table: .table, role: .role, permission: .permission }
+                 }])
+            }
+        ') || return 1
+
+        if [ "$table_write_perms_payload" != '{"type":"bulk","args":[]}' ]; then
+            echo "🔎 Reconciling table permissions for $tenant_name..."
+            if ! table_write_perms_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d "$table_write_perms_payload"); then
+                echo "❌ Failed to reconcile table permissions for $tenant_name: $table_write_perms_response" >&2
+                return 1
+            fi
+            if ! echo "$table_write_perms_response" | jq -e 'type == "object" or type == "array"' >/dev/null 2>&1; then
+                echo "❌ Invalid response reconciling table permissions for $tenant_name: $table_write_perms_response" >&2
+                return 1
+            fi
+            if echo "$table_write_perms_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+                echo "❌ Error reconciling table permissions for $tenant_name: $table_write_perms_response" >&2
+                return 1
+            fi
+            echo "✅ Table permissions reconciled for $tenant_name"
+        fi
+    fi
+
     return 0
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
 # process_metadata_functions
-# Returns non-zero if any function fails to track
-# ─────────────────────────────────────────────────────────────────────────────
+# Tracks functions using the supported pg_track_function command in a bulk call.
+# -----------------------------------------------------------------------------
 process_metadata_functions() {
     local tenant="$1"
     local tenant_name="$2"
@@ -223,85 +460,169 @@ process_metadata_functions() {
 
     echo "⚙️  Processing functions for $tenant_name..."
 
-    local track_failures=0
+    local function_files=()
+    while IFS= read -r -d '' f; do
+        case "$(basename "$f")" in
+            tables.yaml | functions.yaml) continue ;;
+            *) function_files+=("$f") ;;
+        esac
+    done < <(find "$functions_dir" -maxdepth 1 -type f -name '*.yaml' -print0)
 
-    for func_file in "$functions_dir"/*.yaml; do
-        [ -f "$func_file" ] || continue
-
-        if [[ "$(basename "$func_file")" == "functions.yaml" ]]; then
-            continue
-        fi
-
-        local func_name func_schema exposed_as
-        func_name=$(yq e '.function.name' "$func_file" 2>/dev/null | tr -d '\r')
-        func_schema=$(yq e '.function.schema' "$func_file" 2>/dev/null | tr -d '\r')
-        exposed_as=$(yq e '.configuration.exposed_as' "$func_file" 2>/dev/null | tr -d '\r')
-
-        if [ -z "$func_schema" ] || [ "$func_schema" = "null" ]; then
-            func_schema="public"
-        fi
-        if [ -z "$exposed_as" ] || [ "$exposed_as" = "null" ]; then
-            exposed_as="query"
-        fi
-
-        if [ -z "$func_name" ] || [ "$func_name" = "null" ]; then
-            echo "ℹ️  Warning: Could not determine function name from $func_file, skipping"
-            continue
-        fi
-
-        echo "⚙️  Adding function: $func_name (schema: $func_schema) to tenant $tenant_name"
-        echo "🔎 Tracking function $func_name..."
-
-        local track_response
-        track_response=$(curl -s -X POST "${hasura_endpoint}/v1/metadata" \
-            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
-            -H "Content-Type: application/json" \
-            -d "{
-                \"type\": \"pg_track_function\",
-                \"args\": {
-                    \"source\": \"${tenant_name}\",
-                    \"function\": {
-                        \"schema\": \"${func_schema}\",
-                        \"name\": \"${func_name}\"
-                    },
-                    \"configuration\": {
-                        \"exposed_as\": \"${exposed_as}\"
-                    }
-                }
-            }")
-
-        if [[ "$track_response" == *'"message":"success"'* ]] || \
-           [[ "$track_response" == *'already tracked'* ]] || \
-           [[ -z "$track_response" ]]; then
-            echo "✅ Successfully tracked function $func_name"
-        elif [[ "$track_response" == *'"error"'* ]]; then
-            echo "❌ Error: Issue tracking function $func_name: $track_response"
-            track_failures=$(( track_failures + 1 ))
-        else
-            echo "✅ Successfully tracked function $func_name"
-        fi
-    done
-
-    if [ "$track_failures" -gt 0 ]; then
-        echo "❌ ${track_failures} function(s) failed to track for $tenant_name"
-        return 1
+    if [ "${#function_files[@]}" -eq 0 ]; then
+        echo "⚠️  No function definitions found for $tenant_name"
+        return 0
     fi
 
+    local raw_functions_json
+    raw_functions_json=$(yq -o json e '.' "${function_files[@]}" 2>/dev/null \
+        | jq -s 'map(if type == "array" then .[] else . end) | map(select(type == "object")) | map({ function: (.function // {name: .name, schema: (.schema // "public")}), configuration: ((.configuration // {}) + { exposed_as: (.configuration.exposed_as // "query") }), permissions: (.permissions // []) }) | map(select((.function.name? // "") != ""))') || {
+        echo "❌ Failed to read function metadata for $tenant_name" >&2
+        return 1
+    }
+
+    local all_desired_functions
+    all_desired_functions=$(echo "$raw_functions_json" | jq 'map({ function: .function, configuration: .configuration })')
+
+    # Fetch current metadata to find missing functions and reconcile existing configurations.
+    local existing_metadata
+    existing_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+        -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+        -H "Content-Type: application/json" \
+        -d '{"type":"export_metadata","args":{}}') || return 1
+    local functions_json
+    functions_json=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_functions" \
+        '[$metadata | (.metadata // .).sources[] | select(.name == $source) | .functions[]?.function] as $tracked | $desired | map(select(.function as $object | $tracked | index($object) | not))') || return 1
+
+    if [ -n "$functions_json" ] && [ "$functions_json" != "[]" ] && [ "$functions_json" != "null" ]; then
+        local track_payload
+        track_payload=$(jq -cn --arg source "$tenant_name" --argjson functions "$functions_json" \
+            '{type:"bulk", args:($functions | map({type:"pg_track_function", args:(. + {source:$source})}))}')
+
+        echo "🔎 Bulk-tracking functions for $tenant_name..."
+        local track_response
+        track_response=$(curl -sS -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d "$track_payload")
+
+        if echo "$track_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+            echo "❌ Error tracking functions for $tenant_name: $track_response"
+            return 1
+        fi
+        echo "✅ Successfully tracked functions for $tenant_name"
+    else
+        echo "ℹ️  All functions already tracked for $tenant_name"
+    fi
+
+    # Reconcile configuration for already-tracked functions whose configuration differs from YAML
+    local function_customizations
+    function_customizations=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson desired "$all_desired_functions" \
+        'def norm: if . == null then {} else with_entries(select(((.key == "custom_root_fields" or .key == "column_config" or .key == "custom_column_names") and ((.value == null) or (.value == {}) or (.value == []))) | not)) end;
+         [$metadata | (.metadata // .).sources[]? | select(.name == $source) | .functions[]?] as $tracked |
+         $desired | map(. as $d | ($tracked | map(select(.function == $d.function)) | .[0]) as $current |
+         select($current != null and (($current.configuration | norm) != ($d.configuration | norm))) |
+         {type: "pg_set_function_customization", args: {source: $source, function: .function, configuration: .configuration}})') || return 1
+
+    if [ -n "$function_customizations" ] && [ "$function_customizations" != "[]" ] && [ "$function_customizations" != "null" ]; then
+        echo "🔎 Reconciling function configurations for $tenant_name..."
+        local fn_customizations_payload
+        fn_customizations_payload=$(jq -cn --argjson actions "$function_customizations" '{type:"bulk", args:$actions}')
+        local fn_customizations_response
+        fn_customizations_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d "$fn_customizations_payload") || {
+            echo "❌ Error reconciling function configurations for $tenant_name: $fn_customizations_response" >&2
+            return 1
+        }
+
+        if echo "$fn_customizations_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+            echo "❌ Error reconciling function configurations for $tenant_name: $fn_customizations_response" >&2
+            return 1
+        fi
+        echo "✅ Successfully reconciled function configurations for $tenant_name"
+    fi
+
+    # Re-fetch metadata so the permissions idempotency diff uses the post-tracking state.
+    # (existing_metadata was fetched before pg_track_function calls, so it may be stale.)
+    existing_metadata=$(curl -fsS -X POST "${hasura_endpoint}/v1/metadata" \
+        -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+        -H "Content-Type: application/json" \
+        -d '{"type":"export_metadata","args":{}}') || return 1
+
+    # Drop function permissions the YAML no longer grants, so that removing a
+    # role from a function file also removes it from a deployed Hasura.
+    local perms_to_drop
+    perms_to_drop=$(jq -cn --arg source "$tenant_name" \
+        --argjson metadata "$existing_metadata" --argjson functions "$raw_functions_json" \
+        '[$metadata | (.metadata // .).sources[]? | select(.name == $source) | .functions[]?
+          | .function as $f
+          | ($functions | map(select(.function == $f)) | first) as $declared
+          | select($declared != null)
+          | (.permissions // [])[]?.role as $role
+          | select(($declared.permissions // []) | any(.role == $role) | not)
+          | {type: "pg_drop_function_permission", args: {source: $source, function: $f, role: $role}}]') || return 1
+
+    if [ "$perms_to_drop" != "[]" ]; then
+        echo "🔎 Dropping function permissions no longer declared for $tenant_name..."
+        local drop_payload drop_response
+        drop_payload=$(jq -cn --argjson actions "$perms_to_drop" '{type:"bulk", args:$actions}')
+        drop_response=$(curl -sS --fail-with-body -X POST "${hasura_endpoint}/v1/metadata" \
+            -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+            -H "Content-Type: application/json" \
+            -d "$drop_payload") || {
+            echo "❌ Error dropping function permissions for $tenant_name: $drop_response" >&2
+            return 1
+        }
+        echo "✅ Dropped function permissions no longer declared for $tenant_name"
+    fi
+
+    # Track function permissions
+    local desired_perms
+    desired_perms=$(echo "$raw_functions_json" | jq --arg source "$tenant_name" \
+        '[.[] | select(.permissions != null and (.permissions | length) > 0) | . as $fn | .permissions[] | { source: $source, function: $fn.function, role: .role }]')
+
+    if [ -n "$desired_perms" ] && [ "$desired_perms" != "[]" ] && [ "$desired_perms" != "null" ]; then
+        local perms_to_create
+        perms_to_create=$(jq -cn --arg source "$tenant_name" \
+            --argjson metadata "$existing_metadata" --argjson desired "$desired_perms" \
+            '[$metadata | (.metadata // .).sources[] | select(.name == $source) | .functions[]? | .function as $f | (.permissions // [])[]? | {function: $f, role: .role}] as $tracked | $desired | map(select(. as $d | $tracked | any(.function == $d.function and .role == $d.role) | not))')
+
+        if [ -n "$perms_to_create" ] && [ "$perms_to_create" != "[]" ] && [ "$perms_to_create" != "null" ]; then
+            echo "🔎 Creating function permissions for $tenant_name..."
+            local perm_payload
+            perm_payload=$(jq -cn --argjson perms "$perms_to_create" \
+                '{type:"bulk", args:($perms | map({type:"pg_create_function_permission", args:.}))}')
+            local perm_response
+            perm_response=$(curl -sS -X POST "${hasura_endpoint}/v1/metadata" \
+                -H "X-Hasura-Admin-Secret: ${admin_secret}" \
+                -H "Content-Type: application/json" \
+                -d "$perm_payload") || return 1
+            if echo "$perm_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+                echo "❌ Error creating function permissions for $tenant_name: $perm_response" >&2
+                return 1
+            fi
+            echo "✅ Function permissions updated for $tenant_name"
+        fi
+    fi
     return 0
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
 # deploy_tenant
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 deploy_tenant() {
     local tenant="$1"
     local hasura_endpoint="$2"
     local admin_secret="$3"
     local tenant_start=$SECONDS
 
+    # Local temp dir only — no global TEMP_DIR, so parallel tenant deploys never
+    # clobber each other's working directory.
     local temp_dir
     temp_dir=$(mktemp -d)
-    TEMP_DIR="$temp_dir"
 
     local tenant_name
     if ! tenant_name=$(create_metadata_source "$tenant" "$temp_dir" "$hasura_endpoint" "$admin_secret"); then
@@ -344,6 +665,11 @@ main() {
 
     if [ ${#tenants[@]} -eq 0 ]; then
         echo "Usage: ./deploy-tenant.sh tenant1 tenant2 ... [--admin-secret SECRET] [--endpoint URL]"
+        exit 1
+    fi
+
+    if [ -z "$HASURA_ADMIN_SECRET" ]; then
+        echo "❌ Error: HASURA_ADMIN_SECRET is required. Export it in the environment or pass --admin-secret." >&2
         exit 1
     fi
 

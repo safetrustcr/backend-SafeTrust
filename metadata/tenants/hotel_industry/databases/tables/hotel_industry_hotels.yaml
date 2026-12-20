@@ -1,3 +1,126 @@
+# Public listing: the creator is not selectable. A host creates hotels as their
+# own hotel user; OWNER and MANAGER members may edit them.
 table:
   name: hotels
   schema: hotel_industry
+object_relationships:
+  - name: created_by
+    using:
+      foreign_key_constraint_on: created_by_user_id
+array_relationships:
+  - name: rooms
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: rooms
+        column: hotel_id
+  - name: hotel_images
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: hotel_images
+        column: hotel_id
+  - name: pricing_rules
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: pricing_rules
+        column: hotel_id
+  - name: members
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: hotel_members
+        column: hotel_id
+select_permissions:
+  - role: anonymous
+    permission:
+      columns:
+        - id
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+        - created_at
+        - updated_at
+      filter: {} # security-reviewed: public hotel listing fields
+  - role: guest
+    permission:
+      columns:
+        - id
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+        - created_at
+        - updated_at
+      filter: {} # security-reviewed: public hotel listing fields
+  - role: host
+    permission:
+      columns:
+        - id
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+        - created_at
+        - updated_at
+      filter: {} # security-reviewed: public hotel listing fields
+insert_permissions:
+  - role: host
+    permission:
+      check:
+        created_by:
+          firebase_uid:
+            _eq: X-Hasura-Firebase-Uid
+      columns:
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+        - created_by_user_id
+update_permissions:
+  - role: host
+    permission:
+      columns:
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+      filter:
+        members:
+          user:
+            firebase_uid:
+              _eq: X-Hasura-Firebase-Uid
+          role:
+            _in:
+              - OWNER
+              - MANAGER
+      check:
+        members:
+          user:
+            firebase_uid:
+              _eq: X-Hasura-Firebase-Uid
+          role:
+            _in:
+              - OWNER
+              - MANAGER

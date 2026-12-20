@@ -1,0 +1,66 @@
+name: agent ci
+
+on:
+  push:
+    paths:
+      - 'agent/**'
+      - 'x402/mpp/**'
+      - '.github/workflows/agent-ci.yml'
+  pull_request:
+    paths:
+      - 'agent/**'
+      - 'x402/mpp/**'
+      - '.github/workflows/agent-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  agent-checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22.12.0', '24']
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: |
+            x402/mpp/package-lock.json
+            agent/package-lock.json
+
+      - name: Install MPP client dependencies
+        working-directory: x402/mpp
+        run: npm ci
+
+      - name: Type-check MPP client
+        working-directory: x402/mpp
+        run: npm run type-check
+
+      - name: Build MPP client
+        working-directory: x402/mpp
+        run: npm run build
+
+      - name: Install agent dependencies
+        working-directory: agent
+        run: npm ci
+
+      - name: Type-check agent
+        working-directory: agent
+        run: npm run type-check
+
+      - name: Build agent
+        working-directory: agent
+        run: npm run build
+
+      - name: Run agent unit tests
+        working-directory: agent
+        run: npm test

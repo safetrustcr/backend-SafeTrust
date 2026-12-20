@@ -1,3 +1,24 @@
 /x402/mpp/ @directorfloo
 /webhook/src/middleware/mpp-internal-signature.middleware.ts @directorfloo
 /webhook/src/routes/mpp-internal.route.ts @directorfloo
+
+# Security-sensitive paths requiring maintainer review.
+# Maintainers can swap @sotoJ24 to an org team handle once configured.
+/.github/                  @sotoJ24
+/scripts/                  @sotoJ24
+/bin/                      @sotoJ24
+/metadata/                 @sotoJ24
+/migrations/               @sotoJ24
+/webhook/package.json      @sotoJ24
+/webhook/package-lock.json @sotoJ24
+/Dockerfile*               @sotoJ24
+/webhook/Dockerfile*       @sotoJ24
+/docker-compose*.yml       @sotoJ24
+/docker/                   @sotoJ24
+/.dockerignore             @sotoJ24
+/.gitleaks.toml            @sotoJ24
+/.trivyignore.yaml         @sotoJ24
+/agent/package.json        @sotoJ24
+/agent/package-lock.json   @sotoJ24
+/start.sh                  @sotoJ24
+/config.yaml               @sotoJ24

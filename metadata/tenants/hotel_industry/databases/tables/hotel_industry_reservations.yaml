@@ -1,3 +1,4 @@
+# Guests read their own bookings; hotel members read their hotels' bookings.
 table:
   name: reservations
   schema: hotel_industry
@@ -7,3 +8,48 @@ object_relationships:
   - name: room
     using:
       foreign_key_constraint_on: room_id
+  - name: guest
+    using:
+      foreign_key_constraint_on: guest_user_id
+array_relationships:
+  - name: escrow_transactions
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: escrow_transactions
+        column: reservation_id
+select_permissions:
+  - role: guest
+    permission:
+      columns:
+        - id
+        - room_id
+        - check_in
+        - check_out
+        - capacity
+        - reservation_status
+        - total_amount
+        - created_at
+      filter:
+        guest:
+          firebase_uid:
+            _eq: X-Hasura-Firebase-Uid
+  - role: host
+    permission:
+      columns:
+        - id
+        - room_id
+        - check_in
+        - check_out
+        - capacity
+        - reservation_status
+        - total_amount
+        - created_at
+      filter:
+        room:
+          hotel:
+            members:
+              user:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid

@@ -1,10 +1,24 @@
-FROM eclipse-temurin:17-jdk-jammy
+# syntax=docker/dockerfile:1
+# Compile Karate's TypeScript configuration to the JavaScript consumed by Graal.
+# Base images are pinned by digest; the tag stays in the reference so Dependabot
+# can track it. Never add a trailing `# …` comment to a FROM line: the Dockerfile
+# parser reads it as extra FROM arguments and fails the build.
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS karate-config
+WORKDIR /app
+COPY package.json ./package.json
+COPY webhook/package*.json ./webhook/
+RUN cd webhook && npm ci --ignore-scripts
+COPY tests/karate/ ./tests/karate/
+RUN npm run build:karate
+
+FROM eclipse-temurin:25-jdk-jammy@sha256:43d6f1775a0660b561c1c42edfdf8538a89672a040961acb3730c3ccc53c53de
 
 WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 # Copy test files
 COPY tests /app/tests
+COPY --from=karate-config /app/tests/karate/src/test/resources /app/tests/karate/src/test/resources
 
 # Make sure karate-config.js is in the right place
 RUN mkdir -p /app/tests/karate/src/test/resources
@@ -12,10 +26,16 @@ RUN mkdir -p /app/tests/karate/src/test/resources
 RUN mkdir -p /app/target/karate-reports
 
 # Download Karate jar
-ADD https://github.com/karatelabs/karate/releases/download/v1.4.1/karate-1.4.1.jar /app/tests/karate.jar
+ADD --checksum=sha256:de03685d4721adf1a4642e9401fc364d7a2bcd296a9ce6427b4827b941c821be https://github.com/karatelabs/karate/releases/download/v1.4.1/karate-1.4.1.jar /app/tests/karate.jar
 
 # Download Postgres JDBC driver
-ADD https://jdbc.postgresql.org/download/postgresql-42.7.2.jar /app/tests/postgresql-jdbc.jar
+ADD --checksum=sha256:0c244ac7d02cf89d8e29852eace6595d75bc4d78581b85b2768460081646a57b https://jdbc.postgresql.org/download/postgresql-42.7.2.jar /app/tests/postgresql-jdbc.jar
 
 # Set default command
+#
+# Intentionally no USER: this image only runs the local Karate suite through
+# `bin/test`, and it writes reports into ./tests/results, a bind mount that keeps
+# the host checkout's ownership. A fixed non-root UID cannot write that mount on
+# Linux, so the narrow exception in .trivyignore.yaml covers AVD-DS-0002 for this
+# file only — the rule still applies everywhere else.
 CMD ["java", "-cp", "/app/tests/karate.jar:/app/tests/postgresql-jdbc.jar:/app/tests/karate/src/test/resources", "com.intuit.karate.Main", "--configdir", "/app/tests/karate/src/test/resources", "/app/tests/karate/features"]

@@ -51,6 +51,20 @@ describe('MPP internal request signature', () => {
     expect(response.status).toBe(200)
   })
 
+  it('uses the normalized shared secret for signature verification', async () => {
+    process.env.MPP_INTERNAL_SECRET = ` ${secret}\n`
+    const body = JSON.stringify({ apartmentId: 'apt-1' })
+    const timestamp = String(Date.now())
+    const response = await request(createApp())
+      .post(routePath)
+      .set('x-mpp-timestamp', timestamp)
+      .set('x-mpp-signature', signatureFor(body, timestamp))
+      .set('content-type', 'application/json')
+      .send(body)
+
+    expect(response.status).toBe(200)
+  })
+
   it('rejects unsigned, expired and modified requests', async () => {
     const app = createApp()
     const unsigned = await request(app).post(routePath).send({ ok: true })

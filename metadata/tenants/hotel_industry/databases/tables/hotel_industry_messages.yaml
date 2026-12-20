@@ -11,3 +11,118 @@ object_relationships:
   - name: forwarded_from
     using:
       foreign_key_constraint_on: forwarded_from_id
+select_permissions:
+  - role: guest
+    permission:
+      columns:
+        - id
+        - conversation_id
+        - sender_id
+        - body
+        - is_automated
+        - created_at
+        - read_at
+      filter:
+        conversation:
+          _or:
+            - guest:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
+            - host:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
+  - role: host
+    permission:
+      columns:
+        - id
+        - conversation_id
+        - sender_id
+        - body
+        - is_automated
+        - created_at
+        - read_at
+      filter:
+        conversation:
+          _or:
+            - guest:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
+            - host:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
+insert_permissions:
+  - role: guest
+    permission:
+      check:
+        _and:
+          - sender:
+              firebase_uid:
+                _eq: X-Hasura-Firebase-Uid
+          - conversation:
+              _or:
+                - guest:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+                - host:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+      columns:
+        - conversation_id
+        - sender_id
+        - body
+  - role: host
+    permission:
+      check:
+        _and:
+          - sender:
+              firebase_uid:
+                _eq: X-Hasura-Firebase-Uid
+          - conversation:
+              _or:
+                - guest:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+                - host:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+      columns:
+        - conversation_id
+        - sender_id
+        - body
+update_permissions:
+  - role: guest
+    permission:
+      columns:
+        - read_at
+      filter:
+        _and:
+          - _not:
+              sender:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
+          - conversation:
+              _or:
+                - guest:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+                - host:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+  - role: host
+    permission:
+      columns:
+        - read_at
+      filter:
+        _and:
+          - _not:
+              sender:
+                firebase_uid:
+                  _eq: X-Hasura-Firebase-Uid
+          - conversation:
+              _or:
+                - guest:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid
+                - host:
+                    firebase_uid:
+                      _eq: X-Hasura-Firebase-Uid

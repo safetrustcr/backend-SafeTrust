@@ -1,0 +1,2 @@
+ALTER TABLE hotel_industry.conversations DROP CONSTRAINT IF EXISTS conversations_escrow_reservation_fkey;
+DROP INDEX IF EXISTS hotel_industry.escrow_transactions_id_reservation_key;

@@ -1,5 +1,3 @@
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
 INSERT INTO hotel_industry.room_types (name, description, created_at, updated_at)
 VALUES
   ('Standard',         'Comfortable room with essential amenities including private bathroom, air conditioning, and basic furnishings.', NOW(), NOW()),

@@ -44,7 +44,7 @@ function requestForMpp(req: ExpressRequest): globalThis.Request {
 
 function internalDataPath(req: ExpressRequest): string {
   const url = new URL(req.originalUrl, 'http://localhost')
-  const internalPath = url.pathname.replace(/^\/api\/apartments/, '/internal/mpp/apartments')
+  const internalPath = url.pathname.replace(/^\/api\/apartments/i, '/internal/mpp/apartments')
   return `${internalPath}${url.search}`
 }
 

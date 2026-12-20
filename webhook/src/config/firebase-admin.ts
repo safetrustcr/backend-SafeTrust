@@ -1,8 +1,18 @@
 import { initializeApp, cert, getApp, type ServiceAccount } from 'firebase-admin/app'
+import { logger } from '../middleware/logger'
+import { readSecret } from './secrets'
 
 /**
- * Initializes Firebase Admin with service account credentials when fully configured.
- * In non-production, missing env vars skip init so mock-token tests can run without Firebase.
+ * Firebase Admin initialization.
+ *
+ * Credential strategy: explicit service-account configuration via the
+ * FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY env vars.
+ * (Application Default Credentials are not used, so deployments are explicit
+ * about which service account authenticates token verification.)
+ *
+ * In production, missing configuration throws so the process fails at startup
+ * rather than producing misleading 401 responses at request time.
+ * In non-production, missing configuration is skipped so mock-token tests can run.
  */
 export function initializeFirebaseAdmin(): void {
   let defaultAppExists: boolean
@@ -18,7 +28,8 @@ export function initializeFirebaseAdmin(): void {
 
   const projectId = process.env.FIREBASE_PROJECT_ID
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n')
+  // FIREBASE_PRIVATE_KEY_FILE (/run/secrets/…) is preferred in production.
+  const privateKey = readSecret('FIREBASE_PRIVATE_KEY')?.replace(/\\n/g, '\n')
 
   if (!projectId || !clientEmail || !privateKey) {
     const msg =
@@ -27,11 +38,11 @@ export function initializeFirebaseAdmin(): void {
     if (process.env.NODE_ENV === 'production') {
       throw new Error(msg)
     }
-    console.warn(`${msg} — skipping cert init (non-production)`)
+    logger.warn('firebase_admin.initialization_skipped', { reason: msg })
     return
   }
 
   const serviceAccount: ServiceAccount = { projectId, clientEmail, privateKey }
   initializeApp({ credential: cert(serviceAccount) })
-  console.log('[Firebase Admin] Initialized successfully')
+  logger.info('firebase_admin.initialized')
 }

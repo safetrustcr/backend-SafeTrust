@@ -1,32 +1,129 @@
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express'
+import { paymentMiddleware } from '@x402/express'
 import { initializeEscrowHandler } from './initialize.handler'
-import { requireX402Payment } from '../../middleware/x402-payment.middleware'
-import verifyTrustlessWorkSignature from '../../middleware/trustlesswork-signature.middleware'
+import { authMiddleware } from '../../middleware/auth.middleware'
+import { apiRouteIpRateLimit } from '../../middleware/rate-limit'
+import {
+  consumeVerifiedPayer,
+  getX402Config,
+  getActiveX402ResourceServer,
+} from '../../config/x402'
+import { validate } from '../../middleware/validate'
+import { ServiceUnavailableError } from '../../utils/errors'
+import { escrowInitializationSchema } from '../../validation'
 
 const router = Router()
-const x402Middleware = requireX402Payment(0.10)
+
+let cachedPaymentMiddleware: RequestHandler | null = null
+
+/**
+ * Builds the @x402/express payment middleware for /api/escrows/initialize.
+ */
+export function buildPaymentMiddleware(): RequestHandler {
+  const config = getX402Config()
+  const server = getActiveX402ResourceServer()
+
+  return paymentMiddleware(
+    {
+      'POST /api/escrows/initialize': {
+        accepts: [
+          {
+            scheme: 'exact',
+            price: config.price,
+            network: config.network,
+            payTo: config.payTo,
+          },
+        ],
+        description: 'SafeTrust escrow initialization fee',
+        mimeType: 'application/json',
+        unpaidResponseBody: async () => {
+          const requirements = await server.buildPaymentRequirementsFromOptions(
+            [
+              {
+                scheme: 'exact',
+                price: config.price,
+                network: config.network,
+                payTo: config.payTo,
+              },
+            ],
+            {}
+          )
+          return {
+            contentType: 'application/json',
+            body: server.createPaymentRequiredResponse(
+              requirements,
+              {
+                url: '/api/escrows/initialize',
+                description: 'SafeTrust escrow initialization fee',
+                mimeType: 'application/json',
+              },
+              'Payment Required'
+            ),
+          }
+        },
+      },
+    },
+    server,
+    undefined,
+    undefined,
+    false
+  ) as unknown as RequestHandler
+}
+
+/**
+ * Test seam to get or override the payment middleware instance.
+ */
+export function getPaymentMiddleware(): RequestHandler {
+  if (cachedPaymentMiddleware) {
+    return cachedPaymentMiddleware
+  }
+  cachedPaymentMiddleware = buildPaymentMiddleware()
+  return cachedPaymentMiddleware
+}
+
+export function setPaymentMiddleware(mw: RequestHandler | null): void {
+  cachedPaymentMiddleware = mw
+}
 
 router.post(
   '/api/escrows/initialize',
+  apiRouteIpRateLimit,
   (req: Request, res: Response, next: NextFunction) => {
-    // 1. If explicit x402 protocol / payment header is present, enforce x402
-    if (req.headers['x-payment'] !== undefined ||
-        req.headers['x-payment-protocol'] !== undefined ||
-        req.headers['x-payment-required'] !== undefined) {
-      return x402Middleware(req, res, next)
+    if (process.env.X402_ENABLED !== 'true') {
+      // Fails closed with a typed 503 so the shared error handler owns the
+      // response shape (Issue #815): route modules never build error bodies.
+      next(
+        new ServiceUnavailableError('x402 payments are disabled', {
+          code: 'feature_unavailable',
+        })
+      )
+      return
     }
 
-    // 2. If X402_ENABLED is true and no TrustlessWork signature is provided, enforce x402
-    if (process.env.X402_ENABLED === 'true' && !req.headers['x-trustlesswork-signature']) {
-      return x402Middleware(req, res, next)
-    }
-
-    // 3. Otherwise (TrustlessWork webhook flow or default), enforce TrustlessWork HMAC signature
-    return (verifyTrustlessWorkSignature as RequestHandler)(req, res, next)
+    next()
   },
+  validate(escrowInitializationSchema),
+  (req: Request, res: Response, next: NextFunction) => {
+    // The paid path trusts only PAYMENT-SIGNATURE (x402 v2).
+    // Discard legacy x-payment so it cannot satisfy the payment gate.
+    delete req.headers['x-payment']
+
+    res.on('finish', () => {
+      const sig = req.headers['payment-signature']
+      if (typeof sig === 'string') {
+        consumeVerifiedPayer(sig)
+      }
+    })
+
+    return getPaymentMiddleware()(req, res, next)
+  },
+  authMiddleware as unknown as RequestHandler,
   initializeEscrowHandler
 )
 
 export default router
 module.exports = router
 module.exports.default = router
+module.exports.buildPaymentMiddleware = buildPaymentMiddleware
+module.exports.getPaymentMiddleware = getPaymentMiddleware
+module.exports.setPaymentMiddleware = setPaymentMiddleware

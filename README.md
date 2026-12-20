@@ -1,6 +1,5 @@
-
 <div align="center">
-  <img src="https://raw.githubusercontent.com/safetrustcr/frontend-SafeTrust/develop/public/img/logo.png" alt="SafeTrust Logo" width="90" />
+  <img src="docs/img/safetrust-logo.png" alt="SafeTrust logo" width="120" />
 
   # 🛡️ backend-SafeTrust
   **⚡ Hasura GraphQL · 🐘 PostgreSQL · 🪝 Webhook Service · 🏢 Multi-tenant**
@@ -15,279 +14,179 @@
 
 ---
 
-## 📖 Table of Contents
-- [🔍 What is this repo?](#-what-is-this-repo)
+Backend for **SafeTrust**, a P2P escrow platform for rentals on Stellar:
+Hasura GraphQL, a multi-tenant PostgreSQL database (`safetrust` and
+`hotel_industry`), and a Node/Express webhook service for Firebase auth sync
+and escrow events.
+
+## 📖 Contents
+
 - [🚀 Quick Start](#-quick-start)
-  - [Prerequisites](#prerequisites)
-  - [1. Set up environment variables](#1-set-up-environment-variables)
-  - [2. 🔮 Start everything](#2--start-everything)
-  - [Reset the database](#reset-the-database)
-  - [Rollback migrations](#rollback-migrations)
+- [🧪 Tests](#-tests)
 - [🏗️ Metadata Architecture](#️-metadata-architecture)
+- [🔐 Auth and Permissions](#-auth-and-permissions)
 - [🛠️ Manual Commands (optional)](#️-manual-commands-optional)
-- [🥋🔬 Karate Tests](#-karate-tests)
+- [📚 Documentation](#-documentation)
 - [🤝 Contributing](#-contributing)
-- [📄 License](#-license)
-
----
-
-## 🔍 What is this repo?
-
-The backend infrastructure for **SafeTrust** — a decentralized P2P escrow platform for rental transactions on the Stellar blockchain. This repo contains:
-
-- ⚡ **Hasura GraphQL Engine** — auto-generated API with JWT auth and row-level permissions
-- 🐘 **PostgreSQL** — multi-tenant schema (`safetrust` + `hotel_industry`)
-- 🪝 **Webhook service** — Node/Express, handles Firebase auth sync and escrow lifecycle events
-- 📂 **Migrations + seeds** — versioned schema and dev data for both tenants
 
 ---
 
 ## 🚀 Quick Start
 
-### Prerequisites
+### 1. Prerequisites
 
-| Tool | Version |
-|---|---|
-| Docker + Docker Compose | ≥ 24 |
-| Hasura CLI | ≥ 2.x |
-| curl | any |
+- Docker with Compose v2
+- Hasura CLI 2.x
+- Bash 4.3+, `curl`, `jq`, `yq`
+- Node.js 24+ (only for webhook development)
 
-> 💡 **Windows Note:** Run `bin/start` inside WSL (Ubuntu) or Git Bash.
+> 💡 On Windows, run `bin/start` in WSL (Ubuntu) or Git Bash.
 
-### 1. Set up environment variables
+### 2. Configure `.env`
 
 ```bash
 cp .env.example .env
-
 ```
 
-Fill in `.env` before running anything:
+Set these required values. They have no defaults, so `bin/start` stops if one is missing:
 
 ```dotenv
-POSTGRES_PASSWORD=your_postgres_password
-
-# Must be valid JSON, key ≥ 32 characters for HS256
-HASURA_GRAPHQL_JWT_SECRET={"type":"HS256","key":"replace-with-min-32-char-secret-here"}
-
-HASURA_EVENT_SECRET=your_event_secret
-
+POSTGRES_PASSWORD=
+HASURA_DB_PASSWORD=
+HASURA_METADATA_DB_PASSWORD=
+WEBHOOK_DB_PASSWORD=
+HASURA_ADMIN_SECRET=
+HASURA_EVENT_SECRET=
 ```
 
-> ⚠️ `HASURA_GRAPHQL_JWT_SECRET` must be valid JSON with a key of at least 32 characters. `start` will fail if this is malformed.
+- Use URL-safe passwords, because they end up in connection URLs.
+- Never commit real secrets. In CI and production, inject them from a secret
+  manager. See [Secrets](docs/infra/bin-start.md#secrets).
+- With `NODE_ENV=production`, the webhook also needs `FIREBASE_PROJECT_ID`,
+  `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`.
 
-### 2. 🔮 Start everything
+### 3. Start
 
 ```bash
-bin/start tenant-name tenant-name
-
+bin/start safetrust hotel_industry   # both tenants
+bin/start safetrust                  # one tenant
+bin/start --reset safetrust          # wipe volumes and start fresh
+bin/start --restart safetrust        # recreate containers, keep data
+bin/start --verbose safetrust        # print full metadata logs
 ```
 
-`start` runs in order:
+`bin/start` starts the containers and waits for Hasura. For each tenant, it then
+applies migrations, deploys metadata and loads seeds. It finishes with health
+checks and a `DEPLOYMENT SUMMARY`. It's safe to rerun.
+Logs are written to `tests/results/bin-start/<run-id>/`.
 
-| Step | Action |
+| Service | URL |
 | --- | --- |
-| 1 | Start `postgres`, `graphql-engine`, `webhook` containers |
-| 2 | Poll `GET /healthz` until Hasura is ready (up to 3 min) |
-| 3 | Build and deploy tenant metadata for all tenants |
-| 4 | Apply all migrations per tenant |
-| 5 | Reload Hasura metadata |
-| 6 | Apply seed data per tenant in parallel, with one transaction per seed file |
+| Hasura GraphQL | http://localhost:8080 |
+| Webhook | http://localhost:3000 (`/health/live`, `/health/ready`) |
 
-Seed files are applied directly with PostgreSQL and `ON_ERROR_STOP=1`. Each file
-is wrapped in `BEGIN`/`COMMIT`, so a failed file rolls back completely; the two
-independent tenants run concurrently. Seed inserts use conflict-safe or
-stable-key cleanup patterns, making `bin/start` safe to rerun without
-`docker compose down -v`.
+Troubleshooting: [bin/start guide](docs/infra/bin-start.md).
 
-Set `SEED_CHUNK_SIZE` in `.env` to tune the configured seed batch size (default
-`500`).
+---
 
-**Target a specific tenant:**
+## 🧪 Tests
 
 ```bash
-bin/start safetrust                 # one tenant
-bin/start safetrust hotel_industry # both explicitly
-
+bin/test                            # Karate API tests in Docker
+node --test scripts/check-docs.test.mts
+node scripts/check-docs.mts          # Verify the docs index and relative links
+npm --prefix webhook ci
+npm --prefix webhook run type-check
+npm --prefix webhook test
+npm --prefix webhook run build
 ```
 
-### Reset the database
-
-```bash
-bin/start --reset safetrust
-
-```
-
-`--reset` removes the Docker volumes before starting, so tenant data is
-recreated by migrations and seeds. To recreate the containers while keeping
-the database volumes, use:
-
-```bash
-bin/start --restart safetrust
-```
-
-### Rollback migrations
-
-```bash
-# Rollback safetrust migrations:
-hasura migrate apply \
-  --endpoint http://localhost:8080 \
-  --admin-secret myadminsecretkey \
-  --database-name safetrust \
-  --down all
-
-# Rollback hotel_industry migrations:
-hasura migrate apply \
-  --endpoint http://localhost:8080 \
-  --admin-secret myadminsecretkey \
-  --database-name hotel_industry \
-  --down all
-
-```
+- `bin/test` runs against an isolated, freshly seeded test database.
+- Karate reports are written to `tests/results/karate-summary.html`.
+- To add a test, create a `.feature` file in `tests/karate/features/`.
 
 ---
 
 ## 🏗️ Metadata Architecture
 
-```bash
+```text
 metadata/
-├── base/                ← shared Hasura config across all tenants
+├── base/                ← shared config for all tenants
 ├── tenants/
 │   ├── safetrust/       ← apartments, escrows, users, wallets
 │   └── hotel_industry/  ← hotels, rooms, reservations, escrow_transactions
-├── build/               ← generated output (tenants merged with base), ready to deploy
-├── build-metadata.sh
-├── deploy-tenant.sh
-└── setup-tenant.sh      ← runs build + deploy in one command ✅
-
+├── build/               ← generated: base + tenant, ready to deploy
+└── setup-tenant.sh      ← build + deploy one tenant
 ```
+
+---
+
+## 🔐 Auth and Permissions
+
+Roles are `guest`, `host` and `admin`. Guest and host can only see their own
+rows, matched with `X-Hasura-User-Id`. The full per-role rules are in
+[SafeTrust permissions](docs/architecture/safetrust-permissions.md).
+
+Hasura verifies Firebase ID tokens. Only
+[`claims.ts`](webhook/src/services/claims.ts) writes the roles into the
+`https://hasura.io/jwt/claims` namespace of those tokens. Roles reach a user's
+token in three steps:
+
+1. **Sign-in:** `POST /api/auth/sync-user` syncs the user's claims. If the
+   response has `claimsUpdated: true`, the client calls `getIdToken(true)`.
+2. **Role change:** an insert or delete on `safetrust.user_roles` fires the
+   `on_user_roles_changed` event. The event goes to `/webhooks/sync-claims`,
+   signed with `HASURA_EVENT_SECRET`.
+3. **Requests:** a token keeps its old roles until the client refreshes it.
+
+> ⚠️ Don't test permissions with the admin secret. Use a real host user and a
+> real guest user after refreshing their tokens.
 
 ---
 
 ## 🛠️ Manual Commands (optional)
 
-> `bin/start` handles all of these automatically. Use these only when targeting a specific step in isolation.
-
-### Deploy metadata — single tenant
+`bin/start` already runs all of these. Use them only to run one step for one
+tenant, with `HASURA_ADMIN_SECRET` exported. Replace `safetrust` with
+`hotel_industry` for the other tenant.
 
 ```bash
-cd metadata
-./setup-tenant.sh safetrust --endpoint http://localhost:8080 --admin-secret myadminsecretkey
+# Metadata
+cd metadata && ./setup-tenant.sh safetrust --endpoint http://localhost:8080 && cd ..
 
+# Migrations (add --version <timestamp> --type up for a single one)
+hasura migrate apply --database-name safetrust \
+  --endpoint http://localhost:8080 --admin-secret "$HASURA_ADMIN_SECRET"
+
+# Seeds (bin/start is preferred: it applies them transactionally)
+hasura seed apply --database-name safetrust \
+  --endpoint http://localhost:8080 --admin-secret "$HASURA_ADMIN_SECRET"
 ```
 
-### Migrations — single tenant
+### Rollback migrations
 
 ```bash
-hasura migrate apply \
-  --database-name safetrust \
-  --endpoint http://localhost:8080 \
-  --admin-secret myadminsecretkey
-
-```
-
-### Apply a single version
-
-```bash
-hasura migrate apply \
-  --database-name safetrust \
-  --version <timestamp> \
-  --type up \
-  --endpoint http://localhost:8080 \
-  --admin-secret myadminsecretkey
-
-```
-
-### Seeds — single tenant
-
-```bash
-hasura seed apply \
-  --database-name safetrust \
-  --endpoint http://localhost:8080 \
-  --admin-secret myadminsecretkey
-
-```
-
-For the same transactional behavior as startup, use `bin/start` for seed
-application rather than invoking `hasura seed apply` directly.
-
----
-
-## ⏱️ Benchmarking Protocol
-
-`bin/deploy_init` is an experimental benchmarking tool for evaluating parallel deployment vs the canonical sequential path.
-
-Contributors run both scripts from identical starting conditions and record the JSON output:
-
-### Round 1 — Amdahl baseline (sequential, N=2)
-```bash
-docker compose down -v
-bin/start safetrust hotel_industry # canonical path
-# record: tests/results/deploy_timings_sequential_N2.json
-
-docker compose down -v
-bin/start # infrastructure only
-bin/deploy_init safetrust hotel_industry # PARALLEL_DEPLOY=false
-# record: tests/results/deploy_init_timings_sequential_N2.json
-```
-
-### Round 2 — Gustafson parallel (N=2)
-```bash
-docker compose down -v
-bin/start
-PARALLEL_DEPLOY=true bin/deploy_init safetrust hotel_industry
-# record: tests/results/deploy_init_timings_parallel_N2.json
-```
-
-### Round 3 — Gustafson scaling (N=5, simulated)
-```bash
-# Simulate 5 tenants by deploying same 2 tenants with 3 aliases
-# This validates the parallel execution model without requiring real tenant data
-docker compose down -v
-bin/start
-PARALLEL_DEPLOY=true bin/deploy_init \
-  safetrust hotel_industry safetrust hotel_industry safetrust
-# record: tests/results/deploy_init_timings_parallel_N5.json
+hasura migrate apply --database-name safetrust --down all \
+  --endpoint http://localhost:8080 --admin-secret "$HASURA_ADMIN_SECRET"
 ```
 
 ---
 
-## 🥋🔬 Karate Tests
+## 📚 Documentation
 
-API tests using the [Karate framework](https://docs.karatelabs.io/), running in Docker.
+In-depth guides, covering architecture, escrow lifecycle, APIs, analytics and backups, are in
+[`docs/`](docs/README.md).
 
-```bash
-bin/test # start karate testing
-```
-
-Reports are generated at:
-
-- `tests/results/karate-summary.html`
-- `tests/results/karate-tags.html`
-
-**Add new tests:** Create `.feature` files in `tests/karate/features/` — picked up automatically.
-
-**Config files:**
-
-- `tests/karate/src/test/resources/karate-config.js`
-- `docker-compose-test.yml`
-- `Dockerfile.test`
-
-> 📍`bin/test` runs `docker compose -f docker-compose-test.yml run --rm --build karate` internally.
+---
 
 ## 🤝 Contributing
 
-1. `bin/start` must complete without errors.
-2. No raw SQL outside of `migrations/` — all schema changes go through versioned migration files.
-3. Never edit a migration that has already been applied — add a new one instead.
-4. Link the issue your PR closes.
+- `bin/start` must finish without errors.
+- Schema changes go in a new migration. Never edit a migration that has already been applied.
+- Name branches `feat/<issue>-short-description` or `fix/<issue>-short-description`, and link the issue in your PR.
 
-**Branch naming:** `feat/<issue-number>-short-description` · `fix/<issue-number>-short-description`
-
-* 📋 [Contributing Guide](https://github.com/safetrustcr/Frontend/issues/34)
-* 🌿 [Git Guidelines](https://github.com/safetrustcr/Frontend/issues/35)
-
----
+See the [Contributing Guide](CONTRIBUTORS_GUIDELINE.md) and the [Git Guidelines](GIT_GUIDELINE.md).
 
 ## 📄 License
 
-© 2026 SafeTrust. Released under the [MIT License](https://opensource.org/license/MIT).
+© 2026 SafeTrust. [MIT License](https://opensource.org/license/MIT).

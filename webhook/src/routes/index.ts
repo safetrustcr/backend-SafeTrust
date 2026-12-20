@@ -1,84 +1,49 @@
-import express, { Request, Response, NextFunction, RequestHandler } from 'express'
-import crypto from 'crypto'
+import express, { RequestHandler } from 'express'
 
-import verifyTrustlessWorkSignature from '../middleware/trustlesswork-signature.middleware'
 import { authMiddleware } from '../middleware/auth.middleware'
+import { apiRateLimit, apiRouteIpRateLimit, authRateLimit, publicRateLimit } from '../middleware/rate-limit'
 
-// Compile-time SafeTrust escrow state machine (Neon native addon).
-const { getTransitionTable } = require('../../../crates/escrow-state-machine') as {
-  getTransitionTable: () => string
-}
+import { getTransitionTable } from '../lib/escrow-transitions'
 
 // ── Routes ────────────────────────────────────────────────────────────────────
 import initializeRoute from './escrows/initialize.route'
-import fundRoute from './escrows/fund.route'
-import approveMilestoneRoute from './escrows/approve-milestone.route'
-import releaseFundsRoute from './escrows/release-funds.route'
-import disputeRoute from './escrows/dispute.route'
-import resolveDisputeRoute from './escrows/resolve-dispute.route'
+import confirmTransactionRoute from './escrows/confirm-transaction.route'
 
+import healthRoutes from './health.route'
 import authRoutes from './auth'
-import apartmentRoutes from './apartments/list.route'
+import apartmentRoutes from './apartments'
 import bidRequestsRoute from './bid-requests'
 import reservationsRoute from './reservations'
-import hotelConversationsRoute from './hotel/conversations/send.route'
 import mppInternalRoute from './mpp-internal.route'
+import escrowClaimsRoute from './escrow-claims'
+import v1BookingsRoute from './v1/bookings'
+import v1PropertiesRoute from './v1/properties'
 
 const router = express.Router()
 
-// ── Service-to-service auth for internal callers (hotel conversations) ────────
-function verifyInternalSecret(req: Request, res: Response, next: NextFunction) {
-  const token  = req.headers['x-internal-secret'] as string | undefined
-  const secret = process.env.INTERNAL_SERVICE_SECRET
-
-  if (!secret) {
-    console.error('[internal-auth] INTERNAL_SERVICE_SECRET not set')
-    return res.status(500).json({ error: 'Internal secret not configured' })
-  }
-
-  if (!token) {
-    return res.status(401).json({ error: 'Missing x-internal-secret header' })
-  }
-
-  const expected = Buffer.from(secret)
-  const received = Buffer.from(token)
-
-  if (
-    expected.length !== received.length ||
-    !crypto.timingSafeEqual(expected, received)
-  ) {
-    return res.status(401).json({ error: 'Invalid internal secret' })
-  }
-
-  next()
-}
-
-// ── 1. Health check (public) ──────────────────────────────────────────────────
-router.get('/health', (_req: Request, res: Response) => {
-  res.status(200).json({ status: 'ok' })
-})
+// ── 1. Dependency readiness check (public) ────────────────────────────────────
+router.use(healthRoutes)
 
 // ── MPP signed internal data lookups ─────────────────────────────────────────
 router.use('/internal/mpp', mppInternalRoute)
 
-// ── 2. Escrows / x402 booking entrypoint & TrustlessWork callbacks ──────────────
+// ── 2. Escrows / x402 booking entrypoint ──────────────────────────────────────
 router.use(initializeRoute)
-router.use('/api/escrows', verifyTrustlessWorkSignature as RequestHandler)
-router.use(fundRoute)
-router.use(approveMilestoneRoute)
-router.use(releaseFundsRoute)
-router.use(disputeRoute)
-router.use(resolveDisputeRoute)
 
-// ── 3. Hotel conversations (service-to-service auth) ─────────────────────────
-router.use('/api/hotel', verifyInternalSecret as RequestHandler)
-router.use(hotelConversationsRoute)
+// ── 3. Optional-session agent discovery routes ────────────────────────────────
+router.use('/api/v1/properties', v1PropertiesRoute)
+
+// Apartment reads are optionally x402-paid; writes enforce auth in their router.
+router.use('/api/apartments', publicRateLimit, apartmentRoutes)
 
 // ── 4. Authenticated routes (Firebase auth required) ──────────────────────────
-router.use('/api/apartments', apartmentRoutes)
-router.use('/api', authMiddleware as unknown as RequestHandler)
+router.use('/api', apiRouteIpRateLimit, authMiddleware as unknown as RequestHandler, apiRateLimit)
+router.use('/api/auth', authRateLimit)
 router.use('/api/auth',         authRoutes)
 router.use('/api/bid-requests', bidRequestsRoute)
 router.use('/api/reservations', reservationsRoute)
+router.use('/api/escrow-claims', escrowClaimsRoute)
+router.use('/api/v1/bookings', v1BookingsRoute)
+router.use(confirmTransactionRoute)
 
 export default router

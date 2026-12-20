@@ -2,37 +2,21 @@
 -- Canonical source: dApp-SafeTrust/infra/hasura/seeds/safetrust/02_apartments_seed.sql
 -- Owner lookup uses firebase_uid for stable cross-seed references
 
--- Idempotency: remove child records and demo apartments before reinserting
-DELETE FROM public.apartment_images
-WHERE apartment_id IN (
-    SELECT id FROM public.apartments
-    WHERE owner_id IN (
-        SELECT id FROM public.users
-        WHERE firebase_uid IN ('demo-tenant-uid-001', 'demo-owner-uid-002')
-    )
-);
-
-DELETE FROM public.reservations
-WHERE apartment_id IN (
-    SELECT id FROM public.apartments
-    WHERE owner_id IN (
-        SELECT id FROM public.users
-        WHERE firebase_uid IN ('demo-tenant-uid-001', 'demo-owner-uid-002')
-    )
-);
-
-DELETE FROM public.apartments
-WHERE owner_id IN (
-    SELECT id FROM public.users
-    WHERE firebase_uid IN ('demo-tenant-uid-001', 'demo-owner-uid-002')
-);
+-- Idempotency: upsert the demo apartments by id. They are not deleted and
+-- reinserted because safetrust.reservations references apartments with
+-- ON DELETE RESTRICT, so a delete fails once the reservations seed has run
+-- (any bin/start without --reset). Upserting keeps dependent reservations,
+-- conversations and escrows intact while refreshing the apartment values.
 
 -- Apartment 1
-INSERT INTO public.apartments (
+INSERT INTO safetrust.apartments (
     id,
     owner_id,
     name,
     description,
+    bedrooms,
+    bathrooms,
+    max_guests,
     price,
     warranty_deposit,
     coordinates,
@@ -46,6 +30,9 @@ SELECT
     u.id,
     'Moderno Apartamento en San José Centro',
     'Apartamento renovado con acabados de lujo, 2 habitaciones, 2 baños',
+    2,
+    2,
+    4,
     1200.00,
     2400.00,
     point(-84.0807, 9.9282),
@@ -53,15 +40,31 @@ SELECT
     true,
     NOW() - INTERVAL '2 months',
     NOW() + INTERVAL '10 months'
-FROM public.users u WHERE u.firebase_uid = 'demo-owner-uid-002'
-ON CONFLICT (id) DO NOTHING;
+FROM safetrust.users u WHERE u.firebase_uid = 'demo-owner-uid-002'
+ON CONFLICT (id) DO UPDATE SET
+    owner_id         = EXCLUDED.owner_id,
+    name             = EXCLUDED.name,
+    description      = EXCLUDED.description,
+    bedrooms         = EXCLUDED.bedrooms,
+    bathrooms        = EXCLUDED.bathrooms,
+    max_guests       = EXCLUDED.max_guests,
+    price            = EXCLUDED.price,
+    warranty_deposit = EXCLUDED.warranty_deposit,
+    coordinates      = EXCLUDED.coordinates,
+    address          = EXCLUDED.address,
+    is_available     = EXCLUDED.is_available,
+    available_from   = EXCLUDED.available_from,
+    available_until  = EXCLUDED.available_until;
 
 -- Apartment 2
-INSERT INTO public.apartments (
+INSERT INTO safetrust.apartments (
     id,
     owner_id,
     name,
     description,
+    bedrooms,
+    bathrooms,
+    max_guests,
     price,
     warranty_deposit,
     coordinates,
@@ -75,6 +78,9 @@ SELECT
     u.id,
     'Suite Ejecutiva Sabana Norte',
     'Suite perfecta para ejecutivos, amueblada, con gimnasio y piscina',
+    1,
+    1,
+    2,
     950.00,
     1900.00,
     point(-84.0907, 9.9382),
@@ -82,5 +88,18 @@ SELECT
     true,
     NOW() - INTERVAL '1 month',
     NOW() + INTERVAL '12 months'
-FROM public.users u WHERE u.firebase_uid = 'demo-owner-uid-002'
-ON CONFLICT (id) DO NOTHING;
+FROM safetrust.users u WHERE u.firebase_uid = 'demo-owner-uid-002'
+ON CONFLICT (id) DO UPDATE SET
+    owner_id         = EXCLUDED.owner_id,
+    name             = EXCLUDED.name,
+    description      = EXCLUDED.description,
+    bedrooms         = EXCLUDED.bedrooms,
+    bathrooms        = EXCLUDED.bathrooms,
+    max_guests       = EXCLUDED.max_guests,
+    price            = EXCLUDED.price,
+    warranty_deposit = EXCLUDED.warranty_deposit,
+    coordinates      = EXCLUDED.coordinates,
+    address          = EXCLUDED.address,
+    is_available     = EXCLUDED.is_available,
+    available_from   = EXCLUDED.available_from,
+    available_until  = EXCLUDED.available_until;

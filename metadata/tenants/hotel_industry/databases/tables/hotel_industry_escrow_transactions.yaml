@@ -1,3 +1,4 @@
+# Readable by the guest who booked and by members of the booked hotel.
 table:
   name: escrow_transactions
   schema: hotel_industry
@@ -5,3 +6,43 @@ object_relationships:
   - name: reservation
     using:
       foreign_key_constraint_on: reservation_id
+array_relationships:
+  - name: users
+    using:
+      foreign_key_constraint_on:
+        table:
+          schema: hotel_industry
+          name: escrow_transaction_users
+        column: escrow_transaction_id
+select_permissions:
+  - role: guest
+    permission:
+      columns:
+        - id
+        - reservation_id
+        - contract_id
+        - escrow_status
+        - type
+        - created_at
+      filter:
+        reservation:
+          guest:
+            firebase_uid:
+              _eq: X-Hasura-Firebase-Uid
+  - role: host
+    permission:
+      columns:
+        - id
+        - reservation_id
+        - contract_id
+        - escrow_status
+        - type
+        - created_at
+      filter:
+        reservation:
+          room:
+            hotel:
+              members:
+                user:
+                  firebase_uid:
+                    _eq: X-Hasura-Firebase-Uid

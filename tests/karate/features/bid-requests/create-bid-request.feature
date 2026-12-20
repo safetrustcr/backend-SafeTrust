@@ -22,9 +22,9 @@ Feature: POST /api/bid-requests
     When method POST
     Then status 201
     And match response.bid.current_status == 'PENDING'
-    And match response.bid.tenant_id == 'tenant-456'
+    And match response.bid.bidder_id == 'tenant-456'
     
-    * def count = db.query("SELECT COUNT(*) FROM bid_requests WHERE apartment_id = '00000000-0000-0000-0000-000000000001' AND tenant_id = 'tenant-456'")
+    * def count = db.query("SELECT COUNT(*) FROM bid_requests WHERE apartment_id = '00000000-0000-0000-0000-000000000001' AND bidder_id = 'tenant-456'")
     And match count[0].count == '1'
 
   Scenario: Duplicate pending bid → 409
@@ -65,7 +65,8 @@ Feature: POST /api/bid-requests
     And request { "proposed_price": 1000 }
     When method POST
     Then status 400
-    And match response.error == 'Missing required fields'
+    And match response.error == 'validation_failed'
+    And match response.fields == '#object'
 
   Scenario: Non-UUID apartmentId → 400
     Given path '/api/bid-requests'
@@ -81,7 +82,8 @@ Feature: POST /api/bid-requests
     """
     When method POST
     Then status 400
-    And match response.error == 'apartmentId must be a valid UUID'
+    And match response.error == 'validation_failed'
+    And match response.fields.apartmentId == '#string'
 
   Scenario: Boolean proposedPrice → 400
     Given path '/api/bid-requests'
@@ -97,7 +99,8 @@ Feature: POST /api/bid-requests
     """
     When method POST
     Then status 400
-    And match response.error == 'proposedPrice must be a positive number'
+    And match response.error == 'validation_failed'
+    And match response.fields == '#object'
 
   Scenario: No token → 401
     Given path '/api/bid-requests'

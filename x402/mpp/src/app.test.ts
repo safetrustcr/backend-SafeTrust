@@ -108,4 +108,25 @@ describe('MPP paid apartment services', () => {
     expect(response.body).toEqual({ apartments: [{ id: 'apt-1' }] })
     expect(order).toEqual(['lookup', 'charge'])
   })
+
+  it.each([
+    ['/API/APARTMENTS?limit=1', 'http://webhook:3000/internal/mpp/apartments?limit=1'],
+    ['/API/APARTMENTS/apt-1', 'http://webhook:3000/internal/mpp/apartments/apt-1'],
+  ])('rewrites Express case-insensitive path %s for the internal lookup', async (path, expectedUrl) => {
+    const fetcher = vi.fn(async () => Response.json({ data: true }))
+    const charge: ChargeRequest = vi.fn(async () => ({
+      status: 200,
+      withReceipt: (response: globalThis.Response) => response,
+    }))
+
+    const response = await request(createApp({ config, charge, fetcher }))
+      .get(path)
+      .set('Authorization', 'Payment opaque-credential')
+
+    expect(response.status).toBe(200)
+    expect(fetcher).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({ method: 'GET' }),
+    )
+  })
 })

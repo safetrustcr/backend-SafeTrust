@@ -38,7 +38,7 @@ export function verifyMppInternalSignature(
     return
   }
 
-  const secret = process.env.MPP_INTERNAL_SECRET
+  const secret = process.env.MPP_INTERNAL_SECRET?.trim()
   if (!isConfiguredSecret(secret)) {
     console.error('[mpp-internal-auth] MPP_INTERNAL_SECRET is missing or invalid')
     res.status(503).json({ error: 'Internal payment service is not configured' })

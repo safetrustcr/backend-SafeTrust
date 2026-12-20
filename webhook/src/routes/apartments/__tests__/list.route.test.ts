@@ -1,10 +1,15 @@
 jest.mock('../../../middleware/auth.middleware', () => ({
   authMiddleware: (_req: unknown, _res: unknown, next: (error?: Error) => void) => next(),
+  optionalAuthMiddleware: (_req: unknown, _res: unknown, next: (error?: Error) => void) => next(),
 }))
 
 import express from 'express'
 import request from 'supertest'
-import apartmentRoutes from '../list.route'
+import type { Response } from 'express'
+import {
+  setPropertyPaymentMiddleware,
+} from '../../../middleware/x402-unless-authenticated'
+import apartmentRoutes from '../index'
 
 describe('apartment data x402 gate', () => {
   const previousEnabled = process.env.X402_ENABLED
@@ -12,6 +17,7 @@ describe('apartment data x402 gate', () => {
   const previousWallet = process.env.SAFETRUST_PLATFORM_WALLET
 
   afterAll(() => {
+    setPropertyPaymentMiddleware(null, 'GET /')
     if (previousEnabled === undefined) delete process.env.X402_ENABLED
     else process.env.X402_ENABLED = previousEnabled
     if (previousNetwork === undefined) delete process.env.STELLAR_NETWORK
@@ -20,18 +26,35 @@ describe('apartment data x402 gate', () => {
     else process.env.SAFETRUST_PLATFORM_WALLET = previousWallet
   })
 
-  it('offers the apartment listing for 0.005 USDC when x402 is enabled', async () => {
+  it('passes validated listing reads to x402 when enabled', async () => {
     process.env.X402_ENABLED = 'true'
-    process.env.STELLAR_NETWORK = 'testnet'
-    process.env.SAFETRUST_PLATFORM_WALLET = ''
+    const paymentMiddleware = jest.fn((_req: unknown, res: Response) =>
+      res.status(402).json({ error: 'Payment Required' })
+    )
+    setPropertyPaymentMiddleware(paymentMiddleware, 'GET /')
 
     const app = express()
-    app.use(apartmentRoutes)
+    app.use('/api/apartments', apartmentRoutes)
     const response = await request(app)
-      .get('/')
-      .set('x-payment-protocol', 'x402')
+      .get('/api/apartments')
 
     expect(response.status).toBe(402)
-    expect(response.body.accepts[0].max_amount_usdc).toBe(0.005)
+    expect(paymentMiddleware).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates listing filters before reaching x402 payment handling', async () => {
+    process.env.X402_ENABLED = 'true'
+    const paymentMiddleware = jest.fn((_req: unknown, res: Response) =>
+      res.status(402).json({ error: 'Payment Required' })
+    )
+    setPropertyPaymentMiddleware(paymentMiddleware, 'GET /')
+
+    const app = express()
+    app.use('/api/apartments', apartmentRoutes)
+    const response = await request(app)
+      .get('/api/apartments?minPrice=bad')
+
+    expect(response.status).toBe(400)
+    expect(paymentMiddleware).not.toHaveBeenCalled()
   })
 })

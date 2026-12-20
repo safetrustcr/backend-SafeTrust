@@ -2,14 +2,20 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "commonjs",
-    "lib": ["ES2022"],
+    "lib": [
+      "ES2022"
+    ],
+    "paths": {
+      "@x402/core/server": ["./node_modules/@x402/core/dist/cjs/server"],
+      "@x402/core/types": ["./node_modules/@x402/core/dist/cjs/types"],
+      "@x402/stellar/exact/server": ["./node_modules/@x402/stellar/dist/cjs/exact/server"],
+      "@x402/express": ["./node_modules/@x402/express/dist/cjs"]
+    },
     "outDir": "./dist",
     "rootDir": "./src",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "allowJs": true,
-    "checkJs": false,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "declaration": true,
@@ -19,6 +25,12 @@
   "ts-node": {
     "files": true
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "include": [
+    "src/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/**/__tests__/**"
+  ]
 }

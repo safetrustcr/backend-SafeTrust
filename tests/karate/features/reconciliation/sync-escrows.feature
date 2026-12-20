@@ -4,7 +4,7 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
   # Integration tests for the reconciliation endpoint.
   #
   # The webhook service must be running and connected to the test database.
-  # Seed data (at least one row in public.trustless_work_escrows) must be
+  # Seed data (at least one row in safetrust.trustless_work_escrows) must be
   # present for the "happy path" scenario.
   #
   # The TrustlessWork indexer is called live; if unavailable the service
@@ -14,8 +14,10 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
   Background:
     * url webhookUrl
     # No Firebase auth — this route is server-to-server (Hasura cron trigger).
-    # The shared secret is optional; leave the header absent for dev/test.
-    * configure headers = { 'Content-Type': 'application/json' }
+    # The shared secret comes from karate-config.js (TEST_EVENT_SECRET in the
+    # test stack, default test-event-secret) and must match the webhook's
+    # HASURA_EVENT_SECRET; the guard rejects any call without it.
+    * configure headers = { 'Content-Type': 'application/json', 'x-hasura-event-secret': '#(eventSecret)' }
 
   # ───────────────────────────────────────────────────────────────────────────
   # Scenario 1: Happy path — endpoint responds 200 with correct JSON shape
@@ -25,18 +27,18 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
     When method POST
     Then status 200
     And match response.success == true
-    And match response.totalEscrows == '#number'
-    And match response.chunks == '#number'
-    And match response.updated == '#number'
-    And match response.unchanged == '#number'
-    And match response.skipped == '#number'
-    And match response.staleCount == '#number'
-    And match response.staleContractIds == '#[]'
-    And match response.errors == '#number'
-    And match response.sorobanEnabled == false
-    And match response.sorobanDrift == 0
-    And match response.sorobanCorrected == 0
-    And match response.durationMs == '#number'
+    And match response.data.totalEscrows == '#number'
+    And match response.data.chunks == '#number'
+    And match response.data.updated == '#number'
+    And match response.data.unchanged == '#number'
+    And match response.data.skipped == '#number'
+    And match response.data.staleCount == '#number'
+    And match response.data.staleContractIds == '#[]'
+    And match response.data.errors == '#number'
+    And match response.data.durationMs == '#number'
+    # The Soroban drift check was removed with the soroban-reconciler crate.
+    And match response.data.sorobanEnabled == '#notpresent'
+    And match response.data.sorobanDrift == '#notpresent'
 
   # ───────────────────────────────────────────────────────────────────────────
   # Scenario 2: Idempotency — calling twice returns updated: 0 on the second call
@@ -51,7 +53,7 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
     Given path '/reconciliation/sync-escrows'
     When method POST
     Then status 200
-    And match response.updated == 0
+    And match response.data.updated == 0
 
   # ───────────────────────────────────────────────────────────────────────────
   # Scenario 3: Wrong method — GET is not registered
@@ -62,19 +64,28 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
     Then status 404
 
   # ───────────────────────────────────────────────────────────────────────────
-  # Scenario 4: Secret guard — when HASURA_EVENT_SECRET is set, wrong secret
-  #             returns 401  (only meaningful if the server has a secret set)
+  # Scenario 4: Secret guard — wrong secret returns 401
   # ───────────────────────────────────────────────────────────────────────────
-  Scenario: Wrong event secret returns 401 when guard is active
+  Scenario: Wrong event secret returns 401
     Given path '/reconciliation/sync-escrows'
     And header x-hasura-event-secret = 'wrong-secret-value'
     When method POST
-    # If HASURA_EVENT_SECRET is NOT set in the server env the guard is
-    # disabled and the response will be 200 — both are acceptable in dev.
-    Then assert responseStatus == 200 || responseStatus == 401
+    Then status 401
+    And match response.error == 'Unauthorized: invalid event secret'
 
   # ───────────────────────────────────────────────────────────────────────────
-  # Scenario 5: No-escrows path — empty table returns 200 with zero counts
+  # Scenario 5: Secret guard — missing secret header returns 401
+  # ───────────────────────────────────────────────────────────────────────────
+  Scenario: Missing event secret returns 401
+    Given path '/reconciliation/sync-escrows'
+    # Drop the Background secret header for this call only.
+    * configure headers = { 'Content-Type': 'application/json' }
+    When method POST
+    Then status 401
+    And match response.error == 'Unauthorized: invalid event secret'
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Scenario 6: No-escrows path — empty table returns 200 with zero counts
   #             (run this only if you can guarantee an empty table in CI)
   # ───────────────────────────────────────────────────────────────────────────
   @ignore
@@ -83,7 +94,7 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
     When method POST
     Then status 200
     And match response.success == true
-    And match response.totalEscrows == 0
-    And match response.updated == 0
-    And match response.staleCount == 0
-    And match response.staleContractIds == []
+    And match response.data.totalEscrows == 0
+    And match response.data.updated == 0
+    And match response.data.staleCount == 0
+    And match response.data.staleContractIds == []

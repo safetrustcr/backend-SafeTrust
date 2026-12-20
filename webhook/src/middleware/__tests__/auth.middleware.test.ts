@@ -1,6 +1,6 @@
-import { authMiddleware } from '../auth.middleware'
+import { authMiddleware, resolveSessionTenantId } from '../auth.middleware'
 import { getAuth } from 'firebase-admin/auth'
-import db from '../../services/db'
+import db from '../../db/pool'
 
 // Mock firebase-admin/auth
 jest.mock('firebase-admin/auth', () => ({
@@ -8,7 +8,7 @@ jest.mock('firebase-admin/auth', () => ({
 }))
 
 // Mock the db module so tests never hit a real Postgres connection.
-jest.mock('../../services/db', () => ({
+jest.mock('../../db/pool', () => ({
   query: jest.fn(),
 }))
 
@@ -54,6 +54,20 @@ describe('authMiddleware', () => {
     expect(next).not.toHaveBeenCalled()
   })
 
+  it('should return 401 when Firebase reports a revoked ID token', async () => {
+    req.headers['authorization'] = 'Bearer revoked-token'
+    const verifyIdToken = jest.fn().mockRejectedValue(
+      Object.assign(new Error('Token has been revoked'), { code: 'auth/id-token-revoked' })
+    )
+    ;(getAuth as jest.Mock).mockReturnValue({ verifyIdToken })
+
+    await authMiddleware(req, res, next)
+
+    expect(verifyIdToken).toHaveBeenCalledWith('revoked-token', true)
+    expect(res.status).toHaveBeenCalledWith(401)
+    expect(next).not.toHaveBeenCalled()
+  })
+
   it('should call next() and attach user with roles from user_roles if token is valid', async () => {
     const mockUser = { uid: '123', email: 'test@example.com', name: 'Test User' }
     req.headers['authorization'] = 'Bearer valid-token'
@@ -70,7 +84,65 @@ describe('authMiddleware', () => {
       roles: ['host'],
       role: 'host',
     })
+    expect(req.context).toEqual({
+      uid: mockUser.uid,
+      tenantId: 'safetrust',
+      roles: ['host'],
+      email: mockUser.email,
+    })
     expect(next).toHaveBeenCalled()
+    expect(res.status).not.toHaveBeenCalled()
+  })
+
+
+  it('exposes agent actor and wallet only from verified token claims', async () => {
+    req.headers['authorization'] = 'Bearer agent-token'
+    ;(getAuth as jest.Mock).mockReturnValue({
+      verifyIdToken: jest.fn().mockResolvedValue({
+        uid: 'agent-user',
+        actor: 'agent',
+        wallet: 'GAGENTWALLET',
+      }),
+    })
+
+    await authMiddleware(req, res, next)
+
+    expect(req.context).toMatchObject({
+      uid: 'agent-user',
+      actor: 'agent',
+      agentWallet: 'GAGENTWALLET',
+    })
+    expect(next).toHaveBeenCalled()
+  })
+
+  it('does not treat a wallet claim as an agent session without the verified actor claim', async () => {
+    req.headers['authorization'] = 'Bearer user-token'
+    ;(getAuth as jest.Mock).mockReturnValue({
+      verifyIdToken: jest.fn().mockResolvedValue({
+        uid: 'regular-user',
+        wallet: 'GSHOULDNOTBEAGENT',
+      }),
+    })
+
+    await authMiddleware(req, res, next)
+
+    expect(req.context).toMatchObject({ actor: 'user' })
+    expect(req.context.agentWallet).toBeUndefined()
+  })
+
+  it('should immediately call next() and not re-authenticate when req.context is already present', async () => {
+    req.context = {
+      uid: 'already-authenticated-user',
+      tenantId: 'safetrust',
+      roles: ['admin'],
+      email: 'admin@example.com',
+    }
+
+    await authMiddleware(req, res, next)
+
+    expect(next).toHaveBeenCalled()
+    expect(getAuth).not.toHaveBeenCalled()
+    expect(db.query).not.toHaveBeenCalled()
     expect(res.status).not.toHaveBeenCalled()
   })
 
@@ -99,6 +171,67 @@ describe('authMiddleware', () => {
     await authMiddleware(req, res, next)
     expect(req.user).toMatchObject({ roles: ['guest'], role: 'guest' })
     expect(next).toHaveBeenCalled()
+  })
+
+  describe('session tenant', () => {
+    function verifyAs(token: Record<string, unknown>) {
+      req.headers['authorization'] = 'Bearer valid-token'
+      ;(getAuth as jest.Mock).mockReturnValue({
+        verifyIdToken: jest.fn().mockResolvedValue(token),
+      })
+    }
+
+    it('takes the tenant from the verified Hasura claims', async () => {
+      verifyAs({
+        uid: '123',
+        'https://hasura.io/jwt/claims': { 'x-hasura-tenant-id': 'hotel_industry' },
+      })
+
+      await authMiddleware(req, res, next)
+      expect(req.context.tenantId).toBe('hotel_industry')
+      expect(next).toHaveBeenCalled()
+    })
+
+    it('uses the platform tenant when the token has no tenant claim', async () => {
+      verifyAs({ uid: '123' })
+
+      await authMiddleware(req, res, next)
+      expect(req.context.tenantId).toBe('safetrust')
+      expect(next).toHaveBeenCalled()
+    })
+
+    it('rejects an x-tenant-id header that names another tenant', async () => {
+      verifyAs({ uid: '123' })
+      req.headers['x-tenant-id'] = 'hotel_industry'
+
+      await authMiddleware(req, res, next)
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(req.context).toBeUndefined()
+      expect(next).not.toHaveBeenCalled()
+    })
+
+    it('accepts an x-tenant-id header that matches the session tenant', async () => {
+      verifyAs({ uid: '123', tenant_id: 'hotel_industry' })
+      req.headers['x-tenant-id'] = 'hotel_industry'
+
+      await authMiddleware(req, res, next)
+      expect(req.context.tenantId).toBe('hotel_industry')
+      expect(next).toHaveBeenCalled()
+    })
+
+    it('resolves claims in order: Hasura namespace, tenant_id, Firebase tenant', () => {
+      expect(resolveSessionTenantId({ firebase: { tenant: 'fb-tenant' } })).toBe('fb-tenant')
+      expect(
+        resolveSessionTenantId({ tenant_id: 'claim-tenant', firebase: { tenant: 'fb-tenant' } })
+      ).toBe('claim-tenant')
+      expect(
+        resolveSessionTenantId({
+          'https://hasura.io/jwt/claims': { 'x-hasura-tenant-id': 'hasura-tenant' },
+          tenant_id: 'claim-tenant',
+        })
+      ).toBe('hasura-tenant')
+      expect(resolveSessionTenantId({ tenant_id: '   ' })).toBe('safetrust')
+    })
   })
 
   describe('mock-token bypass', () => {
@@ -138,12 +271,12 @@ describe('authMiddleware', () => {
       expect(next).toHaveBeenCalled()
     })
 
-    it('should return 500 if mock-token is used outside the test environment', async () => {
+    it('should reject mock-token outside the test environment', async () => {
       process.env.NODE_ENV = 'production'
       req.headers['authorization'] = 'Bearer mock-token'
 
       await authMiddleware(req, res, next)
-      expect(res.status).toHaveBeenCalledWith(500)
+      expect(res.status).toHaveBeenCalledWith(401)
       expect(next).not.toHaveBeenCalled()
     })
   })

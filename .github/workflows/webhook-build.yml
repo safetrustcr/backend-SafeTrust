@@ -1,77 +1,166 @@
-# Builds the webhook Docker image and smoke-tests the Rust Neon addons
-# (stellar-utils + webhook-verifier) inside the container.
+# Builds the webhook Docker image and smoke-tests, inside the container, the
+# TypeScript modules that replaced the Rust addons (Stellar wallet checks, HMAC
+# verification, escrow transitions). x402 uses the official @x402 packages, so
+# the image carries no native addon.
 #
-# This is the verification that requires Docker (alpine musl toolchain +
-# cargo build), so it runs for free on GitHub runners instead of locally.
-# A failing build or a broken addon will show up directly on the PR.
+# This is the verification that requires Docker (the node bookworm-slim
+# image), so it runs for free on GitHub runners instead of locally.
+# A failing build or a broken module will show up directly on the PR.
 name: webhook build
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 on:
   push:
     paths:
-      - 'webhook/**'
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
+      - 'webhook/src/**'
+      - 'webhook/tests/**'
+      - 'webhook/tsconfig*.json'
+      - 'webhook/package*.json'
+      - 'webhook/Dockerfile'
+      - 'package.json'
+      - 'scripts/**'
+      - 'tests/karate/**'
       - '.github/workflows/webhook-build.yml'
   pull_request:
     paths:
-      - 'webhook/**'
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
+      - 'webhook/src/**'
+      - 'webhook/tests/**'
+      - 'webhook/tsconfig*.json'
+      - 'webhook/package*.json'
+      - 'webhook/Dockerfile'
+      - 'package.json'
+      - 'scripts/**'
+      - 'tests/karate/**'
       - '.github/workflows/webhook-build.yml'
+
+permissions:
+  contents: read
 
 jobs:
   docker-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Injected from the repository secret store at run time. Never commit a
+      # value and never pass it as a Docker build arg, which would bake it into
+      # the image.
+      HASURA_ADMIN_SECRET: ${{ secrets.HASURA_ADMIN_SECRET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build webhook image
         run: docker build -t safetrust-webhook:verify -f webhook/Dockerfile .
 
-      - name: Smoke-test native addons inside the image
+      # Runs the compiled dist/ modules with the production node_modules, so it
+      # also proves Node 24 can require() the ESM-only dependencies of
+      # @stellar/stellar-sdk (Jest transpiles those, the runtime does not).
+      - name: Smoke-test the image's TypeScript replacements
         run: |
-          docker run --rm safetrust-webhook:verify node -e "
-            const stellar = require('/app/crates/stellar-utils');
-            const verifier = require('/app/crates/webhook-verifier');
-            const escrow = require('/app/crates/escrow-state-machine');
-            const good = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57';
-            const checks = [
-              stellar.validateStellarAddress(good) === true,
-              stellar.validateStellarAddress('not-a-stellar-address') === false,
-              stellar.validateStellarAddress('GDQERENWDDSQZS7R7WQZKGESDRXL525W65XHIVZO4QPQCHRILIUQ2J7Z') === false,
-              Object.keys(stellar).sort().join(',') === 'validateStellarAddress,verifyStellarEd25519',
-              typeof verifier.verifyHmacSignature === 'function',
-              typeof verifier.validateStellarAddress === 'function',
-              typeof escrow.validateTransition === 'function',
-              typeof escrow.getValidPriorStates === 'function',
-              typeof escrow.getTransitionTable === 'function',
-              escrow.validateTransition('created', 'funded', 'escrow.funded') === true,
-              escrow.validateTransition('completed', 'created', 'escrow.initialized') === false,
-              escrow.getValidPriorStates('funded', 'escrow.funded') === '[\"created\",\"pending_funding\"]',
-              (() => { try { escrow.getValidPriorStates('completed', 'dispute.raised'); return false; } catch (e) { return /No valid prior states/.test(e.message); } })()
-            ];
-            if (checks.includes(false)) {
-              console.error('addon smoke test FAILED:', checks);
-              process.exit(1);
-            }
-            console.log('addon smoke test OK - exports and validation behave as expected');
-          "
+          docker run --rm -i -w /app/webhook safetrust-webhook:verify node - <<'EOF'
+          const fs = require('node:fs');
+          const wallet = require('./dist/lib/stellar-wallet');
+          const escrow = require('./dist/lib/escrow-transitions');
+          const good = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57';
+          // ed25519 signature of 'Hello, SafeTrust!' by seed [7u8; 32], from the former Rust crate.
+          const sig = '1eea5b08a29d119057e2b1ef77e0e9f95f0876664d0e42062788fdc1f5a9a682ca1a74fd425bd780f5058dd0f6f7a12362136505fb8f2ae8fecdd4306148560e';
+          const checks = {
+            noNativeAddons: !fs.existsSync('/app/crates'),
+            validAddress: wallet.isStellarAccountAddress(good) === true,
+            badChecksum: wallet.isStellarAccountAddress('GDQERENWDDSQZS7R7WQZKGESDRXL525W65XHIVZO4QPQCHRILIUQ2J7Z') === false,
+            signature: wallet.verifyStellarEd25519('Hello, SafeTrust!', sig, good) === true,
+            tampered: wallet.verifyStellarEd25519('Hello, SafeTrust?', sig, good) === false,
+            legalTransition: escrow.validateTransition('created', 'funded', 'escrow.funded') === true,
+            illegalTransition: escrow.validateTransition('completed', 'created', 'escrow.initialized') === false,
+            priorStates: JSON.stringify(escrow.getValidPriorStates('funded', 'escrow.funded')) === '["created","pending_funding"]',
+            noPriorStates: (() => {
+              try { escrow.getValidPriorStates('completed', 'dispute.raised'); return false; }
+              catch (e) { return /No valid prior states/.test(e.message); }
+            })(),
+          };
+          const failed = Object.keys(checks).filter((name) => !checks[name]);
+          if (failed.length > 0) {
+            console.error('image smoke test FAILED:', failed);
+            process.exit(1);
+          }
+          console.log('image smoke test OK:', Object.keys(checks).join(', '));
+          EOF
 
-  cargo-test:
+  webhook-checks:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: webhook/package-lock.json
 
-      - name: Run workspace unit tests
-        run: cargo test --workspace
-        working-directory: crates
+      - name: Install webhook dependencies
+        run: npm ci --ignore-scripts --prefix webhook
+
+      - name: Type-check webhook, scripts and tests
+        run: npm --prefix webhook run type-check
+
+      - name: Run reconciliation and ported-crate tests
+        working-directory: webhook
+        run: >-
+          npx jest --runInBand --runTestsByPath
+          src/lib/__tests__/reconciliation.test.ts
+          src/lib/source-adapters/__tests__/tw.adapter.test.ts
+          src/lib/source-adapters/__tests__/tw-indexer.normalize.test.ts
+          src/repositories/__tests__/reconciliation.repository.test.ts
+          src/services/__tests__/reconciliation.service.test.ts
+          src/routes/reconciliation/__tests__/sync-escrows.handler.test.ts
+          src/lib/__tests__/escrow-state-machine.test.ts
+          src/lib/__tests__/stellar-wallet.test.ts
+
+  # TypeScript gate for the webhook service: `npm run type-check` plus the Jest
+  # suite. Both steps fail the build on any type error or test failure.
+  #
+  # This unit-test job runs without a database; the separately gated repository
+  # integration tests run in the migrated PostgreSQL/Hasura stack in ci.yml.
+  #
+  # No Neon addon remains, so the suite needs no Rust toolchain.
+  webhook-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: webhook/package-lock.json
+
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts
+        working-directory: webhook
+
+      - name: Build Karate JavaScript from TypeScript sources
+        run: npm run build:karate
+
+      - name: Verify Karate JavaScript was generated
+        run: |
+          test -f tests/karate/src/test/resources/karate-config.js
+          test -f tests/karate/src/test/resources/helpers/get-firebase-token.js
+
+      - name: Type-check
+        run: npm --prefix webhook run type-check
+
+      - name: Run Jest suite
+        run: npm --prefix webhook run test:ci

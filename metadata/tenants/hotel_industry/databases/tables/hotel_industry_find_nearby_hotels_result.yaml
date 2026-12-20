@@ -1,0 +1,45 @@
+# Return type of hotel_industry.find_nearby_hotels; holds no rows. Hasura lets a
+# role call the function only if the role can select from this table.
+table:
+  name: find_nearby_hotels_result
+  schema: hotel_industry
+select_permissions:
+  - role: anonymous
+    permission:
+      columns:
+        - id
+        - distance
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+      filter: {} # security-reviewed: public hotel listing fields
+  - role: guest
+    permission:
+      columns:
+        - id
+        - distance
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+      filter: {} # security-reviewed: public hotel listing fields
+  - role: host
+    permission:
+      columns:
+        - id
+        - distance
+        - name
+        - description
+        - address_line
+        - city
+        - neighborhood
+        - country_code
+        - coordinates
+      filter: {} # security-reviewed: public hotel listing fields
