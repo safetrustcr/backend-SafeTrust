@@ -18,6 +18,7 @@ import mppInternalRoute from './mpp-internal.route'
 import escrowClaimsRoute from './escrow-claims'
 import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
+import v1AgentRoute from './v1/agent'
 
 const router = express.Router()
 
@@ -44,6 +45,7 @@ router.use('/api/bid-requests', bidRequestsRoute)
 router.use('/api/reservations', reservationsRoute)
 router.use('/api/escrow-claims', escrowClaimsRoute)
 router.use('/api/v1/bookings', v1BookingsRoute)
+router.use('/api/v1/agent', v1AgentRoute)
 router.use(confirmTransactionRoute)
 
 export default router

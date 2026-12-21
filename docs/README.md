@@ -38,6 +38,7 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | Document | Description |
 |---|---|
 | [Agent Bookings API](api/agents/bookings.md) | x402 booking-fee settlement, Trustless Work deposit escrows, unsigned XDR signing, and idempotency for agent bookings |
+| [Agent Activity API](api/agents/activity.md) | User-only view of agent wallet, payments, session spending, and pending approvals |
 
 ### 📊 Analytics
 | Document | Description |

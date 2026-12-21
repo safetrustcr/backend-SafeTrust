@@ -116,6 +116,7 @@ const routes: RouteCase[] = [
   { method: 'GET', path: '/api/escrow-claims/escrow-id' },
   { method: 'POST', path: '/api/v1/bookings/hold', roles: ['guest'] },
   { method: 'DELETE', path: '/api/v1/bookings/hold/hold-id', roles: ['guest'] },
+  { method: 'GET', path: '/api/v1/agent/activity' },
 ]
 
 const app = express().use(express.json()).use(router)
