@@ -1,4 +1,4 @@
-- name: frontend-operations
+- name: frontend-safetrust-operations
   definition:
     queries:
       - name: MyApartments
@@ -110,6 +110,9 @@
               affected_rows
             }
           }
+- name: frontend-hotel_industry-operations
+  definition:
+    queries:
       - name: AnonymousHotelListings
         query: |
           query AnonymousHotelListings {

@@ -11,8 +11,8 @@ flowchart TD
     D --> E[Apply migrations\nhasura migrate apply × N tenants]
     E --> F[Deploy metadata\nsetup-tenant.sh × N tenants, in parallel]
     F --> G[Apply global GraphQL allowlist\nquery collections + allow list]
-    G --> R[Reload metadata\nhasura metadata reload]
-    R --> H[Register cron triggers\ncreate_cron_trigger\ncreate, replace if exists]
+    G --> MR[Reload metadata\nhasura metadata reload]
+    MR --> H[Register cron triggers\ncreate_cron_trigger\ncreate, replace if exists]
     H --> I[Apply seeds\nhasura seed apply × N tenants]
     I --> J[Health checks\nHasura · Postgres · webhook]
     J --> K([DEPLOYMENT SUMMARY\nlogs + JSON report])
