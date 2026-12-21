@@ -273,7 +273,62 @@ describe('x402-payment.middleware', () => {
         amountUsdc: 0.10,
         network: 'stellar:testnet',
         paymentHeader: 'x402 valid-b64-payload',
+        // No session on this request: a public paid call stays unattributed.
+        userId: null,
+        tenantId: null,
       })
+    })
+
+    const validEngine = () =>
+      setX402Engine({
+        validateX402Payment: jest.fn().mockReturnValue(
+          JSON.stringify({ is_valid: true, payer_address: 'GPAYER', amount_usdc: 0.10, network: 'stellar:testnet' })
+        ),
+      })
+
+    it('records the session user and tenant the fee is paid for (#941)', async () => {
+      validEngine()
+      req.context = { uid: 'guest-1', tenantId: 'safetrust', roles: [] }
+      req.headers['x-payment'] = 'proof'
+
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
+
+      expect(next).toHaveBeenCalled()
+      expect(req.x402).toMatchObject({ userId: 'guest-1', tenantId: 'safetrust' })
+    })
+
+    it('leaves a tenantless session user attributed with a null tenant', async () => {
+      validEngine()
+      req.context = { uid: 'guest-1', roles: [] }
+      req.headers['x-payment'] = 'proof'
+
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
+
+      expect(req.x402).toMatchObject({ userId: 'guest-1', tenantId: null })
+    })
+
+    it('does not attribute a fee to an empty uid', async () => {
+      validEngine()
+      req.context = { uid: '', tenantId: 'safetrust', roles: [] }
+      req.headers['x-payment'] = 'proof'
+
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
+
+      expect(req.x402).toMatchObject({ userId: null, tenantId: null })
+    })
+
+    it('attributes a recovered (already settled) proof to the session too', async () => {
+      setX402Engine({
+        validateX402Payment: jest.fn().mockReturnValue(JSON.stringify({ is_valid: false, invalid_reason: 'replayed' })),
+      })
+      req.context = { uid: 'guest-1', tenantId: 'safetrust', roles: [] }
+      req.headers['x-payment'] = 'proof'
+      const recover = jest.fn().mockResolvedValue({ payer: 'GPAYER', amountUsdc: 0.10, network: 'stellar:testnet' })
+
+      await requireX402Payment(0.10, { recoverSettledProof: recover })(req as Request, res as Response, next as NextFunction)
+
+      expect(next).toHaveBeenCalled()
+      expect(req.x402).toMatchObject({ paymentHeader: 'proof', userId: 'guest-1', tenantId: 'safetrust' })
     })
   })
 

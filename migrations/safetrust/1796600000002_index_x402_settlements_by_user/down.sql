@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS safetrust.idx_x402_settlements_user_id_created_at;

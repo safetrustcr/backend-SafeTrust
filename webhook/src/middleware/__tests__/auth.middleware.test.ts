@@ -89,6 +89,7 @@ describe('authMiddleware', () => {
       tenantId: 'safetrust',
       roles: ['host'],
       email: mockUser.email,
+      actor: 'user',
     })
     expect(next).toHaveBeenCalled()
     expect(res.status).not.toHaveBeenCalled()
