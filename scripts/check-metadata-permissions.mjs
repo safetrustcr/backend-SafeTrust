@@ -192,7 +192,9 @@ function topLevelKeys(lines) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.trim().length === 0 || indentOf(line) !== 0) continue;
-    const match = line.match(/^("[^"]*"|'[^']*'|[A-Za-z0-9_]+):(.*)$/);
+    // `update_permissions :` is valid YAML, so whitespace before the colon is
+    // part of the declaration and must not hide the key from the checker.
+    const match = line.match(/^("[^"]*"|'[^']*'|[A-Za-z0-9_]+)[ \t]*:(.*)$/);
     if (!match) continue;
     const block = [];
     for (let j = i + 1; j < lines.length; j += 1) {
@@ -216,8 +218,13 @@ function findTopLevel(lines, key) {
   return topLevelKeys(lines).find((entry) => entry.key === key) ?? null;
 }
 
-/** Lines nested one level under `index`, up to the next line at or above it. */
-function nestedLines(lines, index) {
+/**
+ * Lines nested one level under `index`, up to the next line at or above it.
+ * With `indentlessSequences`, a block sequence written at the parent's own
+ * indentation (`columns:` then `- id` on the next line) counts as nested too;
+ * YAML allows that form, and dropping it would read the list as empty.
+ */
+function nestedLines(lines, index, options = {}) {
   const base = indentOf(lines[index]);
   const nested = [];
   for (let i = index + 1; i < lines.length; i += 1) {
@@ -225,7 +232,18 @@ function nestedLines(lines, index) {
       nested.push(lines[i]);
       continue;
     }
-    if (indentOf(lines[i]) <= base) break;
+    const indent = indentOf(lines[i]);
+    if (indent <= base) {
+      if (
+        !options.indentlessSequences ||
+        indent !== base ||
+        !/^-\s/.test(lines[i].trim())
+      ) {
+        break;
+      }
+      nested.push(lines[i]);
+      continue;
+    }
     nested.push(lines[i]);
   }
   return nested;
@@ -296,6 +314,11 @@ function parseColumns(value, nested) {
     if (decoded.error) return { error: decoded.error };
     columns.push(decoded.value);
   }
+  if (columns.length === 0) {
+    // `columns:` with no readable items is null in YAML, not an empty
+    // allowlist; report it instead of letting every column look allowed.
+    return { error: "column list is block style but has no readable items" };
+  }
   return { columns };
 }
 
@@ -342,7 +365,7 @@ function selectPermissions(lines) {
       );
       const parsed = parseColumns(
         rawValue,
-        nestedLines(entry.lines, columnsIndex),
+        nestedLines(entry.lines, columnsIndex, { indentlessSequences: true }),
       );
       if (parsed.error) {
         columnsError = parsed.error;
@@ -436,7 +459,9 @@ function checkTenant(tenant) {
   }
 
   const included = readLines(indexPath)
-    .map((line) => line.match(/^-\s*"!include\s+(\S+)"\s*$/))
+    // A trailing comment (`- "!include missing.yaml" # table removed`) is valid
+    // YAML; without allowing it the entry is dropped and never validated.
+    .map((line) => line.match(/^-\s*"!include\s+([^"]+)"\s*(?:#.*)?$/))
     .filter(Boolean)
     .map((match) => match[1]);
 

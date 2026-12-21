@@ -110,7 +110,10 @@ Hasura's built-in `admin` role performs any operation on any table, and
 `metadata/deploy-tenant.sh` treats it as the full-access role, so an
 admin-secret request or an `admin`-role token can update `status`,
 `claim_token` or `attempts` and write bypasses the permission blocks above
-entirely. That is why the admin secret stays in the settlement service. The
+entirely. That is why the admin secret matters here: Hasura is the service that
+receives it (`docker-compose.yml`), and the settlement service does not use
+it at all, because it writes to the database through PostgreSQL directly.
+Do not configure the secret in the settlement service. The
 role is not granted by this change, but it is not out of reach either:
 `/sync-user` admits admin users, and `syncClaims` copies the caller's roles
 into `x-hasura-allowed-roles` and writes the claims to Firebase
@@ -130,8 +133,9 @@ column exists the guest filter goes through the hold.
 `scripts/check-metadata-permissions.mjs` in CI: a table file missing from
 `tables.yaml`, a write permission on a read-only table, a hidden column leaking
 into a guest select, or a guest filter that is not exactly
-`hold.user_id = X-Hasura-User-Id` fails the `Hasura Metadata Permissions` job
-before the Docker stack starts. The script reads the metadata files directly
+`hold.user_id = X-Hasura-User-Id` fails the `Hasura Metadata Permissions` job.
+That job is independent of the integration job, so it does not hold back
+Docker startup; it is a parallel signal, not a gate. The script reads the metadata files directly
 rather than through a YAML library, so it reports column lists and filters it
 cannot parse as failures instead of treating them as empty.
 
