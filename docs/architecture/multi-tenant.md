@@ -261,7 +261,7 @@ flowchart LR
 | Register sources | `pg_add_source` is called twice — once per tenant — each with its own `<TENANT>_DATABASE_URL` |
 | Apply migrations | `hasura migrate apply --database-name <tenant>` runs versioned SQL for each schema |
 | Deploy tenant metadata | `metadata/setup-tenant.sh <tenant>` tracks that tenant's table/function YAML in Hasura |
-| Apply global allowlist | `bin/start` applies the allowlist collections for the selected tenants once after their metadata is tracked |
+| Apply global allowlist | `bin/start` applies collections for all tenant sources retained in Hasura metadata once after the requested tenants are tracked |
 | Apply seeds | Seed SQL files run inside PostgreSQL transactions; both tenants run concurrently |
 
 Each seed file is wrapped in `BEGIN`/`COMMIT`. A failed file rolls back

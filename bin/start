@@ -510,7 +510,7 @@ deploy_metadata() {
 apply_graphql_allowlist() {
   echo "🔐 Applying global GraphQL query collection and allowlist..."
 
-  local all_collections all_allow_list managed_names tenant_names enabled_names collections allow_list current_metadata payload response=""
+  local all_collections all_allow_list managed_names requested_tenants available_tenants deployed_tenants enabled_names collections allow_list current_metadata payload response=""
   all_collections=$(yq -o=json e '.' metadata/base/query_collections.yaml) || {
     echo "❌ Failed to read metadata/base/query_collections.yaml" >&2
     return 1
@@ -519,47 +519,10 @@ apply_graphql_allowlist() {
     echo "❌ Failed to read metadata/base/allow_list.yaml" >&2
     return 1
   }
-  tenant_names=$(printf '%s\n' "${TENANTS[@]}" | jq -R . | jq -s .) || {
+  requested_tenants=$(printf '%s\n' "${TENANTS[@]}" | jq -R . | jq -s .) || {
     echo "❌ Failed to encode deployed tenant names" >&2
     return 1
   }
-  managed_names=$(jq -c '[.[].name] + ["frontend-operations"]' <<<"$all_collections") || {
-    echo "❌ Failed to read managed query collection names" >&2
-    return 1
-  }
-  enabled_names=$(jq -cn --argjson tenants "$tenant_names" \
-    '$tenants | map("frontend-" + . + "-operations")') || {
-    echo "❌ Failed to select query collections for deployed tenants" >&2
-    return 1
-  }
-  collections=$(jq -c --argjson names "$enabled_names" \
-    '[.[] | select(.name as $name | $names | index($name))]' <<<"$all_collections") || {
-    echo "❌ Failed to select query collections for deployed tenants" >&2
-    return 1
-  }
-  if ! jq -e --argjson tenants "$tenant_names" 'length == ($tenants | length)' <<<"$collections" >/dev/null; then
-    echo "❌ A managed query collection is missing for one or more deployed tenants" >&2
-    return 1
-  fi
-  allow_list=$(jq -c --argjson names "$enabled_names" \
-    '[.[] | select(.collection as $name | $names | index($name))]' <<<"$all_allow_list") || {
-    echo "❌ Failed to select allowlist entries for deployed tenants" >&2
-    return 1
-  }
-  if ! jq -e 'type == "array" and length > 0' <<<"$collections" >/dev/null; then
-    echo "❌ Query collection metadata for deployed tenants must be a non-empty array" >&2
-    return 1
-  fi
-  if ! jq -e 'type == "array" and length > 0' <<<"$allow_list" >/dev/null; then
-    echo "❌ Allowlist metadata for deployed tenants must be a non-empty array" >&2
-    return 1
-  fi
-  if ! jq -e -n --argjson collections "$collections" --argjson allow_list "$allow_list" \
-    '($collections | map(.name) | sort) == ($allow_list | map(.collection) | sort)' >/dev/null; then
-    echo "❌ Every deployed tenant query collection must have exactly one allowlist entry" >&2
-    return 1
-  fi
-
   current_metadata=$(curl -fsS --max-time 30 -X POST "${HASURA_ENDPOINT}/v1/metadata" \
     -H "X-Hasura-Admin-Secret: $HASURA_ADMIN_SECRET" \
     -H "Content-Type: application/json" \
@@ -567,6 +530,59 @@ apply_graphql_allowlist() {
     echo "❌ Failed to export current Hasura metadata" >&2
     return 1
   }
+  available_tenants=$(jq -c \
+    '[.[].name | select(. != "frontend-operations" and startswith("frontend-") and endswith("-operations")) | sub("^frontend-"; "") | sub("-operations$"; "")]' \
+    <<<"$all_collections") || {
+    echo "❌ Failed to determine tenant collections" >&2
+    return 1
+  }
+  deployed_tenants=$(jq -c --argjson exported "$current_metadata" --argjson available "$available_tenants" \
+    '($exported.metadata // $exported) as $metadata
+     | [$metadata.sources[]?.name | select(. as $tenant | $available | index($tenant) != null)] | unique') || {
+    echo "❌ Failed to identify deployed tenant sources in Hasura metadata" >&2
+    return 1
+  }
+  if ! jq -e -n --argjson requested "$requested_tenants" --argjson deployed "$deployed_tenants" \
+    'all($requested[]; . as $tenant | $deployed | index($tenant) != null)' >/dev/null; then
+    echo "❌ Hasura metadata is missing one or more sources requested for this run" >&2
+    return 1
+  fi
+  managed_names=$(jq -c '[.[].name] + ["frontend-operations"]' <<<"$all_collections") || {
+    echo "❌ Failed to read managed query collection names" >&2
+    return 1
+  }
+  enabled_names=$(jq -cn --argjson tenants "$deployed_tenants" \
+    '$tenants | map("frontend-" + . + "-operations")') || {
+    echo "❌ Failed to select query collections for deployed sources" >&2
+    return 1
+  }
+  collections=$(jq -c --argjson names "$enabled_names" \
+    '[.[] | select(.name as $name | $names | index($name))]' <<<"$all_collections") || {
+    echo "❌ Failed to select query collections for deployed sources" >&2
+    return 1
+  }
+  if ! jq -e --argjson tenants "$deployed_tenants" 'length == ($tenants | length)' <<<"$collections" >/dev/null; then
+    echo "❌ A managed query collection is missing for one or more deployed sources" >&2
+    return 1
+  fi
+  allow_list=$(jq -c --argjson names "$enabled_names" \
+    '[.[] | select(.collection as $name | $names | index($name))]' <<<"$all_allow_list") || {
+    echo "❌ Failed to select allowlist entries for deployed sources" >&2
+    return 1
+  }
+  if ! jq -e 'type == "array" and length > 0' <<<"$collections" >/dev/null; then
+    echo "❌ Query collection metadata for deployed sources must be a non-empty array" >&2
+    return 1
+  fi
+  if ! jq -e 'type == "array" and length > 0' <<<"$allow_list" >/dev/null; then
+    echo "❌ Allowlist metadata for deployed sources must be a non-empty array" >&2
+    return 1
+  fi
+  if ! jq -e -n --argjson collections "$collections" --argjson allow_list "$allow_list" \
+    '($collections | map(.name) | sort) == ($allow_list | map(.collection) | sort)' >/dev/null; then
+    echo "❌ Every deployed tenant query collection must have exactly one allowlist entry" >&2
+    return 1
+  fi
 
   payload=$(jq -cn \
     --argjson exported "$current_metadata" \

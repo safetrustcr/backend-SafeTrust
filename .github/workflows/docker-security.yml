@@ -131,7 +131,17 @@ jobs:
             docker logs "$container"
             exit 1
           fi
-          for path in /v1/graphql /v1alpha1/graphql /v1beta1/relay; do
+          for path in /v1/graphql /v1/graphql/ /v1alpha1/graphql /v1alpha1/graphql/ /v1beta1/relay /v1beta1/relay/; do
+            status="$(curl -sS -o /dev/null -w '%{http_code}' \
+              -H 'Content-Type: application/json' --data-binary '{"query":"{ __typename }"}' \
+              "http://127.0.0.1:$host_port$path" || true)"
+            if [[ "$status" != "200" ]]; then
+              echo "Expected the live proxy to forward a GraphQL POST on $path; got $status"
+              docker logs "$container"
+              exit 1
+            fi
+          done
+          for path in /v1/graphql /v1/graphql/ /v1alpha1/graphql /v1alpha1/graphql/ /v1beta1/relay /v1beta1/relay/; do
             status="$(head -c 1048577 /dev/zero | curl -sS -o /dev/null -w '%{http_code}' \
               -H 'Content-Type: application/json' --data-binary @- \
               "http://127.0.0.1:$host_port$path" || true)"
@@ -141,18 +151,14 @@ jobs:
               exit 1
             fi
           done
-          for path in /v1/graphql /v1alpha1/graphql /v1beta1/relay; do
-            rate_limited=false
-            for attempt in {1..50}; do
-              status="$(curl -sS -o /dev/null -w '%{http_code}' \
-                -H 'Content-Type: application/json' --data-binary '{}' \
-                "http://127.0.0.1:$host_port$path" || true)"
-              if [[ "$status" == "429" ]]; then
-                rate_limited=true
-                break
-              fi
+          for path in /v1/graphql /v1/graphql/ /v1alpha1/graphql /v1alpha1/graphql/ /v1beta1/relay /v1beta1/relay/; do
+            urls=()
+            for _ in {1..50}; do
+              urls+=("http://127.0.0.1:$host_port$path")
             done
-            if [[ "$rate_limited" != "true" ]]; then
+            statuses="$(curl --parallel --parallel-immediate -sS -o /dev/null -w '%{http_code}\n' \
+              -H 'Content-Type: application/json' --data-binary '{}' "${urls[@]}" || true)"
+            if ! grep -qx '429' <<<"$statuses"; then
               echo "Expected rate limiting on $path"
               docker logs "$container"
               exit 1
