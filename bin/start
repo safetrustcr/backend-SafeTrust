@@ -4,8 +4,8 @@
 #
 # Phases:
 #   containers → Hasura health → database sources → migrations →
-#   metadata (all tenants in parallel) → metadata reload → cron triggers →
-#   seeds → health checks
+#   metadata (all tenants in parallel) → global GraphQL allowlist →
+#   metadata reload → cron triggers → seeds → health checks
 #
 # Ends with one DEPLOYMENT SUMMARY covering every tenant (per-phase timings,
 # status, Hasura/Postgres/webhook health) and writes:
@@ -492,13 +492,92 @@ deploy_metadata() {
     fi
   done
   METADATA_PIDS=()
-  end_phase metadata
 
   if [[ "${#failed[@]}" -gt 0 ]]; then
+    end_phase metadata
     echo "❌ Metadata deployment failed for: ${failed[*]}"
     return 1
   fi
+
+  if ! apply_graphql_allowlist; then
+    end_phase metadata
+    return 1
+  fi
+  end_phase metadata
   echo ""
+}
+
+apply_graphql_allowlist() {
+  echo "🔐 Applying global GraphQL query collection and allowlist..."
+
+  local collections allow_list current_metadata payload response=""
+  collections=$(yq -o=json e '.' metadata/base/query_collections.yaml) || {
+    echo "❌ Failed to read metadata/base/query_collections.yaml" >&2
+    return 1
+  }
+  allow_list=$(yq -o=json e '.' metadata/base/allow_list.yaml) || {
+    echo "❌ Failed to read metadata/base/allow_list.yaml" >&2
+    return 1
+  }
+  if ! jq -e 'type == "array" and length > 0' <<<"$collections" >/dev/null; then
+    echo "❌ Query collection metadata must be a non-empty array" >&2
+    return 1
+  fi
+  if ! jq -e 'type == "array" and length > 0' <<<"$allow_list" >/dev/null; then
+    echo "❌ Allowlist metadata must be a non-empty array" >&2
+    return 1
+  fi
+
+  current_metadata=$(curl -fsS --max-time 30 -X POST "${HASURA_ENDPOINT}/v1/metadata" \
+    -H "X-Hasura-Admin-Secret: $HASURA_ADMIN_SECRET" \
+    -H "Content-Type: application/json" \
+    -d '{"type":"export_metadata","version":2,"args":{}}') || {
+    echo "❌ Failed to export current Hasura metadata" >&2
+    return 1
+  }
+
+  payload=$(jq -cn \
+    --argjson exported "$current_metadata" \
+    --argjson collections "$collections" \
+    --argjson allow_list "$allow_list" \
+    '($exported.metadata // $exported) as $metadata
+     | ($collections | map(.name)) as $managed_names
+     | {
+         type: "replace_metadata",
+         version: 2,
+         resource_version: $exported.resource_version,
+         args: {
+           allow_inconsistent_metadata: false,
+           metadata: (
+             $metadata
+             | .query_collections = (
+                 ((.query_collections // []) | map(select(.name as $n | $managed_names | index($n) | not)))
+                 + $collections
+               )
+             | .allow_list = (
+                 ((.allow_list // []) | map(select(.collection as $n | $managed_names | index($n) | not)))
+                 + $allow_list
+               )
+           )
+         }
+       }') || {
+    echo "❌ Failed to build Hasura allowlist metadata payload" >&2
+    return 1
+  }
+
+  response=$(curl -fsS --max-time 30 -X POST "${HASURA_ENDPOINT}/v1/metadata" \
+    -H "X-Hasura-Admin-Secret: $HASURA_ADMIN_SECRET" \
+    -H "Content-Type: application/json" \
+    --data-binary "$payload") || {
+    echo "❌ Failed to apply Hasura query collection and allowlist: $response" >&2
+    return 1
+  }
+  if ! jq -e 'type == "object" and (has("error") | not)' <<<"$response" >/dev/null 2>&1; then
+    echo "❌ Hasura rejected query collection or allowlist metadata: $response" >&2
+    return 1
+  fi
+
+  echo "✅ Global GraphQL allowlist applied"
 }
 
 reload_metadata() {

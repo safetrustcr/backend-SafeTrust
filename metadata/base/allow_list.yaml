@@ -1,1 +1,3 @@
-[]
+- collection: frontend-operations
+  scope:
+    global: true

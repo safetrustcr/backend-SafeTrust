@@ -247,19 +247,21 @@ flowchart LR
     A([bin/start\nsafetrust hotel_industry]) --> B[Register sources\npg_add_source × 2]
     B --> C[Apply migrations\nsafetrust/ + hotel_industry/]
     C --> D[Deploy metadata\nsetup-tenant.sh × 2]
-    D --> E[Apply seeds\nseeds/safetrust/ + seeds/hotel_industry/]
-    E --> F([GraphQL ready\nlocalhost:8080/v1/graphql])
+    D --> E[Apply global GraphQL allowlist]
+    E --> F[Apply seeds\nseeds/safetrust/ + seeds/hotel_industry/]
+    F --> G([GraphQL ready\nlocalhost:8080/v1/graphql])
 ```
 
 **Step-by-step:**
 
 | Step | What happens |
 |---|---|
-| Start containers | `docker compose up -d --build` starts `postgres`, `graphql-engine`, and `webhook` |
+| Start containers | `docker compose up -d --build` starts `postgres`, `graphql-engine`, `hasura-proxy`, and `webhook` |
 | Health check | Polls `GET /healthz` up to 3 minutes before continuing |
 | Register sources | `pg_add_source` is called twice — once per tenant — each with its own `<TENANT>_DATABASE_URL` |
 | Apply migrations | `hasura migrate apply --database-name <tenant>` runs versioned SQL for each schema |
-| Deploy metadata | `metadata/setup-tenant.sh <tenant>` merges tenant YAML with base config and applies it to Hasura |
+| Deploy tenant metadata | `metadata/setup-tenant.sh <tenant>` tracks that tenant's table/function YAML in Hasura |
+| Apply global allowlist | `bin/start` applies `metadata/base/query_collections.yaml` and `allow_list.yaml` once after tenant metadata is tracked |
 | Apply seeds | Seed SQL files run inside PostgreSQL transactions; both tenants run concurrently |
 
 Each seed file is wrapped in `BEGIN`/`COMMIT`. A failed file rolls back

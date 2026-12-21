@@ -1,1 +1,149 @@
-[]
+- name: frontend-operations
+  definition:
+    queries:
+      - name: MyApartments
+        query: |
+          query MyApartments($ownerId: String!) {
+            safetrust_apartments(
+              where: { owner_id: { _eq: $ownerId }, deleted_at: { _is_null: true } }
+              order_by: { created_at: desc }
+            ) {
+              id
+              name
+              description
+              price
+              warranty_deposit
+              address
+              coordinates
+              is_available
+              available_from
+              available_until
+              bedrooms
+              bathrooms
+              pet_friendly
+              created_at
+            }
+          }
+      - name: MyApartment
+        query: |
+          query MyApartment($id: uuid!, $ownerId: String!) {
+            safetrust_apartments(
+              where: {
+                id: { _eq: $id }
+                owner_id: { _eq: $ownerId }
+                deleted_at: { _is_null: true }
+              }
+              limit: 1
+            ) {
+              id
+              name
+              description
+              price
+              warranty_deposit
+              address
+              coordinates
+              is_available
+              available_from
+              available_until
+              bedrooms
+              bathrooms
+              pet_friendly
+              created_at
+            }
+          }
+      - name: ApartmentImages
+        query: |
+          query ApartmentImages($ids: [uuid!]!) {
+            safetrust_apartment_images(where: { apartment_id: { _in: $ids } }) {
+              apartment_id
+              image_url
+            }
+          }
+      - name: CreateApartment
+        query: |
+          mutation CreateApartment($object: safetrust_apartments_insert_input!) {
+            insert_safetrust_apartments_one(object: $object) {
+              id
+              created_at
+            }
+          }
+      - name: AddApartmentImages
+        query: |
+          mutation AddApartmentImages($objects: [safetrust_apartment_images_insert_input!]!) {
+            insert_safetrust_apartment_images(objects: $objects) {
+              affected_rows
+            }
+          }
+      - name: UpdateApartment
+        query: |
+          mutation UpdateApartment($id: uuid!, $set: safetrust_apartments_set_input!) {
+            update_safetrust_apartments(
+              where: { id: { _eq: $id }, deleted_at: { _is_null: true } }
+              _set: $set
+            ) {
+              affected_rows
+              returning {
+                created_at
+              }
+            }
+          }
+      - name: ReplaceApartmentImages
+        query: |
+          mutation ReplaceApartmentImages(
+            $id: uuid!
+            $images: [safetrust_apartment_images_insert_input!]!
+          ) {
+            delete_safetrust_apartment_images(where: { apartment_id: { _eq: $id } }) {
+              affected_rows
+            }
+            insert_safetrust_apartment_images(objects: $images) {
+              affected_rows
+            }
+          }
+      - name: RemoveApartment
+        query: |
+          mutation RemoveApartment($id: uuid!, $at: timestamptz!) {
+            update_safetrust_apartments(
+              where: { id: { _eq: $id }, deleted_at: { _is_null: true } }
+              _set: { deleted_at: $at }
+            ) {
+              affected_rows
+            }
+          }
+      - name: AnonymousHotelListings
+        query: |
+          query AnonymousHotelListings {
+            hotel_industry_rooms(order_by: { created_at: desc }) {
+              id
+              hotel_id
+              room_number
+              room_type_id
+              price_night
+              capacity
+              is_active
+              created_at
+              room_type {
+                name
+              }
+              room_images {
+                id
+                image_url
+                uploaded_at
+              }
+            }
+          }
+      - name: AnonymousHotels
+        query: |
+          query AnonymousHotels {
+            hotel_industry_hotels(order_by: { created_at: desc }) {
+              id
+              name
+              description
+              address_line
+              city
+              neighborhood
+              country_code
+              coordinates
+              created_at
+            }
+          }
