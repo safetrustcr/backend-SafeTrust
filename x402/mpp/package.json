@@ -1,0 +1,41 @@
+{
+  "name": "@safetrust/mpp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SafeTrust Machine Payments Protocol (MPP) client and utilities for Stellar",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "type-check": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@stellar/mpp": "0.7.1",
+    "@stellar/stellar-sdk": "15.1.0",
+    "mppx": "0.8.2",
+    "viem": "2.53.1"
+  },
+  "overrides": {
+    "axios": "^1.22.0",
+    "toml": "^5.0.1",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

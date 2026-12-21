@@ -94,6 +94,42 @@ describe('authMiddleware', () => {
     expect(res.status).not.toHaveBeenCalled()
   })
 
+
+  it('exposes agent actor and wallet only from verified token claims', async () => {
+    req.headers['authorization'] = 'Bearer agent-token'
+    ;(getAuth as jest.Mock).mockReturnValue({
+      verifyIdToken: jest.fn().mockResolvedValue({
+        uid: 'agent-user',
+        actor: 'agent',
+        wallet: 'GAGENTWALLET',
+      }),
+    })
+
+    await authMiddleware(req, res, next)
+
+    expect(req.context).toMatchObject({
+      uid: 'agent-user',
+      actor: 'agent',
+      agentWallet: 'GAGENTWALLET',
+    })
+    expect(next).toHaveBeenCalled()
+  })
+
+  it('does not treat a wallet claim as an agent session without the verified actor claim', async () => {
+    req.headers['authorization'] = 'Bearer user-token'
+    ;(getAuth as jest.Mock).mockReturnValue({
+      verifyIdToken: jest.fn().mockResolvedValue({
+        uid: 'regular-user',
+        wallet: 'GSHOULDNOTBEAGENT',
+      }),
+    })
+
+    await authMiddleware(req, res, next)
+
+    expect(req.context).toMatchObject({ actor: 'user' })
+    expect(req.context.agentWallet).toBeUndefined()
+  })
+
   it('should immediately call next() and not re-authenticate when req.context is already present', async () => {
     req.context = {
       uid: 'already-authenticated-user',

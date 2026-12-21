@@ -2,6 +2,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import {
   SpendingLedger,
   SpendingLimitError,
+  createMppPaymentFetch,
   createPaymentFetch,
   getPaymentRecordForResponse,
   isExact7DecimalAmount,
@@ -9,6 +10,7 @@ import {
   type FeeSettlementResolver,
   type FeeSettlementStatus,
   type PaymentFetchInit,
+  type PaymentProtocol,
   type ReconcileFeeReservationResult,
   type StellarNetworkName,
 } from './payments';
@@ -166,8 +168,12 @@ export interface SafeTrustApiClientOptions {
   paymentFetch?: (input: Parameters<typeof globalThis.fetch>[0], init?: PaymentFetchInit) => Promise<Response>;
   /** Optional pre-existing bearer token */
   sessionToken?: string;
-  /** Optional custom settlement query callback for reconciling pending x402 fee reservations */
+  /** Optional custom settlement query callback for reconciling pending x402/MPP fee reservations */
   queryFeeSettlement?: FeeSettlementResolver;
+  /** Payment protocol for paid endpoints ('x402' default or 'mpp') */
+  paymentProtocol?: PaymentProtocol;
+  /** Optional Soroban RPC URL override for MPP/x402 clients */
+  stellarRpcUrl?: string;
 }
 
 function calculateNights(checkIn: string, checkOut: string): number {
@@ -202,6 +208,7 @@ export class SafeTrustApiClient {
   private readonly ledger: SpendingLedger;
   private readonly keypair: Keypair;
   private readonly baseFetch: typeof globalThis.fetch;
+  private readonly paymentProtocol: PaymentProtocol;
   private readonly payFetch: (input: Parameters<typeof globalThis.fetch>[0], init?: PaymentFetchInit) => Promise<Response>;
   private sessionToken: string | null = null;
   private sessionAuthenticated = false;
@@ -231,14 +238,35 @@ export class SafeTrustApiClient {
     this.baseFetch = options.baseFetch ?? globalThis.fetch;
     this.sessionToken = options.sessionToken ?? process.env.SAFETRUST_API_TOKEN ?? null;
     this.queryFeeSettlement = options.queryFeeSettlement;
+    this.paymentProtocol =
+      options.paymentProtocol ?? this.ledger.getConfig().paymentProtocol;
 
-    this.payFetch =
-      options.paymentFetch ??
-      createPaymentFetch({
+    if (options.paymentFetch) {
+      this.payFetch = options.paymentFetch;
+    } else if (this.paymentProtocol === 'mpp') {
+      this.payFetch = createMppPaymentFetch({
+        baseFetch: this.baseFetch,
+        ledger: this.ledger,
+        secretKey: options.secretKey.trim(),
+        rpcUrl: options.stellarRpcUrl ?? process.env.STELLAR_RPC_URL,
+      });
+    } else {
+      // Forward only an explicit override; createPaymentFetch applies its
+      // ledger-then-environment fallback, so an env URL must not be
+      // promoted above the ledger's configured RPC URL here.
+      this.payFetch = createPaymentFetch({
         baseFetch: this.baseFetch,
         ledger: this.ledger,
         signerOrSecret: options.secretKey.trim(),
+        rpcConfig: options.stellarRpcUrl
+          ? { url: options.stellarRpcUrl }
+          : undefined,
       });
+    }
+  }
+
+  public getPaymentProtocol(): PaymentProtocol {
+    return this.paymentProtocol;
   }
 
   public getWalletPublicKey(): string {

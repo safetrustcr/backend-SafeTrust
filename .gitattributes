@@ -1,4 +1,5 @@
 *.sh text eol=lf
 bin/start text eol=lf
+bin/teardown text eol=lf
 bin/dc_console text eol=lf
 .github/workflows/*.yml text eol=lf

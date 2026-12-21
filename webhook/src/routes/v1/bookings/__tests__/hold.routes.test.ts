@@ -70,10 +70,9 @@ describe('v1 booking holds routes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.X402_ENABLED = 'true'
-    process.env.SAFETRUST_PLATFORM_WALLET = 'GWALLET'
+    process.env.SAFETRUST_PLATFORM_WALLET = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
     setX402Engine({
       validateX402Payment: () => JSON.stringify({ is_valid: true, payer_address: 'GPAYER', amount_usdc: 0.01, network: 'stellar:testnet' }),
-      buildPaymentRequirement: (amount: number) => JSON.stringify({ maxAmountRequired: amount }),
     })
     mockFindSettledHoldFee.mockResolvedValue(undefined)
   })
@@ -81,14 +80,28 @@ describe('v1 booking holds routes', () => {
   it('answers 402 with a 0.01 USDC requirement when no payment is sent', async () => {
     const res = await request(app('u1')).post('/api/v1/bookings/hold').send(body)
     expect(res.status).toBe(402)
-    expect(res.body.accepts[0].maxAmountRequired).toBe(0.01)
+    expect(res.body.x402Version).toBe(2)
+    expect(res.body.accepts[0].amount).toBe('100000')
+    expect(res.body.accepts[0].payTo).toBe('GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57')
+    expect(res.body.accepts[0].asset).toBe('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA')
     // v2 clients read the same challenge from PAYMENT-REQUIRED.
     const header = res.headers['payment-required']
     expect(header).toEqual(expect.any(String))
-    expect(JSON.parse(Buffer.from(header as string, 'base64').toString('utf8'))).toEqual({
+    const decoded = JSON.parse(Buffer.from(header as string, 'base64').toString('utf8'))
+    expect(decoded).toMatchObject({
       error: 'Payment Required',
       x402Version: 2,
-      accepts: [{ maxAmountRequired: 0.01 }],
+      resource: expect.objectContaining({ mimeType: 'application/json' }),
+      accepts: [
+        expect.objectContaining({
+          scheme: 'exact',
+          network: 'stellar:testnet',
+          amount: '100000',
+          asset: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+          payTo: 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57',
+          maxTimeoutSeconds: 300,
+        }),
+      ],
     })
     expect(mockCreate).not.toHaveBeenCalled()
   })

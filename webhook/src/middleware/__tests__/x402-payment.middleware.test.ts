@@ -1,8 +1,55 @@
-import { Request, Response, NextFunction } from 'express'
+import express, { Request, Response, NextFunction } from 'express'
+import request from 'supertest'
+import type { FacilitatorClient } from '@x402/core/server'
+import { x402Client } from '@x402/core/client'
+import { x402HTTPClient } from '@x402/core/http'
 import {
+  DEFAULT_TESTNET_FACILITATOR_URL,
+  buildX402ResourceServer,
+  getX402Config,
+  setX402ResourceServer,
+} from '../../config/x402'
+import {
+  getX402Engine,
   requireX402Payment,
+  requirementsFor,
   setX402Engine,
 } from '../x402-payment.middleware'
+
+const VALID_PLATFORM_WALLET =
+  'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
+const TESTNET_USDC =
+  'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'
+const PUBNET_USDC =
+  'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
+
+function createMockFacilitator(network: 'stellar:testnet' | 'stellar:pubnet' = 'stellar:testnet'): FacilitatorClient {
+  return {
+    getSupported: jest.fn().mockResolvedValue({
+      kinds: [
+        {
+          x402Version: 2,
+          scheme: 'exact',
+          network,
+          extra: { areFeesSponsored: true },
+        },
+      ],
+      signers: {
+        'stellar:*': ['GC6CSXBV4C6RL3HEDTW57KXYXSSXKAWKGYDEOSATXM3XNKXSR2VRYN3K'],
+      },
+      extensions: [],
+    }),
+    verify: jest.fn().mockResolvedValue({
+      isValid: true,
+      payer: 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ',
+    }),
+    settle: jest.fn().mockResolvedValue({
+      success: true,
+      transaction: 'mock-stellar-settle-tx-hash',
+      network,
+    }),
+  }
+}
 
 describe('x402-payment.middleware', () => {
   let req: any
@@ -12,6 +59,9 @@ describe('x402-payment.middleware', () => {
   beforeEach(() => {
     req = {
       headers: {},
+      protocol: 'https',
+      originalUrl: '/api/v1/bookings',
+      get: jest.fn((name: string) => (name.toLowerCase() === 'host' ? 'api.safetrust.local' : undefined)),
     }
     res = {
       status: jest.fn().mockReturnThis(),
@@ -20,13 +70,17 @@ describe('x402-payment.middleware', () => {
     }
     next = jest.fn()
     delete process.env.STELLAR_NETWORK
+    delete process.env.X402_NETWORK
     delete process.env.X402_FACILITATOR_URL
-    process.env.SAFETRUST_PLATFORM_WALLET = 'GTESTPLATFORMWALLET'
+    process.env.SAFETRUST_PLATFORM_WALLET = VALID_PLATFORM_WALLET
     process.env.X402_ENABLED = 'true'
+    setX402Engine(undefined as unknown as null)
+    setX402ResourceServer(null)
   })
 
   afterEach(() => {
     jest.clearAllMocks()
+    setX402ResourceServer(null)
   })
 
   it('returns 503 when x402 is disabled', async () => {
@@ -36,19 +90,16 @@ describe('x402-payment.middleware', () => {
     await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
 
     expect(res.status).toHaveBeenCalledWith(503)
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
-      error: 'Feature Unavailable',
-      feature: 'x402',
-    }))
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: 'Feature Unavailable',
+        feature: 'x402',
+      })
+    )
     expect(next).not.toHaveBeenCalled()
   })
 
   it('returns 503 when the platform wallet is missing', async () => {
-    const mockBuildRequirement = jest.fn()
-    setX402Engine({
-      validateX402Payment: jest.fn(),
-      buildPaymentRequirement: mockBuildRequirement,
-    })
     delete process.env.SAFETRUST_PLATFORM_WALLET
 
     await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
@@ -59,16 +110,10 @@ describe('x402-payment.middleware', () => {
       feature: 'x402',
       message: 'x402 platform wallet is not configured',
     })
-    expect(mockBuildRequirement).not.toHaveBeenCalled()
     expect(next).not.toHaveBeenCalled()
   })
 
   it('returns 503 when the platform wallet contains only whitespace', async () => {
-    const mockBuildRequirement = jest.fn()
-    setX402Engine({
-      validateX402Payment: jest.fn(),
-      buildPaymentRequirement: mockBuildRequirement,
-    })
     process.env.SAFETRUST_PLATFORM_WALLET = '   '
 
     await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
@@ -79,12 +124,17 @@ describe('x402-payment.middleware', () => {
       feature: 'x402',
       message: 'x402 platform wallet is not configured',
     })
-    expect(mockBuildRequirement).not.toHaveBeenCalled()
     expect(next).not.toHaveBeenCalled()
   })
 
-  describe('Missing X-Payment Header (402 Payment Required)', () => {
-    it('returns 503 when no addon is loaded', async () => {
+  it('uses a single default facilitator URL on testnet when X402_FACILITATOR_URL is unset', () => {
+    const config = getX402Config()
+    expect(config.facilitatorUrl).toBe(DEFAULT_TESTNET_FACILITATOR_URL)
+    expect(config.facilitatorUrl).toBe('https://x402.org/facilitator')
+  })
+
+  describe('Missing Payment Header (402 Payment Required)', () => {
+    it('returns 503 when no engine is loaded', async () => {
       setX402Engine(null)
       const middleware = requireX402Payment(0.10)
       await middleware(req as Request, res as Response, next as NextFunction)
@@ -98,100 +148,72 @@ describe('x402-payment.middleware', () => {
       expect(next).not.toHaveBeenCalled()
     })
 
-    it('returns 402 with mainnet requirement when STELLAR_NETWORK=mainnet', async () => {
-      process.env.STELLAR_NETWORK = 'mainnet'
-      setX402Engine({
-        validateX402Payment: jest.fn(),
-        buildPaymentRequirement: jest.fn().mockReturnValue(JSON.stringify({
-          scheme: 'exact',
-          network: 'stellar:mainnet',
-          max_amount_usdc: 0.25,
-          asset: {
-            code: 'USDC',
-            contract: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
-            issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
-          },
-          facilitator_url: 'https://channels.openzeppelin.com/x402',
-        })),
-      })
-      const middleware = requireX402Payment(0.25)
-      await middleware(req as Request, res as Response, next as NextFunction)
+    it('returns v2-compliant 402 challenge with amount "1000000" for 0.10 USDC and "100000" for 0.01 USDC', async () => {
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
 
       expect(res.status).toHaveBeenCalledWith(402)
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: 'Payment Required',
-          x402Version: 2,
-          accepts: [
-            expect.objectContaining({
-              scheme: 'exact',
-              network: 'stellar:mainnet',
-              max_amount_usdc: 0.25,
-              asset: expect.objectContaining({
-                code: 'USDC',
-                contract: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
-                issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
-              }),
-              facilitator_url: 'https://channels.openzeppelin.com/x402',
-            }),
-          ],
-        })
+      expect(res.set).toHaveBeenCalledWith('PAYMENT-REQUIRED', expect.any(String))
+
+      const headerVal = (res.set as jest.Mock).mock.calls[0][1] as string
+      const decoded = JSON.parse(Buffer.from(headerVal, 'base64').toString('utf8'))
+      expect(decoded).toMatchObject({
+        x402Version: 2,
+        error: 'Payment Required',
+        resource: {
+          url: 'https://api.safetrust.local/api/v1/bookings',
+          mimeType: 'application/json',
+        },
+        accepts: [
+          expect.objectContaining({
+            scheme: 'exact',
+            network: 'stellar:testnet',
+            amount: '1000000',
+            asset: TESTNET_USDC,
+            payTo: VALID_PLATFORM_WALLET,
+            maxTimeoutSeconds: 300,
+            extra: expect.objectContaining({ areFeesSponsored: true }),
+          }),
+        ],
+      })
+      expect(res.json).toHaveBeenCalledWith(decoded)
+
+      // Hold fee: 0.01 USDC -> "100000" base units
+      res.status.mockClear()
+      res.json.mockClear()
+      res.set.mockClear()
+      await requireX402Payment(0.01)(req as Request, res as Response, next as NextFunction)
+      const holdDecoded = JSON.parse(
+        Buffer.from((res.set as jest.Mock).mock.calls[0][1] as string, 'base64').toString('utf8')
       )
+      expect(holdDecoded.accepts[0].amount).toBe('100000')
     })
 
-    it('uses buildPaymentRequirement from addon when available', async () => {
-      const mockBuildRequirement = jest.fn().mockReturnValue(
-        JSON.stringify({
-          scheme: 'exact',
-          network: 'stellar:testnet',
-          max_amount_usdc: 0.10,
-          asset: {
-            code: 'USDC',
-            contract: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
-            issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
-          },
-          facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
-          pay_to: 'GPLATFORM',
-          description: 'SafeTrust booking fee',
-        })
-      )
+    it('returns v2 mainnet challenge when STELLAR_NETWORK=mainnet', async () => {
+      process.env.STELLAR_NETWORK = 'mainnet'
+      process.env.X402_FACILITATOR_URL = 'https://facilitator.safetrust.example'
+      const server = buildX402ResourceServer(createMockFacilitator('stellar:pubnet'), 'stellar:pubnet')
+      await server.initialize()
+      setX402ResourceServer(server)
 
-      setX402Engine({
-        validateX402Payment: jest.fn(),
-        buildPaymentRequirement: mockBuildRequirement,
-      })
+      await requireX402Payment(0.25)(req as Request, res as Response, next as NextFunction)
 
-      const middleware = requireX402Payment(0.10)
-      await middleware(req as Request, res as Response, next as NextFunction)
-
-      expect(mockBuildRequirement).toHaveBeenCalledWith(
-        0.10,
-        'stellar:testnet',
-        'https://channels.openzeppelin.com/x402/testnet',
-        'GTESTPLATFORMWALLET'
-      )
       expect(res.status).toHaveBeenCalledWith(402)
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: 'Payment Required',
-          x402Version: 2,
-          accepts: [
-            expect.objectContaining({
-              pay_to: 'GPLATFORM',
-            }),
-          ],
-        })
+      const decoded = JSON.parse(
+        Buffer.from((res.set as jest.Mock).mock.calls[0][1] as string, 'base64').toString('utf8')
       )
-      // The same challenge is exposed to v2 clients as base64 JSON.
-      expect(res.set).toHaveBeenCalledWith(
-        'PAYMENT-REQUIRED',
-        expect.any(String)
-      )
+      expect(decoded.accepts[0]).toMatchObject({
+        scheme: 'exact',
+        network: 'stellar:pubnet',
+        amount: '2500000',
+        asset: PUBNET_USDC,
+        payTo: VALID_PLATFORM_WALLET,
+        maxTimeoutSeconds: 300,
+      })
     })
   })
 
-  describe('Invalid X-Payment Header', () => {
-    it('returns 402 with invalid_reason when validateX402Payment returns is_valid: false', async () => {
+  describe('Invalid Payment Header (402 with fresh PAYMENT-REQUIRED header)', () => {
+    it('returns 402 with invalid_reason and PAYMENT-REQUIRED header when verification fails', async () => {
       setX402Engine({
         validateX402Payment: jest.fn().mockReturnValue(
           JSON.stringify({
@@ -199,79 +221,35 @@ describe('x402-payment.middleware', () => {
             payer_address: null,
             amount_usdc: 0,
             network: '',
-            invalid_reason: 'Invalid X-Payment header format — must start with \'x402 \'',
+            invalid_reason: 'Invalid X-Payment header',
           })
         ),
-        buildPaymentRequirement: jest.fn(),
       })
 
       req.headers['x-payment'] = 'invalid-header-format'
-      const middleware = requireX402Payment(0.10)
-      await middleware(req as Request, res as Response, next as NextFunction)
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
 
       expect(res.status).toHaveBeenCalledWith(402)
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Invalid x402 payment',
-        invalid_reason: 'Invalid X-Payment header format — must start with \'x402 \'',
-        x402Version: 2,
-      })
+      expect(res.set).toHaveBeenCalledWith('PAYMENT-REQUIRED', expect.any(String))
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: 'Invalid x402 payment',
+          invalid_reason: 'Invalid X-Payment header',
+          x402Version: 2,
+          accepts: [
+            expect.objectContaining({
+              amount: '1000000',
+              asset: TESTNET_USDC,
+              payTo: VALID_PLATFORM_WALLET,
+            }),
+          ],
+        })
+      )
       expect(next).not.toHaveBeenCalled()
-    })
-
-    it('returns 402 when network is unsupported', async () => {
-      setX402Engine({
-        validateX402Payment: jest.fn().mockReturnValue(
-          JSON.stringify({
-            is_valid: false,
-            payer_address: null,
-            amount_usdc: 0,
-            network: 'ethereum:1',
-            invalid_reason: 'Unsupported network: \'ethereum:1\' — SafeTrust only accepts Stellar payments',
-          })
-        ),
-        buildPaymentRequirement: jest.fn(),
-      })
-
-      req.headers['x-payment'] = 'x402 eyJzY2hlbWUiOiJleGFjdCIsIm5ldHdvcmsiOiJldGhlcmV1bToxIn0='
-      const middleware = requireX402Payment(0.10)
-      await middleware(req as Request, res as Response, next as NextFunction)
-
-      expect(res.status).toHaveBeenCalledWith(402)
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Invalid x402 payment',
-        invalid_reason: 'Unsupported network: \'ethereum:1\' — SafeTrust only accepts Stellar payments',
-        x402Version: 2,
-      })
-    })
-
-    it('returns 402 when payment amount is insufficient', async () => {
-      setX402Engine({
-        validateX402Payment: jest.fn().mockReturnValue(
-          JSON.stringify({
-            is_valid: false,
-            payer_address: null,
-            amount_usdc: 0.05,
-            network: 'stellar:testnet',
-            invalid_reason: 'Insufficient payment: 0.05 USDC < required 0.1 USDC',
-          })
-        ),
-        buildPaymentRequirement: jest.fn(),
-      })
-
-      req.headers['x-payment'] = 'x402 eyJhbW91bnQiOjAuMDV9'
-      const middleware = requireX402Payment(0.10)
-      await middleware(req as Request, res as Response, next as NextFunction)
-
-      expect(res.status).toHaveBeenCalledWith(402)
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Invalid x402 payment',
-        invalid_reason: 'Insufficient payment: 0.05 USDC < required 0.1 USDC',
-        x402Version: 2,
-      })
     })
   })
 
-  describe('Valid X-Payment Header (Success Flow)', () => {
+  describe('Valid Payment Header (Success Flow)', () => {
     it('populates req.x402 and calls next() on valid payment', async () => {
       setX402Engine({
         validateX402Payment: jest.fn().mockReturnValue(
@@ -283,12 +261,10 @@ describe('x402-payment.middleware', () => {
             invalid_reason: null,
           })
         ),
-        buildPaymentRequirement: jest.fn(),
       })
 
       req.headers['x-payment'] = 'x402 valid-b64-payload'
-      const middleware = requireX402Payment(0.10)
-      await middleware(req as Request, res as Response, next as NextFunction)
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
 
       expect(next).toHaveBeenCalled()
       expect(res.status).not.toHaveBeenCalled()
@@ -301,18 +277,119 @@ describe('x402-payment.middleware', () => {
     })
   })
 
+  describe('Real x402 v2 client <-> real x402ResourceServer round-trip', () => {
+    it('matches echoed accepted object via findMatchingRequirements and completes hold (0.01) & booking (0.10) payments', async () => {
+      const facilitator = createMockFacilitator('stellar:testnet')
+      const resourceServer = buildX402ResourceServer(facilitator, 'stellar:testnet')
+      await resourceServer.initialize()
+      setX402ResourceServer(resourceServer)
+      // Use the real default engine (no fake engine injected)
+      const engine = getX402Engine()
+      expect(engine).not.toBeNull()
+
+      const app = express()
+      app.use(express.json())
+      app.post('/api/v1/bookings/hold', requireX402Payment(0.01), (r, s) => {
+        s.status(201).json({ paid: true, amountUsdc: r.x402?.amountUsdc })
+      })
+      app.post('/api/v1/bookings', requireX402Payment(0.10), (r, s) => {
+        s.status(201).json({ paid: true, amountUsdc: r.x402?.amountUsdc })
+      })
+
+      const client = new x402Client()
+      client.setSpendControls(false)
+      client.register('stellar:testnet', {
+        scheme: 'exact',
+        createPaymentPayload: async (x402Version) => ({
+          x402Version,
+          payload: { transaction: 'mock-signed-soroban-xdr' },
+        }),
+      })
+      const httpClient = new x402HTTPClient(client)
+
+      for (const [path, expectedAmount, expectedUsdc] of [
+        ['/api/v1/bookings/hold', '100000', 0.01],
+        ['/api/v1/bookings', '1000000', 0.10],
+      ] as const) {
+        const unpaid = await request(app).post(path).send({})
+        expect(unpaid.status).toBe(402)
+        expect(unpaid.headers['payment-required']).toBeDefined()
+
+        const paymentRequired = httpClient.getPaymentRequiredResponse(
+          (name) => unpaid.headers[name.toLowerCase()] as string | undefined,
+          unpaid.body
+        )
+        expect(paymentRequired.accepts[0].amount).toBe(expectedAmount)
+
+        const paymentPayload = await httpClient.createPaymentPayload(paymentRequired)
+
+        // Prove echoed accepted passes findMatchingRequirements directly
+        const serverReqs = await requirementsFor(expectedUsdc)
+        expect(resourceServer.findMatchingRequirements(serverReqs, paymentPayload)).not.toBeNull()
+
+        const headers = httpClient.encodePaymentSignatureHeader(paymentPayload)
+        const paid = await request(app).post(path).set(headers).send({})
+        expect(paid.status).toBe(201)
+        expect(paid.body).toEqual({ paid: true, amountUsdc: expectedUsdc })
+      }
+    })
+
+    it('rejects tampered amount, asset, payTo, or network in accepted with 402 + fresh PAYMENT-REQUIRED header', async () => {
+      const facilitator = createMockFacilitator('stellar:testnet')
+      const resourceServer = buildX402ResourceServer(facilitator, 'stellar:testnet')
+      await resourceServer.initialize()
+      setX402ResourceServer(resourceServer)
+
+      const app = express()
+      app.use(express.json())
+      app.post('/api/v1/bookings', requireX402Payment(0.10), (_r, s) => {
+        s.status(201).json({ paid: true })
+      })
+
+      const unpaid = await request(app).post('/api/v1/bookings').send({})
+      const challenge = JSON.parse(
+        Buffer.from(unpaid.headers['payment-required'], 'base64').toString('utf8')
+      )
+      const validAccepted = challenge.accepts[0]
+
+      const tamperedCases = [
+        { ...validAccepted, amount: '50000' },
+        { ...validAccepted, asset: PUBNET_USDC },
+        { ...validAccepted, payTo: 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ' },
+        { ...validAccepted, network: 'stellar:pubnet' },
+      ]
+
+      for (const tampered of tamperedCases) {
+        const encoded = Buffer.from(
+          JSON.stringify({
+            x402Version: 2,
+            accepted: tampered,
+            payload: { transaction: 'mock-signed-soroban-xdr' },
+          })
+        ).toString('base64')
+
+        const rejected = await request(app)
+          .post('/api/v1/bookings')
+          .set('PAYMENT-SIGNATURE', encoded)
+          .send({})
+
+        expect(rejected.status).toBe(402)
+        expect(rejected.headers['payment-required']).toBeDefined()
+        expect(facilitator.verify).not.toHaveBeenCalled()
+      }
+    })
+  })
+
   describe('Error Handling', () => {
     it('returns 500 when an unexpected exception occurs during validation', async () => {
       setX402Engine({
         validateX402Payment: jest.fn().mockImplementation(() => {
           throw new Error('Fatal native exception')
         }),
-        buildPaymentRequirement: jest.fn(),
       })
 
       req.headers['x-payment'] = 'x402 valid-payload'
-      const middleware = requireX402Payment(0.10)
-      await middleware(req as Request, res as Response, next as NextFunction)
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
 
       expect(res.status).toHaveBeenCalledWith(500)
       expect(res.json).toHaveBeenCalledWith({
