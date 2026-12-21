@@ -1,5 +1,9 @@
 name: Docs Check
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   pull_request:
     branches:
@@ -25,6 +29,7 @@ jobs:
   docs-check:
     name: Verify Docs Index & Links
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
