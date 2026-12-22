@@ -60,6 +60,8 @@ set_migration_ddl() {
   esac
   for db in safetrust hotel_industry; do
     psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
+      -c "${action} CREATE ON DATABASE ${db} ${preposition} hasura"
+    psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
       -c "${action} CREATE ON SCHEMA ${db}, public ${preposition} hasura"
   done
 }
