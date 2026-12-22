@@ -93,9 +93,9 @@ services:
         postgres://hasura_metadata:${HASURA_METADATA_DB_PASSWORD:?HASURA_METADATA_DB_PASSWORD is required}@postgres:5432/hasura_metadata?sslmode=${POSTGRES_SSL_MODE:-disable}
       # One database per tenant (see docs/architecture/multi-tenant.md).
       SAFETRUST_DATABASE_URL: >-
-        postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/safetrust
+        postgres://hasura:${HASURA_DB_PASSWORD:?HASURA_DB_PASSWORD is required}@postgres:5432/safetrust?sslmode=${POSTGRES_SSL_MODE:-disable}
       HOTEL_INDUSTRY_DATABASE_URL: >-
-        postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/hotel_industry
+        postgres://hasura:${HASURA_DB_PASSWORD:?HASURA_DB_PASSWORD is required}@postgres:5432/hotel_industry?sslmode=${POSTGRES_SSL_MODE:-disable}
       # Tenant data source: non-superuser role, scoped to the tenant schemas.
       PG_DATABASE_URL: >-
         postgres://hasura:${HASURA_DB_PASSWORD:?HASURA_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-postgres}?sslmode=${POSTGRES_SSL_MODE:-disable}

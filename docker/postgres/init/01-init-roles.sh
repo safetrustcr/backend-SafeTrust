@@ -119,4 +119,17 @@ ALTER ROLE hasura SET search_path TO safetrust, hotel_industry, public;
 ALTER ROLE webhook SET search_path TO safetrust, public;
 SQL
 
+# Hasura creates source event-trigger catalog objects in hdb_catalog. Provision
+# each tenant catalog ahead of time, owned by hasura, so runtime starts without
+# database CREATE privileges.
+for tenant_db in safetrust hotel_industry; do
+    psql -v ON_ERROR_STOP=1 --quiet \
+        --username "$POSTGRES_USER" \
+        --dbname "$tenant_db" <<'SQL'
+CREATE SCHEMA IF NOT EXISTS hdb_catalog AUTHORIZATION hasura;
+GRANT USAGE ON SCHEMA hdb_catalog TO hasura;
+ALTER SCHEMA hdb_catalog OWNER TO hasura;
+SQL
+done
+
 echo "[init-roles] created roles hasura, hasura_metadata, webhook (non-superuser)"
