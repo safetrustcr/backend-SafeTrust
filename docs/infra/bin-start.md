@@ -9,7 +9,8 @@ flowchart TD
     C0 --> C[Wait for Hasura /healthz\n0.5s poll interval\n120s timeout]
     C --> D[Register database sources\npg_add_source for each tenant]
     D --> E[Apply migrations\nhasura migrate apply × N tenants]
-    E --> F[Deploy metadata\nsetup-tenant.sh × N tenants, in parallel]
+    E --> E1[Re-run 01-init-roles.sh\nrepair tenant role grants]
+    E1 --> F[Deploy metadata\nsetup-tenant.sh × N tenants, in parallel]
     F --> G[Reload metadata\nhasura metadata reload]
     G --> H[Register cron triggers\ncreate_cron_trigger\ncreate, replace if exists]
     H --> I[Apply seeds\nhasura seed apply × N tenants]
@@ -193,17 +194,23 @@ before moving them) immediately before `hasura migrate apply` and revokes it
 immediately after. `bin/start` closes that window from its exit trap too, so a
 failed or interrupted migration run still revokes it, and a stack that is only
 `docker compose up`-ed has no role that can create or drop objects.
+After migrations, `bin/start` and `bin/prepare-test-db` rerun the initializer so
+the admin role can repair the webhook's narrowly-scoped hotel-table grants on
+both fresh and existing databases.
 New tables inherit the webhook grants through `ALTER DEFAULT PRIVILEGES`; the
 tables moved out of `public` are covered by migration
 `1779400000002_grant_webhook_role`. Migration
 `1796000000004_grant_webhook_schema_usage` grants the webhook role schema
 `USAGE` in the SafeTrust tenant database; schema privileges are database-local.
+Migration `1796300000000_fix_hotel_access` grants only the hotel escrow,
+conversation, and message access used by booking notifications.
 
 `bin/test` runs `tests/db/assert-webhook-role.sh` (compose service
 `db-privileges`) after migrations; it fails the suite if the webhook role can
 `CREATE TABLE`, create a schema, drop/truncate a table, or run
-`COPY … PROGRAM`, and if the hasura role still holds `CREATE` on `safetrust`,
-`hotel_industry` or `public` once the migration run is over.
+`COPY … PROGRAM`, verifies required hotel escrow/message reads, and checks that
+the hasura role no longer holds `CREATE` on `safetrust`, `hotel_industry` or
+`public` once the migration run is over.
 
 ## Secrets
 Required variables (no defaults, so a missing value fails fast):
