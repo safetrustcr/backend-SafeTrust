@@ -7,6 +7,18 @@ import {
 } from './payments';
 import { SafeTrustApiClient } from './api';
 
+// Plain @x402/express-style challenge: standard PAYMENT-REQUIRED header, no SafeTrust fields.
+function standard402Response(challenge: unknown): Response {
+  const body = JSON.stringify(challenge);
+  return new Response(body, {
+    status: 402,
+    headers: {
+      'Content-Type': 'application/json',
+      'PAYMENT-REQUIRED': Buffer.from(body, 'utf8').toString('base64'),
+    },
+  });
+}
+
 export interface RunMockTranscriptOptions {
   /** Optional fixed Stellar secret key (defaults to STELLAR_SECRET_KEY env var or random testnet key) */
   secretKey?: string;
@@ -62,7 +74,7 @@ export async function runMockTranscript(
       input instanceof Request ? input.headers : init?.headers
     );
     const hasPayment =
-      headers.has('PAYMENT-SIGNATURE') || headers.has('X-Payment');
+      headers.has('PAYMENT-SIGNATURE');
 
     if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
       return new Response(
@@ -133,26 +145,21 @@ export async function runMockTranscript(
 
     if (url.endsWith('/api/v1/holds')) {
       if (!hasPayment) {
-        return new Response(
-          JSON.stringify({
+        return standard402Response({
             error: 'Payment Required',
             x402Version: 2,
             accepts: [
               {
                 scheme: 'exact',
                 network: 'stellar:testnet',
-                max_amount_usdc: 0.01,
-                asset: {
-                  code: 'USDC',
-                  contract: config.expectedAssetContract,
-                },
-                pay_to: config.expectedPayTo,
-                facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
+                amount: '100000',
+                asset: config.expectedAssetContract,
+                payTo: config.expectedPayTo,
+                maxTimeoutSeconds: 60,
+                extra: { areFeesSponsored: true },
               },
             ],
-          }),
-          { status: 402, headers: { 'Content-Type': 'application/json' } }
-        );
+          });
       }
       holdPaid = true;
       return new Response(
@@ -169,26 +176,21 @@ export async function runMockTranscript(
 
     if (url.endsWith('/api/v1/bookings')) {
       if (!hasPayment) {
-        return new Response(
-          JSON.stringify({
+        return standard402Response({
             error: 'Payment Required',
             x402Version: 2,
             accepts: [
               {
                 scheme: 'exact',
                 network: 'stellar:testnet',
-                max_amount_usdc: 0.1,
-                asset: {
-                  code: 'USDC',
-                  contract: config.expectedAssetContract,
-                },
-                pay_to: config.expectedPayTo,
-                facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
+                amount: '1000000',
+                asset: config.expectedAssetContract,
+                payTo: config.expectedPayTo,
+                maxTimeoutSeconds: 60,
+                extra: { areFeesSponsored: true },
               },
             ],
-          }),
-          { status: 402, headers: { 'Content-Type': 'application/json' } }
-        );
+          });
       }
       bookingPaid = true;
       return new Response(

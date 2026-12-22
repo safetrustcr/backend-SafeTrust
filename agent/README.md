@@ -22,7 +22,7 @@ Paid endpoints (`hold_dates`, `create_booking`) are wrapped with `@x402/fetch` +
 | Maximum deposit | `AGENT_MAX_DEPOSIT` | `50.00` USDC | Booking / deposit refused |
 | Stellar network | `STELLAR_NETWORK` | `testnet` | Rejects 402s or XDRs for any other network |
 
-Every 402 response is also checked against the configured `SAFETRUST_PLATFORM_WALLET` (`payTo`) and USDC SEP-41 contract address before signing.
+Every standard `PAYMENT-REQUIRED` challenge is checked in `onBeforePaymentCreation` against the configured network, `SAFETRUST_PLATFORM_WALLET` (`payTo`), USDC SEP-41 contract and amount before signing; the SDK `maxAmountPerPayment` spend cap is also set to `AGENT_MAX_FEE_PER_CALL` as a second barrier. The `PAYMENT-RESPONSE` transaction hash is saved in the ledger when the server sends it.
 
 ### 3. Human Confirmation & XDR Verification (`fund_deposit`)
 `fund_deposit` **never** signs without human confirmation for that booking:
@@ -49,6 +49,7 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 | :--- | :--- | :--- |
 | `STELLAR_SECRET_KEY` | Stellar secret key (`S...`) for the user's wallet | **Required** |
 | `STELLAR_NETWORK` | `testnet` or `mainnet` | `testnet` |
+| `STELLAR_RPC_URL` | Soroban RPC URL for x402 signing | Testnet SDK default; **required on mainnet** (agent refuses to start without it) |
 | `AGENT_PAYMENT_PROTOCOL` | Payment protocol for paid endpoints: `x402` or `mpp` | `x402` |
 | `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3001` |
 | `SAFETRUST_PLATFORM_WALLET` | Expected SafeTrust `payTo` address for x402 fees | Testnet platform wallet |

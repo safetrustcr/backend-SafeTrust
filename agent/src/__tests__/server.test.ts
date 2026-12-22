@@ -1546,4 +1546,37 @@ describe('MCP Booking Agent Server', () => {
 
     await client.close();
   });
+
+  it('does not reject startup from unused env config when a ledger is supplied', () => {
+    const saved = {
+      STELLAR_NETWORK: process.env.STELLAR_NETWORK,
+      STELLAR_RPC_URL: process.env.STELLAR_RPC_URL,
+      AGENT_PAYMENT_PROTOCOL: process.env.AGENT_PAYMENT_PROTOCOL,
+    };
+    process.env.STELLAR_NETWORK = 'mainnet';
+    delete process.env.STELLAR_RPC_URL;
+    process.env.AGENT_PAYMENT_PROTOCOL = 'x402';
+    try {
+      const ledger = new SpendingLedger({
+        maxFeePerCallUsdc: 0.1,
+        feeBudgetUsdc: 0.5,
+        maxDepositUsdc: 50,
+        network: 'mainnet',
+        expectedPayTo: PLATFORM_WALLET,
+        expectedAssetContract: getDefaultUsdcContract('mainnet'),
+        stellarRpcUrl: 'https://ledger-rpc.example',
+      });
+      expect(() =>
+        createBookingAgentServer({
+          secretKey: Keypair.random().secret(),
+          ledger,
+        })
+      ).not.toThrow();
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });
