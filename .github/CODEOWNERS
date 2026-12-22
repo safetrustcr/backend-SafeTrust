@@ -22,3 +22,11 @@
 /agent/package-lock.json   @sotoJ24
 /start.sh                  @sotoJ24
 /config.yaml               @sotoJ24
+/x402/mpp/package.json        @sotoJ24
+/x402/mpp/package-lock.json   @sotoJ24
+/webhook/src/middleware/      @sotoJ24
+/webhook/src/routes/webhooks/ @sotoJ24
+/.env.example                @sotoJ24
+/webhook/.env.example        @sotoJ24
+/Makefile                    @sotoJ24
+/.gitattributes              @sotoJ24
