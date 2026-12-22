@@ -6,6 +6,10 @@
 # Compose files current; this job is what catches a vulnerable OS package.
 name: docker security
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   pull_request:
     paths:
@@ -27,6 +31,7 @@ permissions:
 jobs:
   trivy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +68,7 @@ jobs:
   # instead of on a developer's machine.
   compose-config:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       # The stack refuses to start without these (`:?` interpolation in both
       # Compose files); rendering needs placeholder values only, and nothing
