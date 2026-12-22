@@ -1,7 +1,11 @@
 import { NextFunction, Request, RequestHandler, Response } from 'express'
 import { paymentMiddleware } from '@x402/express'
 import { optionalAuthMiddleware } from './auth.middleware'
-import { getActiveX402ResourceServer, getX402Config } from '../config/x402'
+import {
+  formatUsdcAmount,
+  getActiveX402ResourceServer,
+  getX402Config,
+} from '../config/x402'
 
 const paymentMiddlewares = new Map<string, RequestHandler>()
 
@@ -40,7 +44,7 @@ function getPropertyPaymentMiddleware(
       [routeKey]: {
         accepts: [{
           scheme: 'exact',
-          price: `$${price.toFixed(3)}`,
+          price: `$${formatUsdcAmount(price)}`,
           network: config.network,
           payTo: config.payTo,
         }],

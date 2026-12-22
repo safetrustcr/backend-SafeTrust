@@ -1,4 +1,5 @@
 import { StrKey } from '@stellar/stellar-sdk'
+import { numberToDecimalString } from '@x402/core/utils'
 import {
   HTTPFacilitatorClient,
   x402ResourceServer,
@@ -9,6 +10,19 @@ import { Network } from '@x402/core/types'
 
 export const X402_PRICE = '$0.10'
 export const DEFAULT_TESTNET_FACILITATOR_URL = 'https://x402.org/facilitator'
+
+/**
+ * Exact USDC decimal for a numeric amount. Stellar USDC has 7 decimal places,
+ * so sub-cent prices (e.g. the 0.001 USDC property-search fee) must never be
+ * rounded to cents: `toFixed(2)` would advertise `$0.00` and collapse distinct
+ * amounts onto the same idempotency key.
+ */
+export function formatUsdcAmount(amountUsdc: number): string {
+  if (!Number.isFinite(amountUsdc) || amountUsdc < 0) {
+    throw new Error(`Invalid USDC amount: ${amountUsdc}`)
+  }
+  return numberToDecimalString(amountUsdc)
+}
 
 export type StellarPaymentNetwork = 'stellar:testnet' | 'stellar:pubnet'
 

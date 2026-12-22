@@ -118,10 +118,11 @@ describe('app error classification', () => {
   })
 
   describe('CORS', () => {
-    it('allows a configured origin and exposes X-Request-Id', async () => {
+    it('allows a configured origin and exposes X-Request-Id and the x402 payment headers', async () => {
       const res = await request(app).get('/health/live').set('Origin', ALLOWED_ORIGIN)
       expect(res.headers['access-control-allow-origin']).toBe(ALLOWED_ORIGIN)
-      expect(res.headers['access-control-expose-headers']).toBe('X-Request-Id')
+      expect(res.headers['access-control-expose-headers'])
+        .toBe('X-Request-Id,PAYMENT-REQUIRED,PAYMENT-RESPONSE')
     })
 
     it('gives a foreign origin no CORS header', async () => {

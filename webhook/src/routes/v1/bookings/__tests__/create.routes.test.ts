@@ -6,6 +6,7 @@ const mockWithTransaction = jest.fn()
 const mockSettleBookingFee = jest.fn()
 const mockBindSettlementToReservation = jest.fn()
 const mockFindSettledBookingFee = jest.fn()
+const mockFindSettledPaymentReceipt = jest.fn()
 
 jest.mock('../../../../services/x402-settlement.service', () => ({
   settleBookingFee: (...args: unknown[]) => mockSettleBookingFee(...args),
@@ -13,6 +14,7 @@ jest.mock('../../../../services/x402-settlement.service', () => ({
   bindSettlementToReservation: (...args: unknown[]) =>
     mockBindSettlementToReservation(...args),
   findSettledBookingFee: (...args: unknown[]) => mockFindSettledBookingFee(...args),
+  findSettledPaymentReceipt: (...args: unknown[]) => mockFindSettledPaymentReceipt(...args),
 }))
 
 jest.mock('../../../../db/pool', () => ({
@@ -59,6 +61,7 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     })
     mockBindSettlementToReservation.mockResolvedValue(undefined)
     mockFindSettledBookingFee.mockResolvedValue(undefined)
+    mockFindSettledPaymentReceipt.mockResolvedValue(null)
     process.env.X402_ENABLED = 'true'
     process.env.SAFETRUST_PLATFORM_WALLET = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
     setX402Engine({
@@ -192,6 +195,61 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     // Crucial check: withTransaction was not invoked to re-convert or re-deploy
     expect(mockWithTransaction).not.toHaveBeenCalled()
     // A retry of an already-converted hold must not settle the fee again
+    expect(mockSettleBookingFee).not.toHaveBeenCalled()
+  })
+
+  it('returns the booking-fee receipt on an idempotent retry of a converted hold', async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: HOLD_ID,
+          tenant_id: 'safetrust',
+          apartment_id: APT_ID,
+          user_id: 'agent-1',
+          status: 'converted',
+          expires_at: new Date(Date.now() + 600000),
+          is_expired: false,
+          reservation_id: 'res-existing-123',
+          contract_id: 'CAATN5DEXISTING000000000000000000000000000000000000000001',
+          unsigned_xdr: 'AAAA_EXISTING_UNSIGNED_XDR_123',
+          quote_deposit: '50.00',
+          asset_code: 'USDC',
+        },
+      ],
+    })
+    mockFindSettledPaymentReceipt.mockResolvedValueOnce({
+      idempotencyKey: 'payment-key',
+      transactionHash: 'fee-tx-1',
+      network: 'stellar:testnet',
+      payer: 'GB7TAYRUZTW6PC7L2L5Q2K4M6N8P2Q4R6S8T2U4V6W8X2Y4Z6A2B4C6D',
+      amountUsdc: 0.10,
+      reused: true,
+      reservationId: 'res-existing-123',
+    })
+
+    const res = await request(app('agent-1'))
+      .post('/api/v1/bookings')
+      .set('x-payment', 'valid-x402-proof')
+      .send({ hold_id: HOLD_ID })
+
+    expect(res.status).toBe(200)
+    expect(res.headers['payment-response']).toEqual(expect.any(String))
+    const settleResponse = JSON.parse(
+      Buffer.from(res.headers['payment-response'] as string, 'base64').toString('utf8')
+    )
+    expect(settleResponse).toEqual({
+      success: true,
+      transaction: 'fee-tx-1',
+      network: 'stellar:testnet',
+      payer: 'GB7TAYRUZTW6PC7L2L5Q2K4M6N8P2Q4R6S8T2U4V6W8X2Y4Z6A2B4C6D',
+    })
+    expect(res.body.payment).toEqual({
+      transaction: 'fee-tx-1',
+      network: 'stellar:testnet',
+      amount_usdc: 0.10,
+      payer: 'GB7TAYRUZTW6PC7L2L5Q2K4M6N8P2Q4R6S8T2U4V6W8X2Y4Z6A2B4C6D',
+      reused: true,
+    })
     expect(mockSettleBookingFee).not.toHaveBeenCalled()
   })
 

@@ -14,9 +14,11 @@ jest.mock('../../../../repositories/hold.repository', () => ({
 
 const mockSettleBookingFee = jest.fn()
 const mockFindSettledHoldFee = jest.fn()
+const mockFindSettledPaymentReceipt = jest.fn()
 jest.mock('../../../../services/x402-settlement.service', () => ({
   settleBookingFee: (...a: unknown[]) => mockSettleBookingFee(...a),
   findSettledHoldFee: (...a: unknown[]) => mockFindSettledHoldFee(...a),
+  findSettledPaymentReceipt: (...a: unknown[]) => mockFindSettledPaymentReceipt(...a),
 }))
 
 import bookingsRouter from '../index'
@@ -75,6 +77,7 @@ describe('v1 booking holds routes', () => {
       validateX402Payment: () => JSON.stringify({ is_valid: true, payer_address: 'GPAYER', amount_usdc: 0.01, network: 'stellar:testnet' }),
     })
     mockFindSettledHoldFee.mockResolvedValue(undefined)
+    mockFindSettledPaymentReceipt.mockResolvedValue(null)
   })
 
   it('answers 402 with a 0.01 USDC requirement when no payment is sent', async () => {
@@ -126,6 +129,42 @@ describe('v1 booking holds routes', () => {
       mockQuery.mock.invocationCallOrder[0]
     )
     expect(mockQuery.mock.calls[0][0]).toContain("status = 'active'")
+  })
+
+  it('returns the settlement receipt in PAYMENT-RESPONSE and the response body', async () => {
+    mockCreate.mockResolvedValue({ id: 'h1', expires_at: LIVE_EXPIRY, quote_deposit: '45', asset_code: 'USDC', price_total: '150.00' })
+    mockSettleBookingFee.mockResolvedValue({ idempotencyKey: 'k', transactionHash: 'tx', reused: false })
+    mockFindSettledPaymentReceipt.mockResolvedValue({
+      idempotencyKey: 'k',
+      transactionHash: 'tx-123',
+      network: 'stellar:testnet',
+      payer: 'GPAYER',
+      amountUsdc: 0.01,
+      reused: false,
+      reservationId: null,
+    })
+    mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+
+    const res = await request(app('u1')).post('/api/v1/bookings/hold').set('x-payment', 'abc').send(body)
+
+    expect(res.status).toBe(201)
+    expect(res.headers['payment-response']).toEqual(expect.any(String))
+    const settleResponse = JSON.parse(
+      Buffer.from(res.headers['payment-response'] as string, 'base64').toString('utf8')
+    )
+    expect(settleResponse).toEqual({
+      success: true,
+      transaction: 'tx-123',
+      network: 'stellar:testnet',
+      payer: 'GPAYER',
+    })
+    expect(res.body.payment).toEqual({
+      transaction: 'tx-123',
+      network: 'stellar:testnet',
+      amount_usdc: 0.01,
+      payer: 'GPAYER',
+      reused: false,
+    })
   })
 
   it('keeps the legacy x-payment header working', async () => {

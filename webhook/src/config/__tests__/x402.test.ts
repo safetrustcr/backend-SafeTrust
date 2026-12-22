@@ -4,6 +4,7 @@ import {
   getX402Config,
   createFacilitatorClient,
   buildX402ResourceServer,
+  formatUsdcAmount,
   X402_PRICE,
   DEFAULT_TESTNET_FACILITATOR_URL,
 } from '../x402'
@@ -112,6 +113,22 @@ describe('x402 config module', () => {
       expect(config.network).toBe('stellar:pubnet')
       expect(config.facilitatorUrl).toBe('https://channels.openzeppelin.com/x402')
       expect(config.facilitatorApiKey).toBe('test-api-key')
+    })
+  })
+
+  describe('formatUsdcAmount', () => {
+    it('keeps sub-cent prices exact instead of rounding to cents', () => {
+      expect(formatUsdcAmount(0.001)).toBe('0.001')
+      expect(formatUsdcAmount(0.0000001)).toBe('0.0000001')
+      expect(formatUsdcAmount(0.1)).toBe('0.1')
+      expect(formatUsdcAmount(0.01)).toBe('0.01')
+      expect(formatUsdcAmount(1.5)).toBe('1.5')
+      expect(formatUsdcAmount(0)).toBe('0')
+    })
+
+    it('rejects invalid amounts', () => {
+      expect(() => formatUsdcAmount(-1)).toThrow(/Invalid USDC amount/)
+      expect(() => formatUsdcAmount(Number.NaN)).toThrow(/Invalid USDC amount/)
     })
   })
 

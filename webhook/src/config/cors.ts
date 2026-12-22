@@ -54,7 +54,12 @@ export function resolveCorsPolicy(env: NodeJS.ProcessEnv = process.env): CorsPol
 }
 
 export function corsOptions(policy: CorsPolicy): CorsOptions {
-  const shared: CorsOptions = { exposedHeaders: ['X-Request-Id'], maxAge: 600 }
+  // PAYMENT-REQUIRED / PAYMENT-RESPONSE carry the x402 v2 challenge and the
+  // settlement receipt; browsers must be able to read them on paid routes.
+  const shared: CorsOptions = {
+    exposedHeaders: ['X-Request-Id', 'PAYMENT-REQUIRED', 'PAYMENT-RESPONSE'],
+    maxAge: 600,
+  }
   switch (policy.kind) {
     case 'any':       return { ...shared, origin: '*' }
     case 'allowlist': return { ...shared, origin: policy.origins }

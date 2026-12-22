@@ -17,6 +17,7 @@ import reservationsRoute from './reservations'
 import escrowClaimsRoute from './escrow-claims'
 import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
+import walletSignInRoutes from './auth/wallet-signin'
 
 const router = express.Router()
 
@@ -28,6 +29,9 @@ router.use(initializeRoute)
 
 // ── 3. Optional-session agent discovery routes ────────────────────────────────
 router.use('/api/v1/properties', v1PropertiesRoute)
+
+// ── 3b. Wallet-only agent sign-in (public; issues wallet-session tokens) ──────
+router.use('/api/auth/wallet-challenge', walletSignInRoutes)
 
 // ── 4. Authenticated routes (Firebase auth required) ──────────────────────────
 router.use('/api', apiRouteIpRateLimit, authMiddleware as unknown as RequestHandler, apiRateLimit)
