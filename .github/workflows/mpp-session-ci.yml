@@ -4,12 +4,12 @@ on:
   push:
     paths:
       - 'x402/mpp-session/**'
-      - 'migrations/safetrust/1796600000000_mpp_session_channels/**'
+      - 'migrations/safetrust/1796700000000_mpp_session_channels/**'
       - '.github/workflows/mpp-session-ci.yml'
   pull_request:
     paths:
       - 'x402/mpp-session/**'
-      - 'migrations/safetrust/1796600000000_mpp_session_channels/**'
+      - 'migrations/safetrust/1796700000000_mpp_session_channels/**'
       - '.github/workflows/mpp-session-ci.yml'
 
 permissions:

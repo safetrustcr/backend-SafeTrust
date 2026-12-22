@@ -32,8 +32,8 @@ RUN curl -fsSL "https://github.com/hasura/graphql-engine/releases/download/${HAS
 
 # Pinned yq (used by bin/prepare-test-db instead of downloading it at runtime).
 RUN ARCH=$(case "$(uname -m)" in aarch64|arm64) echo arm64;; *) echo amd64;; esac) \
-    && YQ_SHA256=$(case "${ARCH}" in arm64) echo 8c12fcc10e14774ca6624cc282f092a526568b036fe1192258c3aecbad56d063;; *) echo 6dc2d0cd4e0caca5aeffd0d784a48263591080e4a0895abe69f3a76eb50d1ba3;; esac) \
-    && curl -fsSL "https://github.com/mikefarah/yq/releases/download/v4.44.1/yq_linux_${ARCH}" -o /usr/local/bin/yq \
+    && YQ_SHA256=$(case "${ARCH}" in arm64) echo 69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9;; *) echo 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9;; esac) \
+    && curl -fsSL "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_${ARCH}" -o /usr/local/bin/yq \
     && echo "${YQ_SHA256}  /usr/local/bin/yq" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/yq
 

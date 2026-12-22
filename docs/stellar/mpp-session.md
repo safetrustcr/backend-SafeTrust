@@ -122,7 +122,7 @@ Each paid request writes a row to `safetrust.mpp_session_payments` with the amou
 | `MPP_SESSION_CLOSE_JOB_INTERVAL_SECONDS` | `60` | Close job period inside `npm start`. |
 | `MPP_SESSION_CLOSE_JOB` | `true` | Set `false` to run the job separately. |
 | `MPP_SESSION_RPC_URL` | `https://soroban-testnet.stellar.org` | Soroban RPC. |
-| `MPP_SESSION_DATABASE_URL` / `DATABASE_URL` | — | PostgreSQL (migration `1796600000000_mpp_session_channels`). |
+| `MPP_SESSION_DATABASE_URL` / `DATABASE_URL` | — | PostgreSQL (migration `1796700000000_mpp_session_channels`). |
 | `MPP_SESSION_PORT` | `3402` | HTTP port. |
 
 ### Pinning the contract build
