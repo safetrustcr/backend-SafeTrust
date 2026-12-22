@@ -272,6 +272,9 @@ services:
       PGUSER: postgres
       PGDATABASE: postgres
       PGPASSWORD: ${TEST_POSTGRES_PASSWORD:-postgrespassword}
+      HASURA_DB_PASSWORD: ${TEST_HASURA_DB_PASSWORD:-hasura-test-password}
+      HASURA_METADATA_DB_PASSWORD: ${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}
+      WEBHOOK_DB_PASSWORD: ${TEST_WEBHOOK_DB_PASSWORD:-webhook-test-password}
     working_dir: /app
     command: ["bash", "bin/prepare-test-db", "--with-seeds"]
     depends_on:

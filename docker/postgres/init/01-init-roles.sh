@@ -49,14 +49,15 @@ END
 $$;
 
 ALTER ROLE hasura
-    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD :'hasura_password';
+    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE hasura_metadata
-    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD :'metadata_password';
+    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE webhook
-    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-    PASSWORD :'webhook_password';
+    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE hasura SET statement_timeout = '30s';
+ALTER ROLE hasura SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE webhook SET statement_timeout = '30s';
+ALTER ROLE webhook SET idle_in_transaction_session_timeout = '60s';
 
 -- ── Connection scope ─────────────────────────────────────────────────────────
 REVOKE ALL ON DATABASE :"app_db" FROM PUBLIC;
@@ -119,17 +120,101 @@ ALTER ROLE hasura SET search_path TO safetrust, hotel_industry, public;
 ALTER ROLE webhook SET search_path TO safetrust, public;
 SQL
 
-# Hasura creates source event-trigger catalog objects in hdb_catalog. Provision
-# each tenant catalog ahead of time, owned by hasura, so runtime starts without
-# database CREATE privileges.
+# Each tenant has its own extensions, schemas, and grants. Reapplying this
+# block also repairs existing database volumes before migrations run.
 for tenant_db in safetrust hotel_industry; do
+    tenant_schema="$tenant_db"
     psql -v ON_ERROR_STOP=1 --quiet \
         --username "$POSTGRES_USER" \
-        --dbname "$tenant_db" <<'SQL'
+        --dbname "$tenant_db" \
+        -v tenant_schema="$tenant_schema" \
+        -v schema_owner="$POSTGRES_USER" <<'SQL'
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA public;
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+CREATE SCHEMA IF NOT EXISTS :"tenant_schema" AUTHORIZATION :"schema_owner";
+ALTER SCHEMA :"tenant_schema" OWNER TO :"schema_owner";
+GRANT USAGE ON SCHEMA :"tenant_schema" TO hasura;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA :"tenant_schema", public TO hasura;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA :"tenant_schema", public TO hasura;
+
 CREATE SCHEMA IF NOT EXISTS hdb_catalog AUTHORIZATION hasura;
 GRANT USAGE ON SCHEMA hdb_catalog TO hasura;
 ALTER SCHEMA hdb_catalog OWNER TO hasura;
+
+DO $$
+DECLARE
+    object_record record;
+BEGIN
+    FOR object_record IN
+        SELECT c.relkind, format('%I.%I', n.nspname, c.relname) AS object_name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'hdb_catalog'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+    LOOP
+        CASE object_record.relkind
+            WHEN 'S' THEN
+                EXECUTE format('ALTER SEQUENCE %s OWNER TO hasura', object_record.object_name);
+            WHEN 'v' THEN
+                EXECUTE format('ALTER VIEW %s OWNER TO hasura', object_record.object_name);
+            WHEN 'm' THEN
+                EXECUTE format('ALTER MATERIALIZED VIEW %s OWNER TO hasura', object_record.object_name);
+            WHEN 'f' THEN
+                EXECUTE format('ALTER FOREIGN TABLE %s OWNER TO hasura', object_record.object_name);
+            ELSE
+                EXECUTE format('ALTER TABLE %s OWNER TO hasura', object_record.object_name);
+        END CASE;
+    END LOOP;
+
+    FOR object_record IN
+        SELECT p.prokind, p.oid::regprocedure AS signature
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'hdb_catalog'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format(
+            'ALTER %s %s OWNER TO hasura',
+            CASE object_record.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            object_record.signature
+        );
+    END LOOP;
+END
+$$;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA :"tenant_schema"
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO hasura;
+ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA :"tenant_schema"
+    GRANT USAGE, SELECT ON SEQUENCES TO hasura;
 SQL
+
+    if [[ "$tenant_db" == safetrust ]]; then
+        psql -v ON_ERROR_STOP=1 --quiet \
+            --username "$POSTGRES_USER" \
+            --dbname "$tenant_db" <<'SQL'
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+GRANT USAGE ON SCHEMA safetrust, public TO webhook;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust TO webhook;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust TO webhook;
+ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA safetrust
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO webhook;
+ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA safetrust
+    GRANT USAGE, SELECT ON SEQUENCES TO webhook;
+SQL
+    fi
 done
+
+# Grant the service roles their existing tenant objects before rotating passwords.
+psql -v ON_ERROR_STOP=1 --quiet \
+    --username "$POSTGRES_USER" \
+    --dbname "$POSTGRES_DB" \
+    -v hasura_password="$HASURA_DB_PASSWORD" \
+    -v metadata_password="$HASURA_METADATA_DB_PASSWORD" \
+    -v webhook_password="$WEBHOOK_DB_PASSWORD" <<'SQL'
+ALTER ROLE hasura PASSWORD :'hasura_password';
+ALTER ROLE hasura_metadata PASSWORD :'metadata_password';
+ALTER ROLE webhook PASSWORD :'webhook_password';
+SQL
 
 echo "[init-roles] created roles hasura, hasura_metadata, webhook (non-superuser)"

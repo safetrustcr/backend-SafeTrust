@@ -43,6 +43,11 @@ ADMIN_SECRET="${HASURA_ADMIN_SECRET:-${HASURA_GRAPHQL_ADMIN_SECRET:?Hasura admin
 : "${PGPASSWORD:?PGPASSWORD is required}"
 export PGHOST PGUSER PGDATABASE PGPASSWORD
 
+# Repair roles, tenant schemas, extensions, and catalog ownership even when the
+# test database volume predates the current initialization script.
+POSTGRES_USER="$PGUSER" POSTGRES_DB="$PGDATABASE" \
+  bash docker/postgres/init/01-init-roles.sh
+
 set_migration_ddl() {
   local action="$1" preposition
   case "$action" in
@@ -55,7 +60,7 @@ set_migration_ddl() {
   esac
   for db in safetrust hotel_industry; do
     psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
-      -c "${action} CREATE ON SCHEMA safetrust, hotel_industry, public ${preposition} hasura"
+      -c "${action} CREATE ON SCHEMA ${db}, public ${preposition} hasura"
   done
 }
 
@@ -78,8 +83,8 @@ for tenant in safetrust hotel_industry; do
     -H 'Content-Type: application/json' -d "$payload" >/dev/null
 done
 
-set_migration_ddl GRANT
 trap 'set_migration_ddl REVOKE >/dev/null 2>&1 || true' EXIT
+set_migration_ddl GRANT
 for tenant in safetrust hotel_industry; do
   echo "[migrate-test] Migrating tenant: $tenant"
   hasura migrate apply --database-name "$tenant" --endpoint "$ENDPOINT" --admin-secret "$ADMIN_SECRET"
