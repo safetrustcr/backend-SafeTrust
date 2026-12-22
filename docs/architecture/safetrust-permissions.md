@@ -92,10 +92,12 @@ rules.
 ## Agent payments
 
 `safetrust.x402_settlements` is tracked and read-only for `guest` and `host`.
-It records one row per x402 settlement attempt, so it holds the bookkeeping a
-client must never see or change: `claim_token` (the ownership token of the
-request currently settling the row), `idempotency_key`, `error`, `attempts` and
-`metadata`.
+It records one row per x402 settlement, so it holds the bookkeeping a client
+must never see or change: `claim_token` (the ownership token of the request
+currently settling the row), `idempotency_key`, `error`, `attempts` and
+`metadata`. A retry of the same payment proof does not insert a second row: it
+updates the existing one and increments `attempts`, which is why the row count
+is the number of settlements, not the number of attempts.
 
 | Role | Select | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
