@@ -318,7 +318,7 @@ describe('public route boundary', () => {
     )]
       .filter((match) => match.index! < authBoundary)
       .map((match) => match[3])
-    expect(preAuthMounts).toEqual(['v1PropertiesRoute'])
+    expect(preAuthMounts).toEqual(['v1PropertiesRoute', 'v1AgentServicesRoute'])
     expect(routesIndex.indexOf('router.use(confirmTransactionRoute)')).toBeGreaterThan(authBoundary)
 
     const directRouterRoutes = [...routesIndex.matchAll(

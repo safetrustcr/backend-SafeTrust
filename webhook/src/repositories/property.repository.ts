@@ -190,6 +190,7 @@ export async function findPropertyVerification(
          SELECT 1
          FROM safetrust.user_wallets uw
          WHERE uw.user_id = a.owner_id
+           AND uw.ownership_verified_at IS NOT NULL
        ) AS host_has_verified_wallet,
        (
          SELECT COUNT(*)::int

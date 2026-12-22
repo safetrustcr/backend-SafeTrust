@@ -107,8 +107,8 @@ export async function insertVerifiedWallet(
   isPrimary: boolean
 ): Promise<void> {
   await client.query(
-    `INSERT INTO safetrust.user_wallets (user_id, wallet_address, chain_type, is_primary)
-     VALUES ($1, $2, 'STELLAR', $3)`,
+    `INSERT INTO safetrust.user_wallets (user_id, wallet_address, chain_type, is_primary, ownership_verified_at)
+     VALUES ($1, $2, 'STELLAR', $3, NOW())`,
     [uid, address, isPrimary]
   )
 }
