@@ -33,12 +33,11 @@ const METADATA_ROOT = path.join("metadata", "tenants");
 /**
  * Tables whose permissions are security sensitive.
  *
- * - `writableRoles` lists the roles that may ever write. Empty means the table
- *   is written by the webhook service only, so no role may have an insert,
- *   update or delete permission.
  * - `guestHiddenColumns` are internal bookkeeping (ownership tokens,
  *   idempotency keys, retry counters, raw provider payloads) and must never
- *   reach the client.
+ *   reach the client. No rule allows a role to write: every insert, update or
+ *   delete permission on a listed table is a failure, because the webhook
+ *   service is the only writer.
  * - `guestFilterPath` is the relationship chain the guest filter must follow,
  *   and `guestMustFilterOn` the session variable its leaf must be compared to.
  *   The filter has to be exactly that chain: one extra branch (`_or`, `_and`,
@@ -48,7 +47,6 @@ const RULES = [
   {
     tenant: "safetrust",
     table: "x402_settlements",
-    writableRoles: [],
     guestHiddenColumns: [
       "claim_token",
       "idempotency_key",
@@ -228,7 +226,14 @@ function nestedLines(lines, index, options = {}) {
   const base = indentOf(lines[index]);
   const nested = [];
   for (let i = index + 1; i < lines.length; i += 1) {
-    if (lines[i].trim().length === 0) {
+    const trimmed = lines[i].trim();
+    if (trimmed.length === 0) {
+      nested.push(lines[i]);
+      continue;
+    }
+    // A comment has no indentation meaning in YAML, so it must not end the
+    // block: `- id`, `# bookkeeping`, `- claim_token` is still one sequence.
+    if (trimmed.startsWith("#")) {
       nested.push(lines[i]);
       continue;
     }
@@ -460,10 +465,16 @@ function checkTenant(tenant) {
 
   const included = readLines(indexPath)
     // A trailing comment (`- "!include missing.yaml" # table removed`) is valid
-    // YAML; without allowing it the entry is dropped and never validated.
-    .map((line) => line.match(/^-\s*"!include\s+([^"]+)"\s*(?:#.*)?$/))
-    .filter(Boolean)
-    .map((match) => match[1]);
+    // YAML; without allowing it the entry is dropped and never validated. The
+    // scalar may be double or single quoted, so both forms are read.
+    .map((line) => {
+      const match = line.match(
+        /^-\s*(?:"(!include\s+[^"]+)"|'(!include\s+[^']+)')\s*(?:#.*)?$/,
+      );
+      if (!match) return null;
+      return (match[1] ?? match[2]).replace(/^!include\s+/, "");
+    })
+    .filter(Boolean);
 
   const present = fs
     .readdirSync(tablesDir)
