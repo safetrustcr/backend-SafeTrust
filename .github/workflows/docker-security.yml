@@ -1,4 +1,4 @@
-# Builds the webhook image and scans it, plus the Dockerfile/Compose
+# Builds and scans the webhook and Hasura CLI images, plus the Dockerfile/Compose
 # configuration, for fixable HIGH/CRITICAL vulnerabilities, and renders both
 # Compose files so a broken anchor, service or required variable fails on the PR.
 #
@@ -15,14 +15,20 @@ on:
     - cron: '0 9 * * 1'
   pull_request:
     paths:
+      - 'Dockerfile'
       - '**/Dockerfile*'
+      - 'bin/**'
+      - 'start.sh'
       - 'docker-compose*.yml'
       - 'docker/**'
       - '.github/workflows/docker-security.yml'
   push:
     branches: [main]
     paths:
+      - 'Dockerfile'
       - '**/Dockerfile*'
+      - 'bin/**'
+      - 'start.sh'
       - 'docker-compose*.yml'
       - 'docker/**'
       - '.github/workflows/docker-security.yml'
@@ -52,6 +58,34 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           exit-code: '1'
+
+  trivy-hasura-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Hasura CLI image
+        run: docker build -t safetrust-hasura-cli:scan -f Dockerfile .
+
+      # aquasecurity/trivy-action v0.36.0 — pinned by commit SHA.
+      - name: Scan Hasura CLI image (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: safetrust-hasura-cli:scan
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: os,library
+          exit-code: '1'
+
+  trivy-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # aquasecurity/trivy-action v0.36.0 — pinned by commit SHA.
       # .trivyignore.yaml holds one rule/path exception (AVD-DS-0002 on
