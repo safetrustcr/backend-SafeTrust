@@ -11,6 +11,28 @@ updates:
       - dependency-name: "typescript"
         versions: [">= 7"]
 
+  - package-ecosystem: "npm"
+    directory: "/agent"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    ignore:
+      # ts-jest 29 supports TypeScript >=4.3 <7; TypeScript 7 makes `npm ci`
+      # fail with ERESOLVE.
+      - dependency-name: "typescript"
+        versions: [">= 7"]
+
+  - package-ecosystem: "npm"
+    directory: "/x402/mpp"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    ignore:
+      # @stellar/mpp 0.7.1 declares peer mppx@"^0.6.29"; mppx >= 0.7 makes
+      # `npm ci` fail with ERESOLVE (#957).
+      - dependency-name: "mppx"
+        versions: [">= 0.7"]
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

@@ -39,7 +39,7 @@ jobs:
 
       - name: Install MPP client dependencies
         working-directory: x402/mpp
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Type-check MPP client
         working-directory: x402/mpp
@@ -51,7 +51,7 @@ jobs:
 
       - name: Install agent dependencies
         working-directory: agent
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Type-check agent
         working-directory: agent
