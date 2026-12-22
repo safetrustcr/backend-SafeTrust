@@ -5,7 +5,7 @@
 # parser reads it as extra FROM arguments and fails the build.
 # THE IMAGE RUNS AS A NON-ROOT USER AND CONTAINS ONLY THE HASURA PROJECT, never
 # the repository (no .env files, keys, CI config or docs).
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 # --no-install-recommends keeps the package set minimal; the apt cache is
 # removed so the layer does not ship package indexes. postgresql-client (psql)
