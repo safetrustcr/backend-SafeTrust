@@ -11,6 +11,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  schedule:
+    - cron: '0 9 * * 1'
   pull_request:
     paths:
       - '**/Dockerfile*'

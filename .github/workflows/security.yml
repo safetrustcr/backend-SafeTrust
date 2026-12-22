@@ -5,6 +5,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  schedule:
+    - cron: '0 9 * * 1'
   pull_request:
     branches:
       - main
@@ -122,7 +124,9 @@ jobs:
 
       - name: Scan PR/push commits with gitleaks
         run: |
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
+          if [ "${EVENT_NAME}" = "schedule" ]; then
+            LOG_RANGE=""
+          elif [ "${EVENT_NAME}" = "pull_request" ]; then
             LOG_RANGE="${PR_BASE_SHA}..${PR_HEAD_SHA}"
           elif [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && [ -n "${PUSH_BEFORE_SHA}" ]; then
             LOG_RANGE="${PUSH_BEFORE_SHA}..${GITHUB_SHA}"
@@ -136,7 +140,11 @@ jobs:
             echo "::error file=.gitleaks.toml::.gitleaks.toml is missing; the secret scan needs it. Restore it instead of deleting it."
             exit 1
           fi
-          /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${LOG_RANGE}"
+          if [ "${EVENT_NAME}" = "schedule" ]; then
+            /tmp/gitleaks git --config .gitleaks.toml --redact --verbose
+          else
+            /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${LOG_RANGE}"
+          fi
 
   suspicious-code:
     name: Suspicious-Code Check
