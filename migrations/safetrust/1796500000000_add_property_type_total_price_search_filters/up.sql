@@ -56,7 +56,7 @@ AS $$
     AND (furnished_filter IS NULL OR furnished = furnished_filter)
     AND (
       property_type_filter IS NULL
-      OR category = ANY(property_type_filter)
+      OR LOWER(COALESCE(NULLIF(BTRIM(category), ''), 'apartment')) = ANY(property_type_filter)
     )
     AND (
       max_total_price IS NULL

@@ -205,11 +205,10 @@ export function createBookingAgentServer(
         'Search available SafeTrust properties by location, dates, guests, bedrooms, or price. Free with wallet session.',
       inputSchema: {
         location: z.string().optional().describe('City, region, or property name filter'),
-        check_in: z.string().optional().describe('Check-in date (YYYY-MM-DD)'),
-        check_out: z.string().optional().describe('Check-out date (YYYY-MM-DD)'),
-        guests: z.number().int().positive().optional().describe('Number of guests'),
+        check_in: z.string().describe('Required check-in date (YYYY-MM-DD)'),
+        check_out: z.string().describe('Required check-out date (YYYY-MM-DD)'),
+        guests: z.number().int().positive().describe('Required number of guests'),
         min_bedrooms: z.number().int().positive().optional().describe('Minimum bedrooms'),
-        min_price: z.number().positive().optional().describe('Minimum price in USDC'),
         max_price: z.number().positive().optional().describe('Maximum price in USDC'),
         max_total_price: z.string()
           .regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/)
@@ -218,7 +217,6 @@ export function createBookingAgentServer(
         property_type: z.array(z.enum(PROPERTY_TYPES)).min(1)
           .optional()
           .describe('Property types to include: apartment, house, or cottage'),
-        pet_friendly: z.boolean().optional().describe('Filter by pet-friendly properties'),
         limit: z.number().int().positive().max(50).optional().describe('Max results to return'),
       },
     },
@@ -230,17 +228,16 @@ export function createBookingAgentServer(
           checkOut: args.check_out,
           guests: args.guests,
           minBedrooms: args.min_bedrooms,
-          minPrice: args.min_price,
           maxPrice: args.max_price,
           maxTotalPrice: args.max_total_price,
           propertyType: args.property_type,
-          petFriendly: args.pet_friendly,
           limit: args.limit,
         });
         return toolOk({
           fee_usdc: 0,
           billing: 'FREE (session)',
-          total: result.total,
+          results_returned: result.properties.length,
+          has_more: result.hasMore,
           properties: result.properties,
         });
       } catch (err) {

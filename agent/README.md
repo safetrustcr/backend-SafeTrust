@@ -118,7 +118,10 @@ claude mcp add safetrust-booking \
 
 ## Available MCP Tools
 
-- `search_properties` — Search SafeTrust properties (free session)
+- `search_properties` — Search by required check-in/check-out dates and
+  guests, with optional location, minimum bedrooms, nightly or total-stay
+  price, and property-type filters. Results include the returned count and
+  whether another page is available (free session).
 - `check_availability` — Check dates and get total + deposit quote (free session)
 - `hold_dates` — Place a temporary hold on dates (paid via x402)
 - `release_hold` — Release a date hold (free)

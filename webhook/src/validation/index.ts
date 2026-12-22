@@ -137,8 +137,12 @@ export const propertySearchQuerySchema = z.object({
   ]).refine(isDatabaseInteger, 'Must be a 32-bit integer').optional(),
   max_price: nonNegativeAmountQuery.optional(),
   max_total_price: nonNegativeAmountQuery.optional(),
-  property_type: z.string()
-    .transform((value) => value.split(',').map((type) => type.trim().toLowerCase()))
+  property_type: z.union([z.string(), z.array(z.string())])
+    .transform((value) =>
+      (Array.isArray(value) ? value : [value])
+        .flatMap((type) => type.split(','))
+        .map((type) => type.trim().toLowerCase())
+    )
     .pipe(z.array(z.enum(PROPERTY_TYPES)).min(1))
     .optional(),
   page: positiveIntegerQuery.default(1),

@@ -47,22 +47,20 @@ export type PropertyType = typeof PROPERTY_TYPES[number];
 
 export interface SearchPropertiesParams {
   location?: string;
-  checkIn?: string;
-  checkOut?: string;
-  guests?: number;
+  checkIn: string;
+  checkOut: string;
+  guests: number;
   minBedrooms?: number;
-  minPrice?: number;
   maxPrice?: number;
   maxTotalPrice?: string;
   propertyType?: PropertyType[];
-  petFriendly?: boolean;
   page?: number;
   limit?: number;
 }
 
 export interface SearchPropertiesResponse {
   properties: PropertyListing[];
-  total: number;
+  hasMore: boolean;
   feePaidUsdc: number;
 }
 
@@ -359,7 +357,7 @@ export class SafeTrustApiClient {
    * Free session call: search SafeTrust properties (`/api/v1/properties/search`).
    */
   public async searchProperties(
-    params: SearchPropertiesParams = {}
+    params: SearchPropertiesParams
   ): Promise<SearchPropertiesResponse> {
     const headers = await this.getSessionHeaders();
     const qs = new URLSearchParams();
@@ -371,16 +369,12 @@ export class SafeTrustApiClient {
       qs.set('bedrooms', String(params.minBedrooms));
       qs.set('min_bedrooms', String(params.minBedrooms));
     }
-    if (params.minPrice !== undefined) qs.set('minPrice', String(params.minPrice));
     if (params.maxPrice !== undefined) qs.set('max_price', String(params.maxPrice));
     if (params.maxTotalPrice !== undefined) {
       qs.set('max_total_price', params.maxTotalPrice);
     }
     if (params.propertyType !== undefined) {
       qs.set('property_type', params.propertyType.join(','));
-    }
-    if (params.petFriendly !== undefined) {
-      qs.set('petFriendly', String(params.petFriendly));
     }
     if (params.page !== undefined) qs.set('page', String(params.page));
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
@@ -404,8 +398,11 @@ export class SafeTrustApiClient {
     const data = (await response.json()) as {
       properties?: Array<Record<string, unknown>>;
       apartments?: Array<Record<string, unknown>>;
-      total?: number;
+      has_more?: unknown;
     };
+    if (typeof data.has_more !== 'boolean') {
+      throw new Error('search_properties response is missing has_more');
+    }
 
     const rawList = data.properties ?? data.apartments ?? [];
     const properties: PropertyListing[] = rawList.map((item) => {
@@ -449,7 +446,7 @@ export class SafeTrustApiClient {
 
     return {
       properties,
-      total: typeof data.total === 'number' ? data.total : properties.length,
+      hasMore: data.has_more,
       feePaidUsdc: 0,
     };
   }

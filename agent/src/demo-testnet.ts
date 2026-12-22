@@ -93,7 +93,7 @@ export async function runTestnetTranscript(
     if (url.includes('/api/v1/properties') && !url.includes('/availability')) {
       return new Response(
         JSON.stringify({
-          total: 2,
+          has_more: false,
           properties: [
             {
               id: propertyId,
@@ -244,8 +244,15 @@ export async function runTestnetTranscript(
     schemeClient: mockSchemeClient,
   });
 
-  const searchRes = await api.searchProperties({ guests: 4, minBedrooms: 2 });
-  lines.push(`search_properties   FREE (session)  ${searchRes.total} found`);
+  const searchRes = await api.searchProperties({
+    checkIn: '2099-12-15',
+    checkOut: '2099-12-20',
+    guests: 4,
+    minBedrooms: 2,
+  });
+  lines.push(
+    `search_properties   FREE (session)  ${searchRes.properties.length} returned${searchRes.hasMore ? ', more available' : ''}`
+  );
 
   const avail = await api.checkAvailability({
     propertyId,
