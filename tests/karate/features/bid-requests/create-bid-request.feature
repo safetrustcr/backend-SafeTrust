@@ -65,8 +65,8 @@ Feature: POST /api/bid-requests
     And request { "proposed_price": 1000 }
     When method POST
     Then status 400
-    And match response.error == 'validation_failed'
-    And match response.fields == '#object'
+    And match response.error == 'Missing required fields'
+    And match response.code == 'validation_error'
 
   Scenario: Non-UUID apartmentId → 400
     Given path '/api/bid-requests'
@@ -82,8 +82,8 @@ Feature: POST /api/bid-requests
     """
     When method POST
     Then status 400
-    And match response.error == 'validation_failed'
-    And match response.fields.apartmentId == '#string'
+    And match response.error == 'apartmentId must be a valid UUID'
+    And match response.code == 'validation_error'
 
   Scenario: Boolean proposedPrice → 400
     Given path '/api/bid-requests'
@@ -99,8 +99,8 @@ Feature: POST /api/bid-requests
     """
     When method POST
     Then status 400
-    And match response.error == 'validation_failed'
-    And match response.fields == '#object'
+    And match response.error == 'proposedPrice must be a positive number'
+    And match response.code == 'validation_error'
 
   Scenario: No token → 401
     Given path '/api/bid-requests'

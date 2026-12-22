@@ -4,13 +4,23 @@ An MCP (Model Context Protocol) server that lets any AI assistant search, hold, 
 
 ## How It Works
 
-### 1. Free Discovery Session (`/api/auth/wallet-challenge`)
-Before calling discovery endpoints (`search_properties`, `check_availability`), the agent authenticates a free session using SafeTrust's existing wallet challenge flow:
-1. `POST /api/auth/wallet-challenge/challenge` with the wallet's public key (`G...`)
-2. Signs the returned challenge JSON with the same Stellar wallet (`STELLAR_SECRET_KEY`)
-3. `POST /api/auth/wallet-challenge/verify` with the Ed25519 signature
+### 1. Session (`SAFETRUST_API_TOKEN`)
+Every SafeTrust `/api` route requires a session: the agent sends the Firebase ID token of the SafeTrust account it books for (`SAFETRUST_API_TOKEN`) as `Authorization: Bearer <token>`. With a session, discovery calls (`search_properties`, `check_availability`) are **free** (`0.00 USDC`). The agent refuses to call the API without a token instead of inventing one.
 
-Because the session is authenticated, discovery calls are **free** (`0.00 USDC`).
+### Backend routes used
+
+| Tool | Route (webhook) |
+| :--- | :--- |
+| `search_properties` | `GET /api/v1/properties/search?check_in&check_out&guests[&location&min_bedrooms&max_price&page&limit]` |
+| `check_availability` | `GET /api/v1/properties/:id/availability?check_in&check_out&guests` |
+| `hold_dates` | `POST /api/v1/bookings/hold` (x402 0.01 USDC) |
+| `release_hold` | `DELETE /api/v1/bookings/hold/:id` |
+| `create_booking` | `POST /api/v1/bookings` (x402 0.10 USDC) |
+| `fund_deposit` / `confirm_deposit` | `POST /api/v1/bookings/:id/submit` |
+| `booking_status` | `GET /api/reservations/:id` |
+| `reconcile_fee_reservation` | `GET /api/v1/payments/settlements/:proof_hash` |
+
+Every response is validated with Zod against the route's contract. A missing or malformed required field fails the call (`ApiContractError`); nothing falls back to `0`, `true` or an empty string. Search needs dates and guests, and only supports the filters the backend has (`location`, `min_bedrooms`, `max_price` per night with at most two decimals). Each result carries `available` for the requested stay.
 
 ### 2. In-Code Spending Limits & x402 Payments
 Paid endpoints (`hold_dates`, `create_booking`) are wrapped with `@x402/fetch` + `@x402/stellar` (`ExactStellarScheme`) and guarded by `SpendingLedger` **before** any payment payload is signed:
@@ -19,7 +29,7 @@ Paid endpoints (`hold_dates`, `create_booking`) are wrapped with `@x402/fetch` +
 | :--- | :--- | :--- | :--- |
 | Maximum fee per call | `AGENT_MAX_FEE_PER_CALL` | `0.10` USDC | Refused before paying |
 | Session fee budget | `AGENT_FEE_BUDGET` | `0.50` USDC | Paid calls refused; free calls still work |
-| Maximum deposit | `AGENT_MAX_DEPOSIT` | `50.00` USDC | Booking / deposit refused |
+| Maximum deposit | `AGENT_MAX_DEPOSIT` | `50.00` USDC | Checked before paying against the server's quote, and against the `deposit` the booking returns; an over-limit booking is refused before signing |
 | Stellar network | `STELLAR_NETWORK` | `testnet` | Rejects 402s or XDRs for any other network |
 
 Every standard `PAYMENT-REQUIRED` challenge is checked in `onBeforePaymentCreation` against the configured network, `SAFETRUST_PLATFORM_WALLET` (`payTo`), USDC SEP-41 contract and amount before signing; the SDK `maxAmountPerPayment` spend cap is also set to `AGENT_MAX_FEE_PER_CALL` as a second barrier. The `PAYMENT-RESPONSE` transaction hash is saved in the ledger when the server sends it.
@@ -37,9 +47,15 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 - Deposit amount equals the exact quoted USDC deposit (in 7-decimal stroops) with no conflicting arguments
 - Asset contract matches the configured network's USDC contract (`SAFETRUST_USDC_CONTRACT` or network default)
 
-### 4. Secret Key Handling
+### 4. Deposit Status
+After the signed deposit is accepted, `fund_deposit` reports `submitted`. The reservation stays `escrow_created` until SafeTrust's on-chain poller confirms the deposit; call `booking_status` (`GET /api/reservations/:id`) to read when it becomes `funded`. A deposit already submitted is never signed twice. When a submission's outcome is uncertain (5xx or network error), the agent only treats it as done once SafeTrust reports the reservation funded, and does not sign a second deposit in the meantime.
+
+### 5. Fee Reconciliation
+When a paid x402 call ends ambiguously, the fee stays reserved in the session ledger. `reconcile_fee_reservation` asks SafeTrust for the settlement of that exact payment proof (`GET /api/v1/payments/settlements/:proof_hash`, where the hash is the hex SHA-256 of the `PAYMENT-SIGNATURE` header the agent sent). SafeTrust only returns the caller's own fees. `settled` commits the fee, `failed` releases it, and `pending` or not found keeps it reserved.
+
+### 6. Secret Key Handling
 - Provide the wallet's secret key via the `STELLAR_SECRET_KEY` environment variable (`testnet` is the default when `STELLAR_NETWORK` is unset).
-- The secret key is kept strictly in memory for signing wallet challenges, x402 authorizations, and verified `fund_escrow` transactions. It is **never** logged to stdout/stderr or returned by any MCP tool.
+- The secret key is kept strictly in memory for signing x402 authorizations and verified `fund_escrow` transactions. It is **never** logged to stdout/stderr or returned by any MCP tool.
 
 ---
 
@@ -51,7 +67,8 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 | `STELLAR_NETWORK` | `testnet` or `mainnet` | `testnet` |
 | `STELLAR_RPC_URL` | Soroban RPC URL for x402 signing | Testnet SDK default; **required on mainnet** (agent refuses to start without it) |
 | `AGENT_PAYMENT_PROTOCOL` | Payment protocol for paid endpoints: `x402` or `mpp` | `x402` |
-| `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3001` |
+| `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3000` |
+| `SAFETRUST_API_TOKEN` | Firebase ID token of the SafeTrust account the agent books for | **Required** |
 | `SAFETRUST_PLATFORM_WALLET` | Expected SafeTrust `payTo` address for x402 fees | Testnet platform wallet |
 | `AGENT_MAX_FEE_PER_CALL` | Max x402 fee per API call (USDC) | `0.10` |
 | `AGENT_FEE_BUDGET` | Max cumulative x402 fees per session (USDC) | `0.50` |
@@ -77,6 +94,8 @@ Before signing, `verifyFundEscrowXdr` decodes the unsigned transaction XDR and v
 Install and build the isolated MPP client package first, then build and test the agent:
 
 ```bash
+(cd webhook && npm ci --ignore-scripts)   # needed by the contract test
+
 cd x402/mpp
 npm install
 npm run build
@@ -88,6 +107,8 @@ npm run type-check
 npm test
 npm run demo:testnet
 ```
+
+`src/__tests__/contract.test.ts` runs the agent client against the real webhook Express app (`webhook/src/app.ts`) with only the database, Firebase token verification, the x402 facilitator and Stellar submission faked. A route, parameter or field that drifts on either side fails it.
 
 ---
 
@@ -105,7 +126,8 @@ First build the MPP client and agent packages (`cd x402/mpp && npm install && np
       "env": {
         "STELLAR_SECRET_KEY": "S...",
         "STELLAR_NETWORK": "testnet",
-        "SAFETRUST_API_URL": "http://localhost:3001",
+        "SAFETRUST_API_URL": "http://localhost:3000",
+        "SAFETRUST_API_TOKEN": "<firebase-id-token>",
         "AGENT_MAX_FEE_PER_CALL": "0.10",
         "AGENT_FEE_BUDGET": "0.50",
         "AGENT_MAX_DEPOSIT": "50.00"
@@ -120,18 +142,20 @@ First build the MPP client and agent packages (`cd x402/mpp && npm install && np
 claude mcp add safetrust-booking \
   -e STELLAR_SECRET_KEY=S... \
   -e STELLAR_NETWORK=testnet \
-  -e SAFETRUST_API_URL=http://localhost:3001 \
+  -e SAFETRUST_API_URL=http://localhost:3000 \
+  -e SAFETRUST_API_TOKEN=<firebase-id-token> \
   -- node /absolute/path/to/backend-SafeTrust/agent/dist/index.js
 ```
 
 ## Available MCP Tools
 
-- `search_properties` — Search SafeTrust properties (free session)
+- `search_properties` — Search SafeTrust properties for a stay; dates and guests required (free session)
 - `check_availability` — Check dates and get total + deposit quote (free session)
 - `hold_dates` — Place a temporary hold on dates (paid via x402)
 - `release_hold` — Release a date hold (free)
 - `create_booking` — Create booking and deploy escrow contract (paid via x402)
-- `fund_deposit` — Verify XDR, confirm with human, sign, and submit deposit
+- `fund_deposit` — Verify XDR, confirm with human, sign, and submit deposit (reports `submitted`)
+- `booking_status` — Read the reservation status; `funded` once SafeTrust confirms the deposit on-chain
 - `prepare_deposit` / `confirm_deposit` — Two-step confirmation fallback for clients without elicitation
-- `spending_summary` — View session x402 fees spent, remaining budget, pending fee reservations, and locked deposits
-- `reconcile_fee_reservation` — Query settlement status for a pending x402 fee reservation after an ambiguous paid retry (commits if settled, releases if definitively not settled, keeps pending if unknown)
+- `spending_summary` — View session x402 fees spent, remaining budget, pending fee reservations, locked deposits, and deposits SafeTrust accepted as `pending_confirmation` but has not reported funded yet (`depositsPendingUsdc`; moved to locked when `booking_status` reports funded)
+- `reconcile_fee_reservation` — Query SafeTrust for the settlement of a pending x402 fee by its payment proof hash after an ambiguous paid retry (commits if settled, releases if it failed, keeps pending otherwise)

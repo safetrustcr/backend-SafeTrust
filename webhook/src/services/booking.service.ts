@@ -10,6 +10,7 @@ import {
 import { getQuoteForProperty, QuoteResult } from './quote'
 import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.service'
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
+import { postAgentBookingCreatedMessage } from './agent-event-message.service'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -121,6 +122,7 @@ interface ReservationAttemptRow {
   check_out_date: Date | string
   contract_id: string | null
   unsigned_xdr: string | null
+  created_via: 'web' | 'agent'
 }
 
 /** Normalise a DATE/TIMESTAMPTZ value to a YYYY-MM-DD booking date. */
@@ -309,6 +311,7 @@ async function loadReservationAttempt(
   const result = await db.query<ReservationAttemptRow>(
     `
     SELECT r.id, r.apartment_id, r.guest_id, r.check_in_date, r.check_out_date,
+           r.created_via,
            e.contract_id AS contract_id,
            tx.unsigned_xdr AS unsigned_xdr
     FROM safetrust.reservations r
@@ -494,6 +497,18 @@ async function resumeBookingAttempt(params: {
 
   logger.info('agent_booking.resumed', { reservationId, contractId })
 
+  if (attempt.created_via === 'agent') {
+    await postAgentBookingCreatedMessage({
+      tenantId,
+      apartmentId: propertyId,
+      guestId: userId,
+      createdVia: 'agent',
+      checkIn,
+      checkOut,
+      dedupeKey: reservationId,
+    }).catch(() => undefined)
+  }
+
   return {
     reservation_id: reservationId,
     contract_id: contractId,
@@ -549,6 +564,17 @@ async function resumeSettledBooking(params: {
   }
 
   if (attempt.contract_id && attempt.unsigned_xdr) {
+    if (attempt.created_via === 'agent') {
+      await postAgentBookingCreatedMessage({
+        tenantId,
+        apartmentId: propertyId,
+        guestId: userId,
+        createdVia: 'agent',
+        checkIn,
+        checkOut,
+        dedupeKey: attempt.id,
+      }).catch(() => undefined)
+    }
     return {
       reservation_id: attempt.id,
       contract_id: attempt.contract_id,
@@ -621,6 +647,17 @@ export async function createAgentBooking(
       throw new ConflictError('Hold is not owned by the caller', { code: 'hold_not_owned' })
     }
 
+    // The reservation is created from the hold's own terms. Stay terms sent
+    // alongside hold_id must name that same stay, so a caller is never charged
+    // for one property while it asked for another. Checked before any fee is
+    // settled, including on an idempotent retry of a converted hold.
+    assertHoldMatchesRequest(hold, {
+      propertyId: directPropertyId,
+      checkIn: directCheckIn,
+      checkOut: directCheckOut,
+      guests: directGuests,
+    })
+
     // Idempotency check: retrying the same converted hold returns existing reservation and XDR
     if (hold.status === 'converted') {
       // The reservation created from this hold may have been cancelled (by the
@@ -633,6 +670,17 @@ export async function createAgentBooking(
       }
 
       if (hold.reservation_id && hold.contract_id && hold.unsigned_xdr) {
+        if (hold.created_via === 'agent') {
+          await postAgentBookingCreatedMessage({
+            tenantId,
+            apartmentId: hold.apartment_id,
+            guestId: userId,
+            createdVia: 'agent',
+            checkIn: toDateOnly(hold.check_in),
+            checkOut: toDateOnly(hold.check_out),
+            dedupeKey: hold.reservation_id,
+          }).catch(() => undefined)
+        }
         return {
           reservation_id: hold.reservation_id,
           contract_id: hold.contract_id,
@@ -787,7 +835,7 @@ export async function createAgentBooking(
       return resInsert.rows[0].id
     })
 
-    return finishNewBooking({
+    const result = await finishNewBooking({
       reservationId,
       propertyId,
       userId,
@@ -796,6 +844,21 @@ export async function createAgentBooking(
       asset: quote.asset,
       wallets,
     })
+
+    const createdVia = hold.created_via ?? 'web'
+    if (createdVia === 'agent') {
+      await postAgentBookingCreatedMessage({
+        tenantId,
+        apartmentId: propertyId,
+        guestId: userId,
+        createdVia,
+        checkIn,
+        checkOut,
+        dedupeKey: reservationId,
+      }).catch(() => undefined)
+    }
+
+    return result
   }
 
   // ── 2. Direct booking flow without hold ─────────────────────────────────────
@@ -969,7 +1032,7 @@ export async function createAgentBooking(
   })
 
   // ── 3. Deploy escrow & issue funding XDR ───────────────────────────────────
-  return finishNewBooking({
+  const result = await finishNewBooking({
     reservationId,
     propertyId,
     userId,
@@ -978,6 +1041,53 @@ export async function createAgentBooking(
     asset: quote.asset,
     wallets,
   })
+
+  if (createdVia === 'agent') {
+    await postAgentBookingCreatedMessage({
+      tenantId,
+      apartmentId: propertyId,
+      guestId: userId,
+      createdVia,
+      checkIn,
+      checkOut,
+      dedupeKey: reservationId,
+    }).catch(() => undefined)
+  }
+
+  return result
+}
+
+/**
+ * Reject stay terms that conflict with the hold they came with. Terms the
+ * caller left out are not compared, so a bare hold_id stays convertible.
+ */
+function assertHoldMatchesRequest(
+  hold: { apartment_id: string; check_in: Date | string; check_out: Date | string; guests: number },
+  requested: { propertyId?: string; checkIn?: string; checkOut?: string; guests?: number }
+): void {
+  const mismatched: string[] = []
+  // Property ids compare case-insensitively: the same UUID may arrive upper-cased.
+  if (
+    requested.propertyId !== undefined &&
+    requested.propertyId.toLowerCase() !== String(hold.apartment_id).toLowerCase()
+  ) {
+    mismatched.push('property_id')
+  }
+  if (requested.checkIn !== undefined && requested.checkIn !== toDateOnly(hold.check_in)) {
+    mismatched.push('check_in')
+  }
+  if (requested.checkOut !== undefined && requested.checkOut !== toDateOnly(hold.check_out)) {
+    mismatched.push('check_out')
+  }
+  if (requested.guests !== undefined && requested.guests !== hold.guests) {
+    mismatched.push('guests')
+  }
+  if (mismatched.length > 0) {
+    throw new ConflictError(
+      `Hold does not match the requested booking (${mismatched.join(', ')})`,
+      { code: 'hold_terms_mismatch' }
+    )
+  }
 }
 
 /**
