@@ -16,6 +16,16 @@ import {
   setX402Engine,
 } from '../x402-payment.middleware'
 
+jest.mock('../../services/agent-spending-limits.service', () => {
+  const actual = jest.requireActual('../../services/agent-spending-limits.service')
+  return {
+    ...actual,
+    getAgentSpendingLimits: jest.fn(),
+  }
+})
+
+import { getAgentSpendingLimits } from '../../services/agent-spending-limits.service'
+
 const VALID_PLATFORM_WALLET =
   'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
 const TESTNET_USDC =
@@ -396,6 +406,73 @@ describe('x402-payment.middleware', () => {
         error: 'Payment validation failed',
       })
       expect(next).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Agent spending limit enforcement (#944)', () => {
+    beforeEach(() => {
+      ;(getAgentSpendingLimits as jest.Mock).mockResolvedValue({
+        max_per_call: '0.1000000',
+        session_budget: '0.1500000',
+        max_deposit: '200.0000000',
+        currency: 'USDC',
+        updated_at: null,
+      })
+    })
+
+    it('refuses a paid agent call above max_per_call before advertising a 402 challenge', async () => {
+      ;(getAgentSpendingLimits as jest.Mock).mockResolvedValue({
+        max_per_call: '0.0050000',
+        session_budget: '0.1500000',
+        max_deposit: '200.0000000',
+        currency: 'USDC',
+        updated_at: null,
+      })
+      req.context = {
+        uid: 'agent-user',
+        tenantId: 'safetrust',
+        roles: ['guest'],
+        actor: 'agent',
+      }
+
+      await requireX402Payment(0.01)(req as Request, res as Response, next as NextFunction)
+
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'limit_exceeded',
+        limit: 'max_per_call',
+      })
+      // Refused before the 402 challenge was advertised to the agent.
+      expect(res.set).not.toHaveBeenCalled()
+      expect(next).not.toHaveBeenCalled()
+    })
+
+    it('lets an agent call through to the 402 challenge when within max_per_call', async () => {
+      req.context = {
+        uid: 'agent-user',
+        tenantId: 'safetrust',
+        roles: ['guest'],
+        actor: 'agent',
+      }
+
+      await requireX402Payment(0.01)(req as Request, res as Response, next as NextFunction)
+
+      expect(res.status).toHaveBeenCalledWith(402)
+      expect(res.set).toHaveBeenCalledWith('PAYMENT-REQUIRED', expect.any(String))
+    })
+
+    it('never limits a user session, even above any stored limit', async () => {
+      req.context = {
+        uid: 'guest-user',
+        tenantId: 'safetrust',
+        roles: ['guest'],
+        actor: 'user',
+      }
+
+      await requireX402Payment(0.10)(req as Request, res as Response, next as NextFunction)
+
+      expect(res.status).toHaveBeenCalledWith(402)
+      expect(getAgentSpendingLimits).not.toHaveBeenCalled()
     })
   })
 })

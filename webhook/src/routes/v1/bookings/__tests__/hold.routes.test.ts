@@ -24,6 +24,20 @@ jest.mock('../../../../services/agent-event-message.service', () => ({
   postAgentHoldPlacedMessage: (...a: unknown[]) => mockPostAgentHoldPlacedMessage(...a),
 }))
 
+// Agent sessions now consult their spending limits before the 402 challenge
+// (#944). Serve the platform defaults so these tests keep exercising the hold
+// flow without a limits row.
+jest.mock('../../../../services/agent-spending-limits.service', () => ({
+  getAgentSpendingLimits: jest.fn().mockResolvedValue({
+    max_per_call: '0.1000000',
+    session_budget: '0.1500000',
+    max_deposit: '200.0000000',
+    currency: 'USDC',
+    updated_at: null,
+  }),
+  exceedsUsdcLimit: (amount: number | string, limit: string) => Number(amount) > Number(limit),
+}))
+
 import bookingsRouter from '../index'
 import { errorHandler } from '../../../../middleware/error-handler'
 import { setX402Engine } from '../../../../middleware/x402-payment.middleware'

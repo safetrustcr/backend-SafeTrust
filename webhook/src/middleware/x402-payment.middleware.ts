@@ -9,6 +9,10 @@ import {
   resolveStellarNetwork,
   type StellarPaymentNetwork,
 } from '../config/x402'
+import {
+  exceedsUsdcLimit,
+  getAgentSpendingLimits,
+} from '../services/agent-spending-limits.service'
 import { logger } from './logger'
 
 export interface X402SettlementResult {
@@ -300,6 +304,17 @@ export const requireX402Payment =
     const paymentHeader = readPaymentHeader(req)
 
     try {
+      // Server-side enforcement of the agent's per-call limit: refuse a paid
+      // call above max_per_call before any 402 challenge is advertised, so the
+      // agent never even starts paying. User sessions are never limited here.
+      if (req.context?.actor === 'agent') {
+        const limits = await getAgentSpendingLimits(req.context.uid)
+        if (exceedsUsdcLimit(amountUsdc, limits.max_per_call)) {
+          res.status(403).json({ error: 'limit_exceeded', limit: 'max_per_call' })
+          return
+        }
+      }
+
       if (!paymentHeader) {
         const challenge = await buildPaymentRequiredChallenge(
           req,

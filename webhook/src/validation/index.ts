@@ -387,3 +387,26 @@ export const resolveDisputeSchema = z.object({
 export type ResolveDisputeBody = z.infer<typeof resolveDisputeSchema>
 
 export const reconciliationSyncSchema = z.object({}).passthrough().optional()
+
+/** A spending limit: a decimal string with at most 7 decimals, greater than 0. */
+const spendingLimitAmount = z
+  .string()
+  .regex(/^\d+(\.\d{1,7})?$/, 'Must be a decimal string with at most 7 decimals')
+  .refine((value) => Number(value) > 0, 'Must be greater than 0')
+
+export const updateAgentSpendingLimitsSchema = z
+  .object({
+    max_per_call: spendingLimitAmount,
+    session_budget: spendingLimitAmount,
+    max_deposit: spendingLimitAmount,
+  })
+  .superRefine((value, context) => {
+    if (Number(value.max_per_call) > Number(value.session_budget)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['max_per_call'],
+        message: 'Must be less than or equal to session_budget',
+      })
+    }
+  })
+export type UpdateAgentSpendingLimitsBody = z.infer<typeof updateAgentSpendingLimitsSchema>
