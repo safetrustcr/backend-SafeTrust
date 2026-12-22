@@ -115,8 +115,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA safetrust
 -- drop objects. tests/db/assert-webhook-role.sh checks the window is closed.
 GRANT USAGE ON SCHEMA public TO hasura;
 
--- Tenant schemas first on the search path for both runtime roles.
-ALTER ROLE hasura SET search_path TO safetrust, hotel_industry, public;
+-- Legacy migrations create some objects unqualified in public before the
+-- safetrust schema migration updates Hasura's search_path.
+ALTER ROLE hasura SET search_path TO public;
 ALTER ROLE webhook SET search_path TO safetrust, public;
 SQL
 
