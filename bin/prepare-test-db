@@ -53,8 +53,10 @@ set_migration_ddl() {
       exit 1
       ;;
   esac
-  psql -X -q -v ON_ERROR_STOP=1 \
-    -c "${action} CREATE ON SCHEMA safetrust, hotel_industry, public ${preposition} hasura"
+  for db in safetrust hotel_industry; do
+    psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
+      -c "${action} CREATE ON SCHEMA safetrust, hotel_industry, public ${preposition} hasura"
+  done
 }
 
 for ((attempt=0; ; attempt++)); do
