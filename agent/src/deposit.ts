@@ -92,6 +92,7 @@ export class DepositVerificationError extends Error {
     | 'FEE_PAYER_MISMATCH'
     | 'TX_FEE_EXCEEDED'
     | 'ALREADY_FUNDED'
+    | 'ALREADY_SUBMITTED'
     | 'FUNDING_IN_PROGRESS'
     | 'FUNDING_OUTCOME_UNCERTAIN'
     | 'HUMAN_CONFIRMATION_REQUIRED';

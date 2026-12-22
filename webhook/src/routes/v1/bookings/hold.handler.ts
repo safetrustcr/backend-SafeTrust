@@ -208,6 +208,7 @@ export async function createHoldHandler(
         network: payment.network,
         purpose: 'hold_fee',
         holdId: hold.id,
+        userId: ctx.uid,
       })
     } catch (error) {
       // Only a confirmed non-payment frees the dates. If the outcome is unknown
