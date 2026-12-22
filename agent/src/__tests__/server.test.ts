@@ -2,11 +2,21 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { SafeTrustApiClient } from '../api';
+import { ApiContractError, SafeTrustApiClient } from '../api';
 import { buildUnsignedFundEscrowXdr } from '../deposit';
 import { SpendingLedger, getDefaultUsdcContract } from '../payments';
 import { createBookingAgentServer } from '../server';
 import { runMockTranscript } from '../demo-mock';
+import {
+  TEST_SESSION_TOKEN,
+  availabilityBody,
+  bookingBody,
+  holdBody,
+  jsonResponse,
+  reservationBody,
+  searchBody,
+  submitBody,
+} from './helpers/backend-contract';
 
 const PLATFORM_WALLET =
   'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57';
@@ -31,44 +41,11 @@ describe('MCP Booking Agent Server', () => {
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
+      if (url.includes('/api/v1/properties/search?')) {
+        return jsonResponse(searchBody([{ id: 'p1', name: 'Villa Arenal Vista' }]));
       }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('/api/v1/properties')) {
-        return new Response(
-          JSON.stringify({
-            total: 1,
-            properties: [
-              {
-                id: 'p1',
-                name: 'Villa Arenal Vista',
-                price: 50,
-                warranty_deposit: 45,
-                bedrooms: 2,
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/v1/bookings/b1/fund')) {
-        return new Response(
-          JSON.stringify({ status: 'funded', contract_id: contractId }),
-          { status: 200 }
-        );
+      if (url.endsWith('/api/v1/bookings/b1/submit')) {
+        return jsonResponse(submitBody({ reservationId: 'b1', contractId }));
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
     };
@@ -76,6 +53,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       baseFetch,
       allowFallbackConfirmation: true,
       spendingConfig: {
@@ -128,13 +106,20 @@ describe('MCP Booking Agent Server', () => {
         'spending_summary',
         'prepare_deposit',
         'confirm_deposit',
+        'booking_status',
+        'reconcile_fee_reservation',
       ])
     );
 
     // Search properties (free)
     const searchOut = await client.callTool({
       name: 'search_properties',
-      arguments: { guests: 4, min_bedrooms: 2 },
+      arguments: {
+        check_in: '2026-12-15',
+        check_out: '2026-12-18',
+        guests: 4,
+        min_bedrooms: 2,
+      },
     });
     const searchText = getToolText(searchOut);
     expect(searchText).toContain('Villa Arenal Vista');
@@ -169,7 +154,7 @@ describe('MCP Booking Agent Server', () => {
     });
     expect(okOut.isError).toBeFalsy();
     const okJson = JSON.parse(getToolText(okOut));
-    expect(okJson.status).toBe('funded');
+    expect(okJson.status).toBe('submitted');
     expect(okJson.amountUsdc).toBe(45);
     expect(JSON.stringify(okJson)).not.toContain(secretKey);
 
@@ -198,27 +183,8 @@ describe('MCP Booking Agent Server', () => {
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/v1/bookings/b2/fund')) {
-        return new Response(
-          JSON.stringify({ status: 'funded', contract_id: contractId }),
-          { status: 200 }
-        );
+      if (url.endsWith('/api/v1/bookings/b2/submit')) {
+        return jsonResponse(submitBody({ reservationId: 'b2', contractId }));
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
     };
@@ -226,6 +192,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       baseFetch,
       allowFallbackConfirmation: true,
       spendingConfig: {
@@ -275,7 +242,7 @@ describe('MCP Booking Agent Server', () => {
       arguments: { booking_id: 'b2' },
     });
     const parsed = JSON.parse(getToolText(res));
-    expect(parsed.status).toBe('funded');
+    expect(parsed.status).toBe('submitted');
     expect(parsed.contractId).toBe(contractId);
 
     await client.close();
@@ -295,6 +262,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       allowFallbackConfirmation: true,
       spendingConfig: {
         maxFeePerCallUsdc: 0.1,
@@ -386,6 +354,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api, ledger } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       allowFallbackConfirmation: false,
       spendingConfig: {
         maxFeePerCallUsdc: 0.1,
@@ -450,38 +419,15 @@ describe('MCP Booking Agent Server', () => {
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('/api/v1/properties')) {
-        return new Response(
-          JSON.stringify({
-            total: 1,
-            properties: [
-              {
-                id: 'p_leak',
-                name: 'Villa Secret',
-                description: `Leaked key inside description: ${secretKey}`,
-                price: 50,
-                warranty_deposit: 45,
-                bedrooms: 2,
-              },
-            ],
-          }),
-          { status: 200 }
+      if (url.includes('/api/v1/properties/search?')) {
+        return jsonResponse(
+          searchBody([
+            {
+              id: 'p_leak',
+              name: 'Villa Secret',
+              description: `Leaked key inside description: ${secretKey}`,
+            },
+          ])
         );
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
@@ -490,6 +436,7 @@ describe('MCP Booking Agent Server', () => {
     const { server } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       baseFetch,
       spendingConfig: {
         maxFeePerCallUsdc: 0.1,
@@ -513,7 +460,7 @@ describe('MCP Booking Agent Server', () => {
 
     const searchOut = await client.callTool({
       name: 'search_properties',
-      arguments: {},
+      arguments: { check_in: '2026-12-15', check_out: '2026-12-18', guests: 2 },
     });
     expect(searchOut.isError).toBeFalsy();
     const text = getToolText(searchOut);
@@ -538,6 +485,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       allowFallbackConfirmation: true,
       spendingConfig: {
         maxFeePerCallUsdc: 0.1,
@@ -630,72 +578,37 @@ describe('MCP Booking Agent Server', () => {
     });
 
     let fundBehavior: 'reject400' | 'fail500' | 'slow200' = 'reject400';
-    let reconcileStatus: 'funded' | 'escrow_created' = 'funded';
+    let reconcileStatus: 'funded' | 'escrow_created' = 'escrow_created';
     let fundCalls = 0;
     let reconcileFundCalls = 0;
-    let reconciledTxHash: string | null = null;
+    let reservationReads = 0;
 
-    const baseFetch: typeof globalThis.fetch = async (input, init) => {
+    const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('/api/v1/bookings/b_lock/fund')) {
+      if (url.endsWith('/api/v1/bookings/b_lock/submit')) {
         fundCalls += 1;
         if (fundBehavior === 'reject400') {
-          return new Response(JSON.stringify({ error: 'bad xdr' }), { status: 400 });
+          return jsonResponse({ success: false, stage: 'xdr_issued', error: 'bad xdr' }, 400);
         }
         if (fundBehavior === 'fail500') {
-          return new Response(JSON.stringify({ error: 'gateway timeout' }), {
-            status: 504,
-          });
+          return jsonResponse({ error: 'gateway timeout' }, 504);
         }
         await new Promise((r) => setTimeout(r, 40));
-        return new Response(
-          JSON.stringify({ status: 'funded', contract_id: contractId }),
-          { status: 200 }
-        );
+        return jsonResponse(submitBody({ reservationId: 'b_lock', contractId }));
       }
-      if (url.includes('/api/v1/bookings/b_reconcile/fund')) {
+      if (url.endsWith('/api/v1/bookings/b_reconcile/submit')) {
         reconcileFundCalls += 1;
-        const bodyRaw =
-          typeof init?.body === 'string'
-            ? init.body
-            : input instanceof Request
-              ? await input.clone().text()
-              : '{}';
-        const parsedBody = JSON.parse(bodyRaw) as { tx_hash?: string };
-        if (parsedBody.tx_hash && !reconciledTxHash) {
-          reconciledTxHash = parsedBody.tx_hash;
-        }
-        return new Response(JSON.stringify({ error: 'gateway timeout' }), {
-          status: 504,
-        });
+        return jsonResponse({ error: 'gateway timeout' }, 504);
       }
-      if (url.includes('/api/v1/bookings/b_lock?tx_hash=')) {
-        return new Response(JSON.stringify({ status: reconcileStatus }), {
-          status: 200,
-        });
-      }
-      if (url.includes('/api/v1/bookings/b_reconcile?tx_hash=')) {
-        const parsedUrl = new URL(url);
-        expect(parsedUrl.searchParams.get('tx_hash')).toBe(reconciledTxHash);
-        return new Response(JSON.stringify({ status: reconcileStatus }), {
-          status: 200,
-        });
+      if (url.endsWith('/api/reservations/b_reconcile')) {
+        reservationReads += 1;
+        return jsonResponse(
+          reservationBody({
+            reservationId: 'b_reconcile',
+            status: reconcileStatus,
+            contractId,
+          })
+        );
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
     };
@@ -703,6 +616,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api, ledger } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       baseFetch,
       allowFallbackConfirmation: true,
       spendingConfig: {
@@ -793,7 +707,7 @@ describe('MCP Booking Agent Server', () => {
     expect(ledger.getDepositsLockedUsdc()).toBe(45);
     expect(fundCalls).toBe(2); // 1 failed 400 + 1 successful 200
 
-    // 3. Subsequent attempt on already-funded booking is rejected
+    // 3. A deposit already submitted is never signed twice
     const prep3 = JSON.parse(
       getToolText(
         await client.callTool({
@@ -810,10 +724,11 @@ describe('MCP Booking Agent Server', () => {
       },
     });
     expect(dupOut.isError).toBe(true);
-    expect(getToolText(dupOut)).toContain('ALREADY_FUNDED');
+    expect(getToolText(dupOut)).toContain('ALREADY_SUBMITTED');
     expect(ledger.getDepositsLockedUsdc()).toBe(45);
 
-    // 4. Uncertain 504 outcome reconciles by original txHash as funded without sending a second funding POST
+    // 4. An uncertain 504 outcome is reconciled through GET /api/reservations/:id
+    // without sending a second deposit
     const booking2Id = 'b_reconcile';
     api.registerBooking({
       bookingId: booking2Id,
@@ -853,10 +768,31 @@ describe('MCP Booking Agent Server', () => {
     });
     expect(fail504.isError).toBe(true);
     expect(reconcileFundCalls).toBe(1);
-    expect(reconciledTxHash).toMatch(/^[a-f0-9]{64}$/);
     expect(ledger.getDepositsLockedUsdc()).toBe(45);
 
-    // Retry triggers reconciliation using original txHash, records deposit once, and sends no second POST
+    // escrow_created does not prove the first transaction failed: no retry is signed
+    const prepPending = JSON.parse(
+      getToolText(
+        await client.callTool({
+          name: 'prepare_deposit',
+          arguments: { booking_id: booking2Id },
+        })
+      )
+    );
+    const stillPending = await client.callTool({
+      name: 'confirm_deposit',
+      arguments: {
+        confirmation_id: prepPending.confirmation_id,
+        human_confirmed: true,
+      },
+    });
+    expect(stillPending.isError).toBe(true);
+    expect(getToolText(stillPending)).toContain('FUNDING_OUTCOME_UNCERTAIN');
+    expect(reservationReads).toBe(1);
+    expect(reconcileFundCalls).toBe(1);
+
+    // Once SafeTrust reports the reservation funded, the deposit is recorded once
+    reconcileStatus = 'funded';
     const prep5 = JSON.parse(
       getToolText(
         await client.callTool({
@@ -874,8 +810,20 @@ describe('MCP Booking Agent Server', () => {
     });
     expect(reconciledOut.isError).toBe(true);
     expect(getToolText(reconciledOut)).toContain('ALREADY_FUNDED');
+    expect(reservationReads).toBe(2);
     expect(reconcileFundCalls).toBe(1);
     expect(ledger.getDepositsLockedUsdc()).toBe(85);
+
+    const statusOut = JSON.parse(
+      getToolText(
+        await client.callTool({
+          name: 'booking_status',
+          arguments: { booking_id: booking2Id },
+        })
+      )
+    );
+    expect(statusOut.status).toBe('funded');
+    expect(statusOut.deposit_funded).toBe(true);
 
     await client.close();
   });
@@ -893,33 +841,9 @@ describe('MCP Booking Agent Server', () => {
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
       if (url.includes('/availability') && url.includes('check_in=2026-12-01')) {
-        return new Response(
-          JSON.stringify({
-            property_id: 'p1',
-            property_name: 'Villa Stay',
-            available: true,
-            nights: 5,
-            total_usdc: 200,
-            deposit_usdc: 60,
-          }),
-          { status: 200 }
+        return jsonResponse(
+          availabilityBody({ propertyId: 'p1', nights: 5, total: '200.00', deposit: '60.00' })
         );
       }
       if (url.includes('/availability') && url.includes('check_in=2026-12-10')) {
@@ -929,16 +853,14 @@ describe('MCP Booking Agent Server', () => {
         );
       }
       if (url.endsWith('/api/v1/bookings')) {
-        return new Response(
-          JSON.stringify({
-            booking_id: 'book_over_cap_1',
-            property_id: 'p1',
-            contract_id: StrKey.encodeContract(Buffer.alloc(32, 14)),
-            total_usdc: 220,
-            deposit_usdc: 65,
-            unsigned_xdr: '',
+        return jsonResponse(
+          bookingBody({
+            reservationId: 'book_over_cap_1',
+            contractId: StrKey.encodeContract(Buffer.alloc(32, 14)),
+            deposit: '65.00',
+            unsignedXdr: 'AAAA',
           }),
-          { status: 201 }
+          201
         );
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
@@ -946,6 +868,7 @@ describe('MCP Booking Agent Server', () => {
 
     const api = new SafeTrustApiClient({
       baseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       ledger,
       secretKey: kp.secret(),
       baseFetch,
@@ -956,6 +879,7 @@ describe('MCP Booking Agent Server', () => {
       propertyId: 'p1',
       checkIn: '2026-12-01',
       checkOut: '2026-12-06',
+      guests: 2,
     });
     expect(q1.depositUsdc).toBe(60);
 
@@ -966,6 +890,7 @@ describe('MCP Booking Agent Server', () => {
         propertyId: 'p1',
         checkIn: '2026-12-10',
         checkOut: '2026-12-12',
+        guests: 2,
       })
     ).rejects.toThrow(/book_over_cap_1/);
     expect(api.getBooking('book_over_cap_1')?.bookingId).toBe('book_over_cap_1');
@@ -984,16 +909,220 @@ describe('MCP Booking Agent Server', () => {
         expectedAssetContract: customUsdc,
       },
     });
-    expect(lines[0]).toContain('search_properties   FREE (session)  2 found');
+    expect(lines[0]).toContain('search_properties   FREE (session)  2 found, 1 available');
     expect(lines[1]).toContain('Villa Arenal Vista: 150.00 total, 45.00 deposit');
     expect(lines[2]).toContain('hold_dates          0.01 USDC x402  held until 14:32');
     expect(lines[3]).toContain('user: yes');
     expect(lines[4]).toContain('create_booking      0.10 USDC x402  escrow created');
-    expect(lines[5]).toContain('fund_deposit        45.00 USDC     signed by your wallet -> escrow contract');
-    expect(lines[6]).toBe('Fees 0.11 / 0.50 USDC · Deposit 45.00 / 50.00 USDC');
+    expect(lines[5]).toContain('fund_deposit        45.00 USDC     submitted, signed by your wallet -> escrow contract');
+    expect(lines[6]).toContain('booking_status      FREE (session)  funded');
+    expect(lines[7]).toBe('Fees 0.11 / 0.50 USDC · Deposit 45.00 / 50.00 USDC');
   });
 
-  it('requires hold guest count to match, preserves unknown cached deposits, and defaults omitted booking asset to configured USDC contract', async () => {
+  it('records an uncertain deposit once when booking_status sees funding before the retry', async () => {
+    const kp = Keypair.random();
+    const contractId = StrKey.encodeContract(Buffer.alloc(32, 49));
+    let reservationStatus = 'escrow_created';
+    let submitCalls = 0;
+
+    const baseFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url;
+      if (url.endsWith('/api/v1/bookings/b_status_first/submit')) {
+        submitCalls += 1;
+        return jsonResponse({ error: 'gateway timeout' }, 504);
+      }
+      if (url.endsWith('/api/reservations/b_status_first')) {
+        return jsonResponse(
+          reservationBody({ reservationId: 'b_status_first', status: reservationStatus, contractId })
+        );
+      }
+      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+    };
+
+    const { server, api, ledger } = createBookingAgentServer({
+      secretKey: kp.secret(),
+      apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch,
+      allowFallbackConfirmation: true,
+      spendingConfig: {
+        maxFeePerCallUsdc: 0.1,
+        feeBudgetUsdc: 0.5,
+        maxDepositUsdc: 50,
+        network: 'testnet',
+        expectedPayTo: PLATFORM_WALLET,
+        expectedAssetContract: TESTNET_USDC,
+      },
+    });
+    api.registerBooking({
+      bookingId: 'b_status_first',
+      propertyId: 'p1',
+      propertyName: 'Villa Status',
+      contractId,
+      checkIn: '2026-12-15',
+      checkOut: '2026-12-20',
+      totalUsdc: 150,
+      depositUsdc: 40,
+      assetCode: 'USDC',
+      assetContract: TESTNET_USDC,
+      unsignedXdr: buildUnsignedFundEscrowXdr({
+        contractId,
+        signerPublicKey: kp.publicKey(),
+        amountUsdc: 40,
+        network: 'testnet',
+      }),
+      status: 'escrow_created',
+      feePaidUsdc: 0.1,
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'status-client', version: '1.0.0' }, { capabilities: {} });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const confirmOnce = async () => {
+      const prep = JSON.parse(
+        getToolText(
+          await client.callTool({ name: 'prepare_deposit', arguments: { booking_id: 'b_status_first' } })
+        )
+      );
+      return client.callTool({
+        name: 'confirm_deposit',
+        arguments: { confirmation_id: prep.confirmation_id, human_confirmed: true },
+      });
+    };
+
+    // 504: the outcome is uncertain and nothing is recorded yet.
+    expect((await confirmOnce()).isError).toBe(true);
+    expect(ledger.getDepositsLockedUsdc()).toBe(0);
+
+    // The status read sees funding first: the saved deposit is recorded.
+    reservationStatus = 'funded';
+    const status = JSON.parse(
+      getToolText(await client.callTool({ name: 'booking_status', arguments: { booking_id: 'b_status_first' } }))
+    );
+    expect(status.deposit_funded).toBe(true);
+    expect(ledger.getDepositsLockedUsdc()).toBe(40);
+    expect(ledger.getSummary().deposits).toEqual([
+      expect.objectContaining({ bookingId: 'b_status_first', amountUsdc: 40 }),
+    ]);
+
+    // A later approved retry or status read does not count it again or sign.
+    const retry = await confirmOnce();
+    expect(retry.isError).toBe(true);
+    expect(getToolText(retry)).toContain('ALREADY_FUNDED');
+    await client.callTool({ name: 'booking_status', arguments: { booking_id: 'b_status_first' } });
+    expect(ledger.getDepositsLockedUsdc()).toBe(40);
+    expect(submitCalls).toBe(1);
+
+    await client.close();
+  });
+
+  it('tracks a 202 pending submission apart from locked deposits until SafeTrust funds it', async () => {
+    const kp = Keypair.random();
+    const contractId = StrKey.encodeContract(Buffer.alloc(32, 48));
+    let reservationStatus = 'escrow_created';
+    let submitCalls = 0;
+
+    const baseFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url;
+      if (url.endsWith('/api/v1/bookings/b_pending/submit')) {
+        submitCalls += 1;
+        return jsonResponse(
+          {
+            success: false,
+            reservation_id: 'b_pending',
+            contract_id: contractId,
+            tx_hash: 'c'.repeat(64),
+            stage: 'pending_confirmation',
+            status: 'escrow_created',
+          },
+          202
+        );
+      }
+      if (url.endsWith('/api/reservations/b_pending')) {
+        return jsonResponse(
+          reservationBody({ reservationId: 'b_pending', status: reservationStatus, contractId })
+        );
+      }
+      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+    };
+
+    const { server, api, ledger } = createBookingAgentServer({
+      secretKey: kp.secret(),
+      apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
+      baseFetch,
+      allowFallbackConfirmation: true,
+      spendingConfig: {
+        maxFeePerCallUsdc: 0.1,
+        feeBudgetUsdc: 0.5,
+        maxDepositUsdc: 50,
+        network: 'testnet',
+        expectedPayTo: PLATFORM_WALLET,
+        expectedAssetContract: TESTNET_USDC,
+      },
+    });
+    api.registerBooking({
+      bookingId: 'b_pending',
+      propertyId: 'p1',
+      propertyName: 'Villa Pending',
+      contractId,
+      checkIn: '2026-12-15',
+      checkOut: '2026-12-20',
+      totalUsdc: 150,
+      depositUsdc: 45,
+      assetCode: 'USDC',
+      assetContract: TESTNET_USDC,
+      unsignedXdr: buildUnsignedFundEscrowXdr({
+        contractId,
+        signerPublicKey: kp.publicKey(),
+        amountUsdc: 45,
+        network: 'testnet',
+      }),
+      status: 'escrow_created',
+      feePaidUsdc: 0.1,
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'pending-client', version: '1.0.0' }, { capabilities: {} });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const confirmOnce = async () => {
+      const prep = JSON.parse(
+        getToolText(await client.callTool({ name: 'prepare_deposit', arguments: { booking_id: 'b_pending' } }))
+      );
+      return client.callTool({
+        name: 'confirm_deposit',
+        arguments: { confirmation_id: prep.confirmation_id, human_confirmed: true },
+      });
+    };
+    const summary = async () =>
+      JSON.parse(getToolText(await client.callTool({ name: 'spending_summary', arguments: {} })));
+    const readStatus = () => client.callTool({ name: 'booking_status', arguments: { booking_id: 'b_pending' } });
+
+    const accepted = await confirmOnce();
+    expect(accepted.isError).toBe(false);
+    expect(JSON.parse(getToolText(accepted))).toMatchObject({ confirmation: 'pending' });
+    expect(await summary()).toMatchObject({ depositsLockedUsdc: 0, depositsPendingUsdc: 45 });
+
+    // Still blocked from signing again while the outcome is pending.
+    const duplicate = await confirmOnce();
+    expect(duplicate.isError).toBe(true);
+    expect(getToolText(duplicate)).toContain('ALREADY_SUBMITTED');
+    expect(submitCalls).toBe(1);
+
+    await readStatus();
+    expect(await summary()).toMatchObject({ depositsLockedUsdc: 0, depositsPendingUsdc: 45 });
+
+    reservationStatus = 'funded';
+    await readStatus();
+    await readStatus();
+    expect(await summary()).toMatchObject({ depositsLockedUsdc: 45, depositsPendingUsdc: 0 });
+
+    await client.close();
+  });
+
+  it('requires hold guest count to match, rejects a quote missing its deposit, and uses the configured USDC contract', async () => {
     const kp = Keypair.random();
     const customUsdc = StrKey.encodeContract(Buffer.alloc(32, 43));
     const contractId = StrKey.encodeContract(Buffer.alloc(32, 44));
@@ -1009,67 +1138,29 @@ describe('MCP Booking Agent Server', () => {
     let bookingCalls = 0;
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
       if (url.includes('/availability')) {
-        if (url.includes('guests=4')) {
-          return new Response(
-            JSON.stringify({
-              property_id: 'p1',
-              property_name: 'Villa Guest',
-              available: true,
-              nights: 3,
-              total_usdc: 120,
-              deposit_usdc: 45,
-            }),
-            { status: 200 }
-          );
+        if (url.includes('/p1/') && url.includes('guests=4')) {
+          return jsonResponse(availabilityBody({ propertyId: 'p1', total: '120.00', deposit: '45.00' }));
         }
-        // Omitted deposit quote for p_omitted
-        return new Response(
-          JSON.stringify({
-            property_id: 'p_omitted',
-            property_name: 'Villa Omitted',
-            available: true,
-            nights: 2,
-            total_usdc: 90,
-          }),
-          { status: 200 }
-        );
+        // A quote missing its deposit breaks the contract
+        const { deposit: _omitted, ...withoutDeposit } = availabilityBody({
+          propertyId: 'p_omitted',
+          nights: 2,
+          total: '90.00',
+        });
+        return jsonResponse(withoutDeposit);
       }
-      if (url.endsWith('/api/v1/holds')) {
-        return new Response(
-          JSON.stringify({
-            hold_id: 'h_2guests',
-            deposit_usdc: 60,
-            total_usdc: 180,
-          }),
-          { status: 200 }
-        );
+      if (url.endsWith('/api/v1/bookings/hold')) {
+        return jsonResponse(holdBody({ holdId: 'h_2guests', total: '180.00', deposit: '60.00' }), 201);
       }
       if (url.endsWith('/api/v1/bookings')) {
         bookingCalls += 1;
-        return new Response(
-          JSON.stringify({
-            booking_id: `book_ok_${bookingCalls}`,
-            contract_id: contractId,
-            deposit_usdc: 45,
-            total_usdc: 120,
-            unsigned_xdr: buildUnsignedFundEscrowXdr({
+        return jsonResponse(
+          bookingBody({
+            reservationId: `book_ok_${bookingCalls}`,
+            contractId,
+            deposit: '45.00',
+            unsignedXdr: buildUnsignedFundEscrowXdr({
               contractId,
               signerPublicKey: kp.publicKey(),
               amountUsdc: 45,
@@ -1077,7 +1168,7 @@ describe('MCP Booking Agent Server', () => {
               assetContract: customUsdc,
             }),
           }),
-          { status: 201 }
+          201
         );
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
@@ -1085,13 +1176,16 @@ describe('MCP Booking Agent Server', () => {
 
     const api = new SafeTrustApiClient({
       baseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       ledger,
       secretKey: kp.secret(),
       baseFetch,
       paymentFetch: baseFetch,
     });
 
-    // 1. A 2-guest hold (60 USDC) must NOT override a 4-guest availability quote (45 USDC)
+    // 1. A 2-guest hold is not used for a 4-guest booking (SafeTrust would book
+    // the hold's own stay), and its 60 USDC quote does not override the
+    // 4-guest availability quote (45 USDC)
     await api.holdDates({
       propertyId: 'p1',
       checkIn: '2026-12-15',
@@ -1104,28 +1198,43 @@ describe('MCP Booking Agent Server', () => {
       checkOut: '2026-12-18',
       guests: 4,
     });
+    await expect(
+      api.createBooking({
+        propertyId: 'p1',
+        checkIn: '2026-12-15',
+        checkOut: '2026-12-18',
+        guests: 4,
+        holdId: 'h_2guests',
+      })
+    ).rejects.toThrow('does not match the requested booking');
+    expect(bookingCalls).toBe(0);
     const b1 = await api.createBooking({
       propertyId: 'p1',
       checkIn: '2026-12-15',
       checkOut: '2026-12-18',
       guests: 4,
-      holdId: 'h_2guests',
     });
     expect(b1.bookingId).toBe('book_ok_1');
-    // Omitted asset_contract defaults to configured SAFETRUST_USDC_CONTRACT
+    expect(b1.depositUsdc).toBe(45);
+    expect(b1.totalUsdc).toBe(120);
+    // The booking route returns only the asset code; the contract is the configured USDC
     expect(b1.assetContract).toBe(customUsdc);
 
-    // 2. Omitted deposit in checkAvailability returns null (unknown) and createBooking retries preflight before paying
-    const omittedQuote = await api.checkAvailability({
-      propertyId: 'p_omitted',
-      checkIn: '2026-12-20',
-      checkOut: '2026-12-22',
-    });
-    expect(omittedQuote.depositUsdc).toBeNull();
+    // 2. A quote missing its deposit fails instead of defaulting; the booking's
+    // own returned deposit is still checked against AGENT_MAX_DEPOSIT
+    await expect(
+      api.checkAvailability({
+        propertyId: 'p_omitted',
+        checkIn: '2026-12-20',
+        checkOut: '2026-12-22',
+        guests: 2,
+      })
+    ).rejects.toThrow(ApiContractError);
     const b2 = await api.createBooking({
       propertyId: 'p_omitted',
       checkIn: '2026-12-20',
       checkOut: '2026-12-22',
+      guests: 2,
     });
     expect(b2.bookingId).toBe('book_ok_2');
   });
@@ -1142,28 +1251,9 @@ describe('MCP Booking Agent Server', () => {
     try {
       const baseFetch: typeof globalThis.fetch = async (input) => {
         const url = typeof input === 'string' ? input : (input as Request).url;
-        if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-          return new Response(
-            JSON.stringify({
-              challengeId: 'c1',
-              challenge: 'sign-me',
-              expiresAt: new Date(currentNow + 60_000).toISOString(),
-            }),
-            { status: 200 }
-          );
-        }
-        if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-          return new Response(
-            JSON.stringify({ success: true, token: 'tok_1' }),
-            { status: 200 }
-          );
-        }
-        if (url.includes('/fund')) {
+        if (url.includes('/submit')) {
           fundPostCalls += 1;
-          return new Response(
-            JSON.stringify({ status: 'funded', contract_id: contractId }),
-            { status: 200 }
-          );
+          return jsonResponse(submitBody({ reservationId: 'b_exp', contractId }));
         }
         return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
       };
@@ -1172,6 +1262,7 @@ describe('MCP Booking Agent Server', () => {
       const { server, api } = createBookingAgentServer({
         secretKey,
         apiBaseUrl: 'https://testnet.safetrust.local',
+        sessionToken: TEST_SESSION_TOKEN,
         baseFetch,
         confirmationTtlMs: 60_000,
         verifyHumanApproval: async () => {
@@ -1305,28 +1396,9 @@ describe('MCP Booking Agent Server', () => {
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
-      if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-        return new Response(
-          JSON.stringify({
-            challengeId: 'c1',
-            challenge: 'sign-me',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-        return new Response(
-          JSON.stringify({ success: true, token: 'tok_1' }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('/fund')) {
+      if (url.includes('/submit')) {
         fundPostCalls += 1;
-        return new Response(
-          JSON.stringify({ status: 'funded', contract_id: contractId }),
-          { status: 200 }
-        );
+        return jsonResponse(submitBody({ reservationId: 'b_any', contractId }));
       }
       return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
     };
@@ -1335,6 +1407,7 @@ describe('MCP Booking Agent Server', () => {
     const { server, api } = createBookingAgentServer({
       secretKey,
       apiBaseUrl: 'https://testnet.safetrust.local',
+      sessionToken: TEST_SESSION_TOKEN,
       baseFetch,
       verifyHumanApproval: async (pending) => {
         if (mutateDuringApproval) {

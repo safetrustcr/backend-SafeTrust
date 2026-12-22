@@ -95,6 +95,7 @@ Both properties are in La Fortuna (`address.city`). Their availability window ru
 ```bash
 cd agent
 SAFETRUST_API_URL=https://your-webhook.example \
+SAFETRUST_API_TOKEN=<firebase-id-token> \
 SCENARIO_APPROVE=yes \
 npm run scenario:testnet
 ```
@@ -112,6 +113,7 @@ Repository configuration:
 | `TESTNET_AGENT_SECRET_KEY` | secret | the agent wallet's secret key |
 | `TESTNET_PLATFORM_WALLET` | variable | the platform public key |
 | `TESTNET_SAFETRUST_API_URL` | variable | the webhook under test |
+| `TESTNET_SAFETRUST_API_TOKEN` | secret | Firebase ID token of the account the agent books for; it expires after an hour, so refresh it before a run |
 
 The job masks the secret key and passes it only through the environment. The runner's redactor is a second safeguard. Without the secret and the URL, the job skips with a notice instead of failing.
 

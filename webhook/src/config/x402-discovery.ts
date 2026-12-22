@@ -10,6 +10,8 @@ export const BAZAAR_DISCOVERY_NETWORK = 'stellar:testnet'
 
 export const PROPERTY_SEARCH_ROUTE = 'GET /api/v1/properties/search'
 export const PROPERTY_AVAILABILITY_ROUTE = 'GET /api/v1/properties/:id/availability'
+export const APARTMENT_LIST_ROUTE = 'GET /api/apartments'
+export const APARTMENT_DETAIL_ROUTE = 'GET /api/apartments/:id'
 export const ESCROW_INITIALIZE_ROUTE = 'POST /api/escrows/initialize'
 
 const UUID_PATTERN =

@@ -59,10 +59,10 @@ export function createLiveScenarioApi(deps: {
         return result.properties.map((property) => ({
           id: property.id,
           name: property.name,
-          bedrooms: property.bedrooms,
-          ...(property.maxGuests !== undefined ? { maxGuests: property.maxGuests } : {}),
-          nightlyPriceUsdc: property.price,
-          depositUsdc: property.deposit,
+          ...(property.bedrooms !== null ? { bedrooms: property.bedrooms } : {}),
+          ...(property.maxGuests !== null ? { maxGuests: property.maxGuests } : {}),
+          nightlyPriceUsdc: property.nightlyPriceUsdc,
+          depositUsdc: property.depositUsdc,
         }));
       }),
 
@@ -105,7 +105,7 @@ export function createLiveScenarioApi(deps: {
         return {
           bookingId: booking.bookingId,
           contractId: booking.contractId,
-          totalUsdc: booking.totalUsdc,
+          totalUsdc: booking.totalUsdc ?? Number.NaN,
           depositUsdc: booking.depositUsdc,
           feeUsdc,
           txHash: null,
@@ -129,29 +129,35 @@ export function createLiveScenarioApi(deps: {
           ledger,
           humanConfirmed: true,
         });
-        await client.submitSignedDeposit({
+        const submitted = await client.submitSignedDeposit({
           bookingId: signed.bookingId,
           contractId: signed.contractId,
           signedXdr: signed.signedXdr,
           txHash: signed.txHash,
           amountUsdc: signed.amountUsdc,
         });
-        ledger.recordDeposit({
+        const deposit = {
           bookingId: signed.bookingId,
           contractId: signed.contractId,
           amountUsdc: signed.amountUsdc,
           ...(signed.assetContract ? { assetContract: signed.assetContract } : {}),
           txHash: signed.txHash,
-        });
+        };
+        // A 202 stays pending until waitForFunded sees the reservation funded.
+        if (submitted.confirmation === 'pending') ledger.recordPendingDeposit(deposit);
+        else ledger.recordDeposit(deposit);
         return { txHash: signed.txHash };
       }),
 
-    async waitForFunded(bookingId, txHash) {
+    async waitForFunded(bookingId) {
       const attempts = deps.pollAttempts ?? 40;
       let status: 'funded' | 'not_funded' | 'unknown' = 'unknown';
       for (let i = 0; i < attempts; i += 1) {
-        status = await client.reconcileBookingFunding(bookingId, txHash);
-        if (status === 'funded') return status;
+        status = await client.reconcileBookingFunding(bookingId);
+        if (status === 'funded') {
+          ledger.confirmPendingDeposit(bookingId);
+          return status;
+        }
         await new Promise((resolve) => setTimeout(resolve, deps.pollIntervalMs ?? 3000));
       }
       return status;

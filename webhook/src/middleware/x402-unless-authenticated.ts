@@ -29,6 +29,18 @@ export function setPropertyPaymentMiddleware(
   else paymentMiddlewares.delete(routeKey)
 }
 
+function routeMetadata(routeKey: string, network: string) {
+  switch (routeKey) {
+    case PROPERTY_SEARCH_ROUTE:
+      return propertySearchRouteMetadata(network)
+    case PROPERTY_AVAILABILITY_ROUTE:
+      return propertyAvailabilityRouteMetadata(network)
+    default:
+      // Routes without their own Bazaar metadata must not advertise another route's.
+      return { description: 'SafeTrust API access', mimeType: 'application/json' }
+  }
+}
+
 function getPropertyPaymentMiddleware(
   price: number,
   routeKey: string
@@ -41,9 +53,7 @@ function getPropertyPaymentMiddleware(
   if (paymentMiddlewares.has(cacheKey)) return paymentMiddlewares.get(cacheKey)!
 
   const server = getActiveX402ResourceServer()
-  const metadata = routeKey === PROPERTY_AVAILABILITY_ROUTE
-    ? propertyAvailabilityRouteMetadata(config.network)
-    : propertySearchRouteMetadata(config.network)
+  const metadata = routeMetadata(routeKey, config.network)
   const middleware = paymentMiddleware(
     {
       [routeKey]: {

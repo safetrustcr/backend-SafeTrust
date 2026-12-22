@@ -464,6 +464,9 @@ export interface XdrValidationResult {
 export const AUTHORIZED_ESCROW_FUNCTIONS = new Set([
   'initialize',
   'fund',
+  // Trustless Work escrow funding entrypoint; the unsigned XDR the booking
+  // route issues (and the agent signs) invokes it.
+  'fund_escrow',
   'approve',
   'change_milestone_status',
   'change_status',
@@ -627,7 +630,7 @@ export function validateSignedXdr(
 
           // Validate requested action against invoked function
           if (action === 'fund') {
-            const fundFns = ['fund', 'deposit', 'approve']
+            const fundFns = ['fund', 'fund_escrow', 'deposit', 'approve']
             if (fnName && !fundFns.includes(fnName.toLowerCase())) {
               return {
                 valid: false,

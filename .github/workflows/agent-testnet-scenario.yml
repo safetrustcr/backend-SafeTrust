@@ -32,12 +32,13 @@ jobs:
     env:
       HAS_SECRET: ${{ secrets.TESTNET_AGENT_SECRET_KEY != '' }}
       HAS_URL: ${{ vars.TESTNET_SAFETRUST_API_URL != '' }}
+      HAS_TOKEN: ${{ secrets.TESTNET_SAFETRUST_API_TOKEN != '' }}
     steps:
       - name: Check configuration
         id: config
         run: |
-          if [ "$HAS_SECRET" != "true" ] || [ "$HAS_URL" != "true" ]; then
-            echo "::notice::TESTNET_AGENT_SECRET_KEY or TESTNET_SAFETRUST_API_URL is not configured; skipping. See docs/stellar/testnet-scenario.md."
+          if [ "$HAS_SECRET" != "true" ] || [ "$HAS_URL" != "true" ] || [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice::TESTNET_AGENT_SECRET_KEY, TESTNET_SAFETRUST_API_TOKEN or TESTNET_SAFETRUST_API_URL is not configured; skipping. See docs/stellar/testnet-scenario.md."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -67,6 +68,7 @@ jobs:
           STELLAR_NETWORK: testnet
           AGENT_STELLAR_SECRET_KEY: ${{ secrets.TESTNET_AGENT_SECRET_KEY }}
           SAFETRUST_API_URL: ${{ vars.TESTNET_SAFETRUST_API_URL }}
+          SAFETRUST_API_TOKEN: ${{ secrets.TESTNET_SAFETRUST_API_TOKEN }}
           SAFETRUST_PLATFORM_WALLET: ${{ vars.TESTNET_PLATFORM_WALLET }}
           VARIANT: ${{ inputs.variant || 'funded' }}
         run: |

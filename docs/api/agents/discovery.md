@@ -23,7 +23,7 @@ On Stellar testnet, anonymous `402` challenges for `GET /api/v1/properties/searc
 
 The same discovery metadata is declared on `POST /api/escrows/initialize`. Hold and booking routes are not listed because they require a session. Bazaar discovery is kept on testnet only.
 
-See [x402 Bazaar discovery](../../stellar/x402-protocol.md#31-bazaar-discovery-metadata) for the full metadata list and how to check whether the facilitator accepted a listing.
+See [x402 Bazaar discovery](../../stellar/x402-protocol.md#bazaar-discovery-metadata) for the full metadata list and how to check whether the facilitator accepted a listing.
 
 `/api/auth/wallet-challenge` currently verifies and registers a wallet for an already Firebase-authenticated user; it does not issue a wallet-only session. Wallet-only authentication is not supported by this API.
 
