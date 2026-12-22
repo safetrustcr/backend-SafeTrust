@@ -94,6 +94,11 @@ done
 set_migration_ddl REVOKE
 trap - EXIT
 
+# The role initializer repairs grants on an existing volume; rerun it now that
+# a fresh test database has its tenant tables too.
+POSTGRES_USER="$PGUSER" POSTGRES_DB="$PGDATABASE" \
+  bash docker/postgres/init/01-init-roles.sh
+
 metadata/setup-tenant.sh safetrust hotel_industry --endpoint "$ENDPOINT" --admin-secret "$ADMIN_SECRET"
 
 echo "[migrate-test] Reloading Hasura metadata cache..."

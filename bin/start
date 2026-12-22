@@ -439,6 +439,8 @@ apply_migrations() {
       echo "   ✅ Migrations applied for $tenant ($(fmt_ms "${T_MS[$tenant|migrations]}"))"
     done
     close_migration_ddl
+    echo "🔐 Repairing database role grants after migrations..."
+    docker compose exec -T postgres bash /docker-entrypoint-initdb.d/01-init-roles.sh
   fi
   end_phase migrations
   echo ""

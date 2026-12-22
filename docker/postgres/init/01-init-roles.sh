@@ -11,9 +11,8 @@
 #   hasura           Hasura data source — tenant schemas (safetrust,
 #                    hotel_industry) only; never superuser
 #   hasura_metadata  owns the separate hasura_metadata database (Hasura catalog)
-#   webhook          webhook — SELECT/INSERT/UPDATE/DELETE on safetrust; on
-#                    hotel_industry only what booking messages need (granted
-#                    by that tenant's migrations);
+#   webhook          webhook — SELECT/INSERT/UPDATE/DELETE on safetrust; only
+#                    booking-related access on hotel_industry;
 #                    no CREATE, no superuser, no COPY … PROGRAM
 #
 # Passwords always come from the environment (Compose env or *_FILE secret);
@@ -95,8 +94,8 @@ GRANT USAGE ON SCHEMA safetrust TO webhook;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust, hotel_industry TO hasura;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust, hotel_industry TO hasura;
 
--- The webhook gets DML on safetrust tables only: no DML on hotel_industry,
--- and no CREATE, TRUNCATE, REFERENCES, or TRIGGER privileges.
+-- The webhook gets DML on safetrust tables and narrowly scoped booking access
+-- on hotel_industry; it has no CREATE, TRUNCATE, REFERENCES, or TRIGGER grants.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA safetrust TO webhook;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA safetrust TO webhook;
 
@@ -205,6 +204,24 @@ ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA safetrust
 SQL
     fi
 done
+
+psql -v ON_ERROR_STOP=1 --quiet \
+    --username "$POSTGRES_USER" \
+    --dbname hotel_industry <<'SQL'
+DO $$
+BEGIN
+    IF to_regclass('hotel_industry.escrow_transactions') IS NOT NULL
+       AND to_regclass('hotel_industry.escrow_transaction_users') IS NOT NULL
+       AND to_regclass('hotel_industry.conversations') IS NOT NULL
+       AND to_regclass('hotel_industry.messages') IS NOT NULL THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA hotel_industry TO webhook';
+        EXECUTE 'GRANT SELECT ON hotel_industry.escrow_transactions, hotel_industry.escrow_transaction_users TO webhook';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON hotel_industry.conversations TO webhook';
+        EXECUTE 'GRANT SELECT, INSERT ON hotel_industry.messages TO webhook';
+    END IF;
+END
+$$;
+SQL
 
 # Grant the service roles their existing tenant objects before rotating passwords.
 psql -v ON_ERROR_STOP=1 --quiet \
