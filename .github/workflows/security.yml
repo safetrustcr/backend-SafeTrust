@@ -13,8 +13,16 @@ permissions:
 
 jobs:
   codeql:
-    name: CodeQL (JavaScript/TypeScript)
+    name: CodeQL (${{ matrix.label }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: javascript-typescript
+            label: JavaScript/TypeScript
+          - language: actions
+            label: GitHub Actions
     permissions:
       actions: read
       contents: read
@@ -28,13 +36,13 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: javascript-typescript
+          languages: ${{ matrix.language }}
           queries: security-extended
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          category: "/language:javascript-typescript"
+          category: "/language:${{ matrix.language }}"
 
   dependency-review:
     name: Dependency Review
