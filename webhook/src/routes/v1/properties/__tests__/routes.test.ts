@@ -227,17 +227,17 @@ describe('agent property routes', () => {
     expect(validateDiscoveryExtension(bazaar)).toEqual({ valid: true })
   })
 
-  it('publishes valid Bazaar discovery metadata for property availability', async () => {
+  it.each(['', '/'])('publishes valid Bazaar discovery metadata for property availability (suffix "%s")', async (suffix) => {
     enableRealX402()
 
     const response = await request(createApp()).get(
-      `/api/v1/properties/${PROPERTY_ID}/availability?${query}`
+      `/api/v1/properties/${PROPERTY_ID}/availability${suffix}?${query}`
     )
 
     expect(response.status).toBe(402)
     const challenge = decodePaymentRequired(response)
     expect(challenge.resource.url).toContain(
-      `/api/v1/properties/${PROPERTY_ID}/availability?`
+      `/api/v1/properties/${PROPERTY_ID}/availability${suffix}?`
     )
 
     const bazaar = challenge.extensions?.bazaar

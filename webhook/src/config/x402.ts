@@ -117,7 +117,10 @@ export function getX402Config(): X402Config {
   const facilitatorUrl = rawFacilitatorUrl || (network === 'stellar:testnet' ? DEFAULT_TESTNET_FACILITATOR_URL : '')
 
   const payTo = process.env.SAFETRUST_PLATFORM_WALLET?.trim() || ''
-  const publicBaseUrl = parseX402PublicBaseUrl(process.env.X402_PUBLIC_BASE_URL)?.origin
+  // Validated only when enabled: a bad value must not break routes while x402 is off.
+  const publicBaseUrl = enabled
+    ? parseX402PublicBaseUrl(process.env.X402_PUBLIC_BASE_URL)?.origin
+    : undefined
 
   if (enabled) {
     if (!payTo || !validateStellarAddress(payTo)) {

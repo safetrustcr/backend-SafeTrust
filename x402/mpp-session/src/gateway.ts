@@ -6,7 +6,7 @@ import type { SessionConfig } from './config'
 import { type Logger, toMppLogger } from './logger'
 import type { ChannelRegistry, ChannelRow } from './registry'
 import { runWithVoucher, type VoucherContext } from './store/commitment-capture'
-import type { AtomicStore } from './store/types'
+import { paymentOutboxPrefix, type AtomicStore } from './store/types'
 
 /** Header an agent uses to say which of its registered channels pays for a request. */
 export const CHANNEL_HEADER = 'x-mpp-channel'
@@ -108,8 +108,9 @@ export function createSessionGateway(deps: {
   registry: ChannelRegistry
   logger: Logger
   intentFactory: ChannelIntentFactory
+  store?: AtomicStore
 }): SessionGateway {
-  const { config, registry, logger, intentFactory } = deps
+  const { config, registry, logger, intentFactory, store } = deps
   const intents = new Map<string, ChannelIntent>()
 
   const intentFor = (row: ChannelRow): ChannelIntent => {
@@ -206,18 +207,38 @@ export function createSessionGateway(deps: {
             cumulativeAmount: BigInt(accepted.amount),
           }
           res.locals.mppSession = info
-          try {
-            await registry.recordPayment({
-              channel: info.channel,
-              challengeId: credential.challenge.id,
-              amount: info.amount,
-              cumulativeAmount: info.cumulativeAmount,
-              resource: `${req.method} ${req.baseUrl}${req.path}`,
-            })
-          } catch (error) {
-            // The commitment and its signature are already stored atomically,
-            // so the money is safe; the payment row is an audit record only.
-            logger.error('mpp_session.payment_record_failed', { channel: info.channel, error })
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+              await registry.recordPayment({
+                channel: info.channel,
+                challengeId: credential.challenge.id,
+                amount: info.amount,
+                cumulativeAmount: info.cumulativeAmount,
+                resource: `${req.method} ${req.baseUrl}${req.path}`,
+              })
+              break
+            } catch (error) {
+              if (attempt === 2) {
+                // The commitment and its signature are already stored atomically,
+                // so the money is safe; keep the audit row in the outbox,
+                // which paymentTotals replays.
+                logger.error('mpp_session.payment_record_failed', { channel: info.channel, error })
+                if (store) {
+                  try {
+                    await store.put(`${paymentOutboxPrefix(info.channel)}${credential.challenge.id}`, {
+                      channel: info.channel,
+                      challengeId: credential.challenge.id,
+                      amount: info.amount.toString(),
+                      cumulativeAmount: info.cumulativeAmount.toString(),
+                      resource: `${req.method} ${req.baseUrl}${req.path}`,
+                      createdAt: new Date().toISOString(),
+                    })
+                  } catch (outboxError) {
+                    logger.error('mpp_session.payment_outbox_failed', { channel: info.channel, error: outboxError })
+                  }
+                }
+              }
+            }
           }
           logger.info('mpp_session.voucher_accepted', {
             channel: info.channel,

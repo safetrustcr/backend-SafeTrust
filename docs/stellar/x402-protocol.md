@@ -128,7 +128,7 @@ Hold and booking routes (`/api/v1/bookings/hold`, `/api/v1/bookings`) are not li
 
 The advertised `resource.url` and Bazaar `routeTemplate` use the full public path (for example `/api/v1/properties/:id/availability`). When the service runs behind a reverse proxy:
 
-- Set `TRUST_PROXY` to the proxy hop count (for example `1`) so Express uses `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- Set `TRUST_PROXY` to the proxy hop count (for example `1`) so Express uses `X-Forwarded-Proto` and `X-Forwarded-Host`. The proxy must overwrite both headers rather than pass client values through; otherwise a client can choose the advertised origin.
 - Or set `X402_PUBLIC_BASE_URL` to the public HTTPS origin (for example `https://api.safetrust.example`). This overrides the protocol and host advertised in x402 resource URLs.
 
 ### Checking whether a listing was accepted

@@ -51,3 +51,6 @@ export function readCumulative(value: unknown): CumulativeRecord | null {
   if (typeof record.amount !== 'string') return null
   return record as unknown as CumulativeRecord
 }
+
+/** Payment rows that could not be written; `paymentTotals` replays them. */
+export const paymentOutboxPrefix = (channel: string): string => `stellar:channel:payment-outbox:${channel}:`

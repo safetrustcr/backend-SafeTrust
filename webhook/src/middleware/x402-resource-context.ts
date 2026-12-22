@@ -10,6 +10,15 @@ export interface X402ResourceContextOptions {
   fullPath?: boolean
 }
 
+/** Drops trailing slashes from the path so Bazaar path parameters still resolve. */
+function withoutTrailingSlashes(url: string): string {
+  const queryStart = url.indexOf('?')
+  const pathEnd = queryStart === -1 ? url.length : queryStart
+  let end = pathEnd
+  while (end > 1 && url[end - 1] === '/') end -= 1
+  return url.slice(0, end) + url.slice(pathEnd)
+}
+
 /**
  * Runs an @x402/express payment middleware with the request fields it uses to
  * advertise the resource URL (protocol, Host and URL path) normalized to the
@@ -59,7 +68,7 @@ export function invokeX402Middleware(
     else delete (req as { protocol?: unknown }).protocol
   }
 
-  if (options.fullPath) req.url = req.originalUrl
+  if (options.fullPath) req.url = withoutTrailingSlashes(req.originalUrl)
   if (host !== undefined) req.headers.host = host
   if (protocol !== req.protocol) {
     Object.defineProperty(req, 'protocol', {

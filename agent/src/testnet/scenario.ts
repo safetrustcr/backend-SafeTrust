@@ -79,6 +79,22 @@ export class ScenarioBlockedError extends Error {
   }
 }
 
+/**
+ * The signed deposit was sent but its outcome is unknown: it may be locked in
+ * escrow. Carries what an operator needs to check it.
+ */
+export class DepositOutcomeUnknownError extends Error {
+  constructor(
+    readonly bookingId: string,
+    readonly contractId: string,
+    readonly txHash: string,
+    reason: string
+  ) {
+    super(`deposit outcome unknown for booking ${bookingId} (escrow ${contractId}, tx ${txHash}); check it before retrying: ${reason}`);
+    this.name = 'DepositOutcomeUnknownError';
+  }
+}
+
 export type ScenarioStatus = 'funded' | 'declined' | 'budget_stopped' | 'blocked' | 'failed';
 
 export interface ScenarioStep {
@@ -98,6 +114,8 @@ export interface ScenarioResult {
   stay?: Stay;
   bookingId?: string;
   contractId?: string;
+  /** Set when a submitted deposit's outcome is unknown. */
+  depositTxHash?: string;
   blockedBy?: string[];
 }
 
@@ -158,6 +176,7 @@ export async function runBookingScenario(deps: {
   out('');
 
   let stay: Stay | undefined;
+  let activeHoldId: string | null = null;
   try {
     // 1. Discovery
     const found = await api.searchProperties({ location: SCENARIO.location, checkIn, checkOut, guests: SCENARIO.guests });
@@ -177,13 +196,30 @@ export async function runBookingScenario(deps: {
     if (!canAfford('hold_dates', SCENARIO.fees.hold_dates)) return finish('budget_stopped', 'stopped before hold_dates', { stay });
     const hold = await api.holdDates(stay);
     record('3 Hold', 'hold_dates', hold.feeUsdc, hold.txHash, hold.note);
-    if (Math.abs(hold.totalUsdc - SCENARIO.totalUsdc) > 1e-9 || Math.abs(hold.depositUsdc - SCENARIO.depositUsdc) > 1e-9) {
+    activeHoldId = hold.holdId;
+    if (
+      !Number.isFinite(hold.totalUsdc) ||
+      !Number.isFinite(hold.depositUsdc) ||
+      Math.abs(hold.totalUsdc - SCENARIO.totalUsdc) > 1e-9 ||
+      Math.abs(hold.depositUsdc - SCENARIO.depositUsdc) > 1e-9
+    ) {
+      try {
+        await api.releaseHold?.(hold.holdId);
+      } catch (error) {
+        return finish('failed', `could not release hold: ${error instanceof Error ? error.message : String(error)}`, { stay });
+      }
+      activeHoldId = null;
       return finish('failed', `quote ${hold.totalUsdc} total / ${hold.depositUsdc} deposit does not match the seeded ${SCENARIO.totalUsdc} / ${SCENARIO.depositUsdc}`, { stay });
     }
 
     // The booking fee must fit before the human is even asked.
     if (!canAfford('create_booking', SCENARIO.fees.create_booking)) {
-      await api.releaseHold?.(hold.holdId).catch(() => undefined);
+      try {
+        await api.releaseHold?.(hold.holdId);
+      } catch (error) {
+        return finish('failed', `could not release hold: ${error instanceof Error ? error.message : String(error)}`, { stay });
+      }
+      activeHoldId = null;
       return finish('budget_stopped', 'the fee budget cannot cover the booking fee; nothing was booked or deposited', { stay });
     }
 
@@ -192,13 +228,28 @@ export async function runBookingScenario(deps: {
     const approved = await approve(prompt);
     record('4 Approval', 'user confirmation', 0, null, `"${prompt}" -> ${approved ? 'yes' : 'no'}`);
     if (!approved) {
-      await api.releaseHold?.(hold.holdId).catch(() => undefined);
+      try {
+        await api.releaseHold?.(hold.holdId);
+      } catch (error) {
+        return finish('failed', `could not release hold: ${error instanceof Error ? error.message : String(error)}`, { stay });
+      }
+      activeHoldId = null;
       return finish('declined', 'the user declined; no booking fee paid and nothing deposited', { stay });
     }
 
     // 5. Booking
+    activeHoldId = null;
     const booking = await api.createBooking({ ...stay, holdId: hold.holdId });
     record('5 Booking', 'create_booking', booking.feeUsdc, booking.txHash, `escrow ${booking.contractId}`);
+
+    if (
+      !Number.isFinite(booking.totalUsdc) ||
+      !Number.isFinite(booking.depositUsdc) ||
+      Math.abs(booking.totalUsdc - hold.totalUsdc) > 1e-9 ||
+      Math.abs(booking.depositUsdc - hold.depositUsdc) > 1e-9
+    ) {
+      return finish('failed', `booking ${booking.totalUsdc} total / ${booking.depositUsdc} deposit does not match the approved quote ${hold.totalUsdc} / ${hold.depositUsdc}`, { stay, bookingId: booking.bookingId, contractId: booking.contractId });
+    }
 
     // 6. Escrow
     const funding = await api.fundDeposit(booking);
@@ -223,11 +274,25 @@ export async function runBookingScenario(deps: {
     }
     return finish('funded', 'reservation funded', ids);
   } catch (error) {
+    let releaseFailure: string | null = null;
+    if (activeHoldId) {
+      try {
+        await api.releaseHold?.(activeHoldId);
+      } catch (releaseError) {
+        releaseFailure = releaseError instanceof Error ? releaseError.message : String(releaseError);
+      }
+      activeHoldId = null;
+    }
     if (error instanceof ScenarioBlockedError) {
       record('blocked', error.step, 0, null, `${error.message} (waiting on ${error.issues.join(', ')})`);
       return finish('blocked', `${error.step} needs ${error.issues.join(', ')}`, { ...(stay ? { stay } : {}), blockedBy: error.issues });
     }
-    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof DepositOutcomeUnknownError) {
+      const { bookingId, contractId, txHash } = error;
+      return finish('failed', error.message, { ...(stay ? { stay } : {}), bookingId, contractId, depositTxHash: txHash });
+    }
+    const baseMessage = error instanceof Error ? error.message : String(error);
+    const message = releaseFailure ? `${baseMessage}; hold release failed: ${releaseFailure}` : baseMessage;
     return finish('failed', message, stay ? { stay } : {});
   }
 }

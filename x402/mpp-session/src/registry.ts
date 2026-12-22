@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { ChainClient, ChannelOnChain } from './chain'
 import type { SessionConfig } from './config'
+import { paymentOutboxPrefix } from './store/types'
 
 export type ChannelStatus = 'open' | 'closing' | 'closed'
 export type CloseReason = 'idle' | 'near_empty' | 'refund_started' | 'operator'
@@ -210,6 +211,21 @@ export function createChannelRegistry(deps: {
     },
 
     async paymentTotals(channel) {
+      // Move rows the gateway could not write into the table first, in one
+      // statement, so a row is never lost or counted twice.
+      await pool.query(
+        `WITH replayed AS (
+           DELETE FROM safetrust.mpp_session_store WHERE starts_with(key, $1) RETURNING value
+         )
+         INSERT INTO safetrust.mpp_session_payments
+           (channel_address, challenge_id, amount, cumulative_amount, resource, paid_at)
+         SELECT value->>'channel', value->>'challengeId', (value->>'amount')::numeric,
+                (value->>'cumulativeAmount')::numeric, LEFT(value->>'resource', 500),
+                (value->>'createdAt')::timestamptz
+           FROM replayed
+         ON CONFLICT (challenge_id) DO NOTHING`,
+        [paymentOutboxPrefix(channel)]
+      )
       const { rows } = await pool.query<{ count: string; total: string }>(
         `SELECT COUNT(*)::text AS count, COALESCE(SUM(amount), 0)::text AS total
            FROM safetrust.mpp_session_payments WHERE channel_address = $1`,
@@ -258,6 +274,10 @@ export function createChannelRegistry(deps: {
     },
 
     async withCloseLock(channel, fn) {
+      const max = (pool as { options?: { max?: number } }).options?.max ?? 10
+      if (!Number.isInteger(max) || max < 2) {
+        throw new Error('[mpp-session] MPP_SESSION_DB_POOL_MAX must be at least 2 to run close locks')
+      }
       const client = await pool.connect()
       try {
         const { rows } = await client.query<{ locked: boolean }>(

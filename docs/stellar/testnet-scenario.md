@@ -92,8 +92,12 @@ Both properties are in La Fortuna (`address.city`). Their availability window ru
 
 ## 4. Run it
 
+The agent uses the local `@safetrust/mpp` package, so build that first on a fresh checkout:
+
 ```bash
+(cd x402/mpp && npm ci --legacy-peer-deps && npm run build)
 cd agent
+npm ci --legacy-peer-deps
 SAFETRUST_API_URL=https://your-webhook.example \
 SAFETRUST_API_TOKEN=<firebase-id-token> \
 SCENARIO_APPROVE=yes \

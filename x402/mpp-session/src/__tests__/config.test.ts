@@ -43,7 +43,9 @@ describe('loadSessionConfig', () => {
   })
 
   it('requires a valid closing key without echoing it', () => {
-    const bad = `${closingKeypair.secret().slice(0, -1)}A`
+    const secret = closingKeypair.secret();
+    const last = secret.slice(-1);
+    const bad = `${secret.slice(0, -1)}${last === 'A' ? 'B' : 'A'}`
     let message = ''
     try {
       testConfig({ MPP_SESSION_CLOSE_SECRET: bad })

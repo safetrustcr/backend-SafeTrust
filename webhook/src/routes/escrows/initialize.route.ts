@@ -54,18 +54,19 @@ export function buildPaymentMiddleware(): RequestHandler {
             ],
             {}
           )
+          const body = await server.createPaymentRequiredResponse(
+            requirements,
+            {
+              url: '/api/escrows/initialize',
+              description: 'SafeTrust escrow initialization fee',
+              mimeType: 'application/json',
+            },
+            'Payment Required',
+            escrowInitializeRouteMetadata(config.network).extensions
+          )
           return {
             contentType: 'application/json',
-            body: server.createPaymentRequiredResponse(
-              requirements,
-              {
-                url: '/api/escrows/initialize',
-                description: 'SafeTrust escrow initialization fee',
-                mimeType: 'application/json',
-              },
-              'Payment Required',
-              escrowInitializeRouteMetadata(config.network).extensions
-            ),
+            body,
           }
         },
       },

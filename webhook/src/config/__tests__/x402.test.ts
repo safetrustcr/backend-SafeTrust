@@ -126,6 +126,13 @@ describe('x402 config module', () => {
       expect(() => getX402Config()).toThrow(/Invalid X402_PUBLIC_BASE_URL/)
     })
 
+    it('ignores an invalid X402_PUBLIC_BASE_URL while x402 is disabled', () => {
+      process.env.X402_ENABLED = 'false'
+      process.env.X402_PUBLIC_BASE_URL = 'not-a-url'
+
+      expect(getX402Config().publicBaseUrl).toBeUndefined()
+    })
+
     it('succeeds on mainnet when facilitator URL is explicitly provided', () => {
       process.env.X402_ENABLED = 'true'
       process.env.STELLAR_NETWORK = 'mainnet'

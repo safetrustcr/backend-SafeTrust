@@ -1,7 +1,11 @@
 import { Keypair } from '@stellar/stellar-sdk';
 import { SpendingLedger, loadSpendingConfigFromEnv, usdcToAtomic } from '../payments';
 import { containsSecret } from '../testnet/redact';
+import { SafeTrustApiClient } from '../api';
+import { buildUnsignedFundEscrowXdr } from '../deposit';
+import { createLiveScenarioApi } from '../testnet/live-api';
 import {
+  DepositOutcomeUnknownError,
   relativeStay,
   runBookingScenario,
   SCENARIO,
@@ -197,6 +201,27 @@ describe('La Fortuna booking scenario', () => {
     expect(result.message).toMatch(/expected exactly 45\.00/);
   });
 
+  it('does not sign a deposit that differs from the approved one', async () => {
+    const ledger = ledgerWithBudget('0.15');
+    const backend = fakeBackend(ledger);
+    const createBooking = backend.api.createBooking;
+    backend.api.createBooking = async (stay) => ({ ...(await createBooking(stay)), depositUsdc: 46 });
+    const result = await runBookingScenario({ api: backend.api, budget: budgetOf(ledger), approve: async () => true, now, out: () => {} });
+    expect(result.status).toBe('failed');
+    expect(result.bookingId).toBe('b-1');
+    expect(backend.calls).not.toContain('fund');
+  });
+
+  it('reports the deposit identifiers when its outcome is unknown', async () => {
+    const ledger = ledgerWithBudget('0.15');
+    const backend = fakeBackend(ledger);
+    backend.api.fundDeposit = async () => {
+      throw new DepositOutcomeUnknownError('b-1', CONTRACT, 'e'.repeat(64), 'socket hang up');
+    };
+    const result = await runBookingScenario({ api: backend.api, budget: budgetOf(ledger), approve: async () => true, now, out: () => {} });
+    expect(result).toMatchObject({ status: 'failed', bookingId: 'b-1', contractId: CONTRACT, depositTxHash: 'e'.repeat(64) });
+  });
+
   it('never prints a secret key, even when an error contains one', async () => {
     const ledger = ledgerWithBudget('0.15');
     const backend = fakeBackend(ledger);
@@ -213,5 +238,55 @@ describe('La Fortuna booking scenario', () => {
   it('matches the seeded prices', () => {
     expect(SCENARIO.nightlyPriceUsdc * SCENARIO.nights).toBe(SCENARIO.totalUsdc);
     expect(Object.values(SCENARIO.fees).reduce((sum, fee) => sum + fee, 0)).toBeCloseTo(SCENARIO.totalFeesUsdc, 10);
+  });
+});
+
+describe('live scenario adapter', () => {
+  function liveApi(baseFetch: typeof globalThis.fetch) {
+    const ledger = ledgerWithBudget('0.15');
+    const usdcContract = ledger.getConfig().expectedAssetContract;
+    const client = new SafeTrustApiClient({ baseUrl: 'https://api.test', ledger, secretKey: agent.secret(), sessionToken: 'token', baseFetch });
+    client.registerBooking({
+      bookingId: 'b-1',
+      propertyId: 'villa',
+      contractId: CONTRACT,
+      checkIn: '2027-01-01',
+      checkOut: '2027-01-06',
+      depositUsdc: 45,
+      assetCode: 'USDC',
+      assetContract: usdcContract,
+      unsignedXdr: buildUnsignedFundEscrowXdr({ contractId: CONTRACT, signerPublicKey: agent.publicKey(), amountUsdc: 45, network: 'testnet' }),
+      status: 'escrow_created',
+      feePaidUsdc: 0.1,
+    });
+    const api = createLiveScenarioApi({ client, ledger, secretKey: agent.secret(), rpcUrl: 'https://rpc.test', usdcContract });
+    return { api, ledger };
+  }
+  const booking = { bookingId: 'b-1', contractId: CONTRACT, depositUsdc: 45 };
+
+  it('tracks the deposit as pending when the submit request is lost', async () => {
+    const { api, ledger } = liveApi(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const error = await api.fundDeposit(booking).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DepositOutcomeUnknownError);
+    expect((error as DepositOutcomeUnknownError).txHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(ledger.getSummary().depositsPendingUsdc).toBe(45);
+  });
+
+  it('records nothing when SafeTrust definitively rejects the deposit', async () => {
+    const { api, ledger } = liveApi(async () => new Response('bad xdr', { status: 400 }));
+    const error = await api.fundDeposit(booking).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(DepositOutcomeUnknownError);
+    expect(ledger.getSummary().depositsPendingUsdc).toBe(0);
+  });
+
+  it('reports an expired session token as an auth failure, not missing backend work', async () => {
+    const { api } = liveApi(async () => new Response('Unauthorized', { status: 401 }));
+    const error = await api
+      .searchProperties({ location: 'La Fortuna', checkIn: '2027-01-01', checkOut: '2027-01-06', guests: 4 })
+      .catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(ScenarioBlockedError);
+    expect((error as Error).message).toContain('401');
   });
 });

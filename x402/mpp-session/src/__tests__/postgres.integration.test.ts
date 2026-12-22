@@ -14,7 +14,7 @@ import { createChannelCloser } from '../closer'
 import { createChannelRegistry } from '../registry'
 import { runWithVoucher, withCommitmentCapture } from '../store/commitment-capture'
 import { createPostgresStore } from '../store/postgres-store'
-import { type AtomicStore, cumulativeKey, readCumulative } from '../store/types'
+import { type AtomicStore, cumulativeKey, paymentOutboxPrefix, readCumulative } from '../store/types'
 import { CHANNEL, fakeChain, memoryLogger, onChain, testConfig } from './helpers'
 
 const url = process.env.MPP_SESSION_TEST_DATABASE_URL
@@ -164,12 +164,25 @@ describeDb('PostgreSQL store and registry', () => {
     const registryB = createChannelRegistry({ pool: poolB, chain, config })
     await registryA.register(CHANNEL)
     let releaseFirst: () => void = () => undefined
-    const first = registryA.withCloseLock(CHANNEL, () => new Promise<string>((resolve) => (releaseFirst = () => resolve('a'))))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    await expect(registryB.withCloseLock(CHANNEL, async () => 'b')).resolves.toEqual({ acquired: false })
-    releaseFirst()
-    await expect(first).resolves.toEqual({ acquired: true, result: 'a' })
-    await expect(registryB.withCloseLock(CHANNEL, async () => 'b')).resolves.toEqual({ acquired: true, result: 'b' })
+    let firstReady: () => void = () => undefined
+    const firstReadyPromise = new Promise<void>((resolve) => {
+      firstReady = resolve
+    })
+    const first = registryA.withCloseLock(CHANNEL, () =>
+      new Promise<string>((resolve) => {
+        releaseFirst = () => resolve('a')
+        firstReady()
+      })
+    )
+    await firstReadyPromise
+    try {
+      await expect(registryB.withCloseLock(CHANNEL, async () => 'b')).resolves.toEqual({ acquired: false })
+      releaseFirst()
+      await expect(first).resolves.toEqual({ acquired: true, result: 'a' })
+      await expect(registryB.withCloseLock(CHANNEL, async () => 'b')).resolves.toEqual({ acquired: true, result: 'b' })
+    } finally {
+      releaseFirst()
+    }
   })
 
   it('records each challenge once', async () => {
@@ -179,5 +192,23 @@ describeDb('PostgreSQL store and registry', () => {
     const payment = { channel: CHANNEL, challengeId: 'same', amount: PRICE, cumulativeAmount: PRICE, resource: 'GET /x' }
     await Promise.all([registry.recordPayment(payment), registry.recordPayment(payment)])
     expect(await registry.paymentTotals(CHANNEL)).toEqual({ count: 1, total: PRICE })
+  })
+
+  it('replays payments left in the outbox exactly once', async () => {
+    const registry = createChannelRegistry({ pool: poolA, chain: fakeChain(onChain(config)), config })
+    await registry.register(CHANNEL)
+    const store = createPostgresStore({ pool: poolA })
+    const key = `${paymentOutboxPrefix(CHANNEL)}lost`
+    await store.put(key, {
+      channel: CHANNEL,
+      challengeId: 'lost',
+      amount: PRICE.toString(),
+      cumulativeAmount: PRICE.toString(),
+      resource: 'GET /x',
+      createdAt: '2026-12-22T00:00:00.000Z',
+    })
+    expect(await registry.paymentTotals(CHANNEL)).toEqual({ count: 1, total: PRICE })
+    expect(await registry.paymentTotals(CHANNEL)).toEqual({ count: 1, total: PRICE })
+    expect(await store.get(key)).toBeNull()
   })
 })

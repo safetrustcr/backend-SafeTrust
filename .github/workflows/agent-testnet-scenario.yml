@@ -54,12 +54,22 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: agent/package-lock.json
+          cache-dependency-path: |
+            x402/mpp/package-lock.json
+            agent/package-lock.json
+
+      # The agent type-checks against the built @safetrust/mpp package.
+      - name: Build MPP client
+        if: steps.config.outputs.ready == 'true'
+        working-directory: x402/mpp
+        run: |
+          npm ci --legacy-peer-deps
+          npm run build
 
       - name: Install agent dependencies
         if: steps.config.outputs.ready == 'true'
         working-directory: agent
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Run live scenario
         if: steps.config.outputs.ready == 'true'

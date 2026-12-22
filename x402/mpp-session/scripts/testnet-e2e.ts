@@ -217,8 +217,15 @@ async function main(): Promise<void> {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ channel }),
   })
-  check(registration.status === 201, `registration returned ${registration.status}: ${await registration.text()}`)
-  log('registered', await registration.json())
+  const registrationBody = await registration.text()
+  check(registration.status === 201, `registration returned ${registration.status}: ${registrationBody}`)
+  let registrationJson: any = null
+  try {
+    registrationJson = JSON.parse(registrationBody)
+  } catch {
+    registrationJson = registrationBody
+  }
+  log('registered', registrationJson)
 
   const client = MppxClient.create({
     polyfill: false,

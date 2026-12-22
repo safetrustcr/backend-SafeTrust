@@ -1,5 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { Asset, Keypair, Networks } from '@stellar/stellar-sdk';
 import { getDefaultUsdcContract } from '../payments';
@@ -36,8 +35,14 @@ function fakeNetwork() {
   return { network, accounts, calls };
 }
 
-// A temp dir outside the repository: git cannot tell, so setup proceeds with a note.
-const tempFile = () => join(mkdtempSync(join(tmpdir(), 'st-setup-')), '.env.testnet');
+// Setup only writes to files git is confirmed to ignore, so these live in agent/.
+const tempFiles: string[] = [];
+const tempFile = () => {
+  const file = join(process.cwd(), `.env.testnet-${Math.random().toString(36).slice(2)}`);
+  tempFiles.push(file);
+  return file;
+};
+afterAll(() => tempFiles.forEach((file) => rmSync(file, { force: true })));
 
 describe('setup:testnet', () => {
   it("uses the USDC issuer whose contract is the agent's testnet USDC", () => {
@@ -92,7 +97,9 @@ describe('setup:testnet', () => {
 
   it('refuses an invalid stored key without echoing or replacing it', async () => {
     const file = tempFile();
-    const broken = `${Keypair.random().secret().slice(0, -1)}A`;
+    const secret = Keypair.random().secret();
+    const last = secret.slice(-1);
+    const broken = `${secret.slice(0, -1)}${last === 'A' ? 'B' : 'A'}`;
     writeFileSync(file, `AGENT_STELLAR_SECRET_KEY=${broken}\n`, { mode: 0o600 });
     const { network } = fakeNetwork();
     const error = await setupTestnetWallets({ secretsFile: file, network, env: {}, log: () => {} }).catch((e: Error) => e);

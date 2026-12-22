@@ -54,8 +54,10 @@ export function withCommitmentCapture(store: AtomicStore): AtomicStore {
 
     async put(key, value) {
       // The library only puts a cumulative to roll back a request-initiated
-      // close, which this service never allows. Refuse anything unsigned.
-      if (key.startsWith(CUMULATIVE_PREFIX) && !readCumulative(value)?.signature) {
+      // close, which this service never allows. Refuse anything unsigned,
+      // except closer-written settling tombstones.
+      const rec = readCumulative(value)
+      if (key.startsWith(CUMULATIVE_PREFIX) && !rec?.signature && !rec?.settling) {
         throw new CommitmentCaptureError('Refusing to store a cumulative amount without its signature')
       }
       await store.put(key, value)
@@ -72,8 +74,10 @@ export function withCommitmentCapture(store: AtomicStore): AtomicStore {
 
         const next = readCumulative(change.value)
         if (!next) throw new CommitmentCaptureError('Unexpected cumulative value shape')
-        // Writes that already carry a signature (the close job) pass through.
+        // Writes that already carry a signature (the close job) pass through,
+        // as do closer-written settling tombstones.
         if (next.signature) return change
+        if (next.settling) return change
 
         const previous = readCumulative(current)
         if (!voucher || voucher.channel !== channel || voucher.amount !== next.amount) {

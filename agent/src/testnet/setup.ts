@@ -104,6 +104,11 @@ export async function setupTestnetWallets(options: {
   }
 
   if (toAdd.length > 0) {
+    if (ignored !== true) {
+      throw new SetupRefusedError(
+        `${secretsFile} is not confirmed ignored by git. Add it to .gitignore before storing secret keys in it.`
+      );
+    }
     addMissingSecrets(secretsFile, toAdd);
     log(`Saved ${toAdd.map((entry) => entry.name).join(', ')} to ${secretsFile} (mode 600, git-ignored).`);
   } else {

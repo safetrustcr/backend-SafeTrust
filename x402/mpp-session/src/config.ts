@@ -92,7 +92,14 @@ export function loadSessionConfig(env: Env = process.env): SessionConfig {
         ? toBaseUnits(env.MPP_SESSION_NEAR_EMPTY.trim())
         : priceUnits * 2n,
     maxClosingXlmStroops: toBaseUnits((env.MPP_SESSION_CLOSING_MAX_XLM ?? '25').trim()),
-    closeJobIntervalMs: positiveInt('MPP_SESSION_CLOSE_JOB_INTERVAL_SECONDS', env.MPP_SESSION_CLOSE_JOB_INTERVAL_SECONDS, 60) * 1000,
+    closeJobIntervalMs: (() => {
+      const seconds = positiveInt('MPP_SESSION_CLOSE_JOB_INTERVAL_SECONDS', env.MPP_SESSION_CLOSE_JOB_INTERVAL_SECONDS, 60)
+      const ms = seconds * 1000
+      if (ms > 2147483647) {
+        throw new Error('[mpp-session] MPP_SESSION_CLOSE_JOB_INTERVAL_SECONDS is too large')
+      }
+      return ms
+    })(),
     port: positiveInt('MPP_SESSION_PORT', env.MPP_SESSION_PORT, 3402),
     realm: (env.MPP_SESSION_REALM ?? '').trim() || 'SafeTrust',
     allowedWasmHashes: (env.MPP_SESSION_CHANNEL_WASM_HASHES ?? '')

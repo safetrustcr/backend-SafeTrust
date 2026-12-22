@@ -23,9 +23,13 @@ export interface SessionRuntime {
 /** Pool from DATABASE_URL, or the standard PG* variables when it is unset. */
 export function createPool(env: Record<string, string | undefined> = process.env): Pool {
   const connectionString = env.MPP_SESSION_DATABASE_URL || env.DATABASE_URL
+  const max = Number(env.MPP_SESSION_DB_POOL_MAX ?? 10)
+  if (!Number.isInteger(max) || max < 2) {
+    throw new Error('[mpp-session] MPP_SESSION_DB_POOL_MAX must be at least 2')
+  }
   return new Pool({
     ...(connectionString ? { connectionString } : {}),
-    max: Number(env.MPP_SESSION_DB_POOL_MAX ?? 10),
+    max,
     application_name: 'safetrust-mpp-session',
   })
 }
@@ -48,6 +52,7 @@ export function createSessionRuntime(options: {
     config,
     registry,
     logger,
+    store,
     intentFactory: createDefaultIntentFactory({ config, store, logger }),
   })
   const closer = createChannelCloser({ config, registry, store, chain, logger })

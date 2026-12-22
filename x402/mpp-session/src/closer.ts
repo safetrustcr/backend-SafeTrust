@@ -63,7 +63,10 @@ export function createChannelCloser(deps: {
   async function freeze(channel: string): Promise<CumulativeRecord | null> {
     return store.update(cumulativeKey(channel), (current) => {
       const record = readCumulative(current)
-      if (!record) return { op: 'noop', result: null }
+      if (!record) {
+        const tombstone: CumulativeRecord = { amount: '0', settling: true, settlingAmount: '0' }
+        return { op: 'set', value: tombstone, result: null }
+      }
       if (record.settling) return { op: 'noop', result: record }
       const frozen: CumulativeRecord = { ...record, settling: true, settlingAmount: record.amount }
       return { op: 'set', value: frozen, result: frozen }

@@ -1,13 +1,14 @@
 import { Account, Address, BASE_FEE, Contract, Keypair, Networks, TransactionBuilder, rpc, scValToNative } from '@stellar/stellar-sdk';
-import type { SafeTrustApiClient } from '../api';
+import { DepositSubmissionError, type SafeTrustApiClient } from '../api';
 import { verifyAndSignDeposit } from '../deposit';
 import type { SpendingLedger } from '../payments';
-import { ScenarioBlockedError, type ScenarioApi } from './scenario';
+import { DepositOutcomeUnknownError, ScenarioBlockedError, type ScenarioApi } from './scenario';
 
 /**
  * Backend work the live scenario depends on, per step. When a step fails the
- * way a missing piece would (404, unpayable 402, missing session), the run is
- * reported as blocked on these issues rather than as a broken scenario.
+ * way a missing piece would (404, unpayable 402), the run is reported as
+ * blocked on these issues rather than as a broken scenario. A 401 is not one
+ * of them: it means SAFETRUST_API_TOKEN is invalid or expired.
  */
 export const STEP_DEPENDENCIES: Record<string, string[]> = {
   search_properties: ['#922', '#923'],
@@ -18,12 +19,13 @@ export const STEP_DEPENDENCIES: Record<string, string[]> = {
   fund_deposit: ['#922'],
 };
 
-const MISSING_PIECE = /\b(404|405|501)\b|not found|cannot (get|post)|payment required|402|wallet-challenge|unauthori[sz]ed|\b401\b/i;
+const MISSING_PIECE = /\b(404|405|501)\b|not found|cannot (get|post)|payment required|\b402\b/i;
 
 async function step<T>(name: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (error) {
+    if (error instanceof DepositOutcomeUnknownError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     if (MISSING_PIECE.test(message)) {
       throw new ScenarioBlockedError(name, STEP_DEPENDENCIES[name] ?? [], message.slice(0, 300));
@@ -129,13 +131,6 @@ export function createLiveScenarioApi(deps: {
           ledger,
           humanConfirmed: true,
         });
-        const submitted = await client.submitSignedDeposit({
-          bookingId: signed.bookingId,
-          contractId: signed.contractId,
-          signedXdr: signed.signedXdr,
-          txHash: signed.txHash,
-          amountUsdc: signed.amountUsdc,
-        });
         const deposit = {
           bookingId: signed.bookingId,
           contractId: signed.contractId,
@@ -143,6 +138,25 @@ export function createLiveScenarioApi(deps: {
           ...(signed.assetContract ? { assetContract: signed.assetContract } : {}),
           txHash: signed.txHash,
         };
+        const submitted = await client
+          .submitSignedDeposit({
+            bookingId: signed.bookingId,
+            contractId: signed.contractId,
+            signedXdr: signed.signedXdr,
+            txHash: signed.txHash,
+            amountUsdc: signed.amountUsdc,
+          })
+          .catch((error: unknown) => {
+            // A definitive 4xx never reached the network; anything else might have.
+            if (error instanceof DepositSubmissionError && error.definitive) throw error;
+            ledger.recordPendingDeposit(deposit);
+            throw new DepositOutcomeUnknownError(
+              signed.bookingId,
+              signed.contractId,
+              signed.txHash,
+              error instanceof Error ? error.message : String(error)
+            );
+          });
         // A 202 stays pending until waitForFunded sees the reservation funded.
         if (submitted.confirmation === 'pending') ledger.recordPendingDeposit(deposit);
         else ledger.recordDeposit(deposit);

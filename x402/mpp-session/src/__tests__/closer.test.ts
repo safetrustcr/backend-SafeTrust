@@ -60,7 +60,7 @@ describe('assertChannelAcceptable', () => {
 
   it.each([
     [{ wasmHash: 'b'.repeat(64) }, 'wasm_not_allowed'],
-    [{ to: closingKeypair.publicKey().replace(/.$/, 'A') }, 'wrong_recipient'],
+    [{ to: `${closingKeypair.publicKey().slice(0, -1)}${closingKeypair.publicKey().endsWith('A') ? 'B' : 'A'}` }, 'wrong_recipient'],
     [{ token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC' }, 'wrong_asset'],
     [{ commitmentKey: 'not-a-key' }, 'invalid_channel'],
     [{ refundWaitingPeriod: 99 }, 'refund_period_too_short'],

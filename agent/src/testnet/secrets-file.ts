@@ -88,7 +88,13 @@ export function addMissingSecrets(
     if (lines.length > 0) {
       const empty = fstatSync(fd).size === 0;
       const prefix = empty ? HEADER : current.endsWith('\n') ? '' : '\n';
-      writeSync(fd, `${prefix}${lines.join('\n')}\n`);
+      const data = Buffer.from(`${prefix}${lines.join('\n')}\n`, 'utf8');
+      let offset = 0;
+      while (offset < data.length) {
+        const written = writeSync(fd, data, offset, data.length - offset);
+        if (written <= 0) throw new Error('Failed to write secrets file');
+        offset += written;
+      }
     }
     return { added, kept };
   } finally {
