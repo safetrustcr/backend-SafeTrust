@@ -1,9 +1,13 @@
 version: 2
+# Give new releases time for problems to surface; security updates bypass cooldown.
 updates:
   - package-ecosystem: "npm"
     directory: "/webhook"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 10
     ignore:
       # ts-jest 29 supports TypeScript >=4.3 <7; TypeScript 7 makes `npm ci`
@@ -24,12 +28,18 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 10
 
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 5
     ignore:
       # Karate 1.4.1 (Dockerfile.test) hangs on Java 22+ because its bundled
@@ -41,4 +51,7 @@ updates:
     directory: "/webhook"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 5
