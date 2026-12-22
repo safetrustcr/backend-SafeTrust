@@ -1,3 +1,7 @@
+/x402/mpp/ @directorfloo
+/webhook/src/middleware/mpp-internal-signature.middleware.ts @directorfloo
+/webhook/src/routes/mpp-internal.route.ts @directorfloo
+
 # Security-sensitive paths requiring maintainer review.
 # Maintainers can swap @sotoJ24 to an org team handle once configured.
 /.github/                  @sotoJ24

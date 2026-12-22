@@ -11,6 +11,15 @@ updates:
       - dependency-name: "typescript"
         versions: [">= 7"]
 
+  - package-ecosystem: "npm"
+    directory: "/x402/mpp"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "viem"
+        versions: [">= 2.57.0"]
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
