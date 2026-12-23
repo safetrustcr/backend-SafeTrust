@@ -40,7 +40,7 @@ and escrow events.
 - Bash 4.3+, `curl`, `jq`, `yq`
 - Node.js 24+ (only for webhook development)
 
-> 💡 On Windows, run `bin/start` in WSL (Ubuntu) or Git Bash.
+> 💡 On Windows, run the plain `bin/` scripts in WSL (Ubuntu) or Git Bash.
 
 ### 2. Configure `.env`
 
@@ -68,11 +68,11 @@ HASURA_EVENT_SECRET=
 ### 3. Start
 
 ```bash
-bin/start safetrust hotel_industry   # both tenants
-bin/start safetrust                  # one tenant
-bin/start --reset safetrust          # wipe volumes and start fresh
-bin/start --restart safetrust        # recreate containers, keep data
-bin/start --verbose safetrust        # print full metadata logs
+bin/start safetrust hotel_industry                         # both tenants
+bin/start safetrust                                        # one tenant
+bin/start --reset safetrust                                # wipe volumes and start fresh
+bin/start --restart safetrust                              # recreate containers, keep data
+bin/start --verbose safetrust                              # print full metadata logs
 ```
 
 `bin/start` starts the containers and waits for Hasura. For each tenant, it then

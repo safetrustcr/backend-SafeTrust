@@ -1,5 +1,9 @@
 import { query } from '../../db/pool'
-import { findPropertyAvailability, searchProperties } from '../property.repository'
+import {
+  findPropertyAvailability,
+  findPropertyVerification,
+  searchProperties,
+} from '../property.repository'
 
 jest.mock('../../db/pool', () => ({ query: jest.fn() }))
 
@@ -62,5 +66,17 @@ describe('property.repository', () => {
     expect(sql).toContain("h.status IN ('pending_payment', 'active')")
     expect(sql).toContain('a.max_guests IS NULL OR a.max_guests >= $4')
     expect(params).toEqual(['property-1', '2099-12-15', '2099-12-20', 4])
+  })
+
+  it('requires ownership_verified_at proof when checking host verified wallet', async () => {
+    ;(query as jest.Mock).mockResolvedValueOnce({
+      rows: [{ id: 'property-1', host_has_verified_wallet: true }],
+    })
+
+    await findPropertyVerification('property-1')
+
+    const [sql, params] = (query as jest.Mock).mock.calls[0]
+    expect(sql).toContain('uw.ownership_verified_at IS NOT NULL')
+    expect(params).toEqual(['property-1'])
   })
 })

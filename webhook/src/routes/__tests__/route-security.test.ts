@@ -336,11 +336,7 @@ describe('public and internal route boundary', () => {
     )]
       .filter((match) => match.index! < authBoundary)
       .map((match) => match[3])
-    expect(preAuthMounts).toEqual([
-      'mppInternalRoute',
-      'v1PropertiesRoute',
-      'publicRateLimit',
-    ])
+    expect(preAuthMounts).toEqual(['v1PropertiesRoute', 'v1AgentServicesRoute'])
     expect(routesIndex.indexOf('router.use(confirmTransactionRoute)')).toBeGreaterThan(authBoundary)
 
     const directRouterRoutes = [...routesIndex.matchAll(
