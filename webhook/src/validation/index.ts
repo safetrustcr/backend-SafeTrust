@@ -43,6 +43,10 @@ export const verifyWalletChallengeSchema = z.object({
 }).passthrough()
 export type VerifyWalletChallengeBody = z.infer<typeof verifyWalletChallengeSchema>
 
+export const apartmentParamsSchema = z.object({
+  id: databaseUuid,
+})
+
 const apartmentListQuerySchema = z.object({
   location: z.string().optional(),
   minPrice: z.string().regex(/^\d+(\.\d+)?$/).optional(),

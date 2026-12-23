@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { MppChallengeInfo } from '@safetrust/mpp';
 import {
@@ -45,6 +45,8 @@ export interface AgentSpendingConfig {
   expectedAssetContract?: string;
   /** Active paid-endpoint protocol: 'x402' (default) or 'mpp' */
   paymentProtocol?: PaymentProtocol;
+  /** Soroban RPC URL (STELLAR_RPC_URL); required on mainnet for x402 */
+  stellarRpcUrl?: string;
 }
 
 export interface Raw402Requirement {
@@ -102,6 +104,11 @@ export interface FeeReservation {
   status: 'reserved' | 'settled' | 'released';
   /** True only after a paid retry ended with an ambiguous outcome and is eligible for external reconciliation. */
   reconcilable: boolean;
+  /**
+   * Hex SHA-256 of the payment header the paid retry sent (`PAYMENT-SIGNATURE`,
+   * else `X-Payment`). SafeTrust looks the fee settlement up by this hash.
+   */
+  proofHash?: string;
   createdAt: string;
 }
 
@@ -167,6 +174,12 @@ export interface SpendingSummary {
   remainingFeeBudgetUsdc: number;
   maxFeePerCallUsdc: number;
   depositsLockedUsdc: number;
+  /**
+   * Deposits SafeTrust accepted as `pending_confirmation` (202) that it has
+   * not reported funded yet. Kept apart from `depositsLockedUsdc`; they still
+   * passed the AGENT_MAX_DEPOSIT check when recorded.
+   */
+  depositsPendingUsdc: number;
   maxDepositUsdc: number;
   network: StellarNetworkName;
   caip2Network: string;
@@ -176,6 +189,7 @@ export interface SpendingSummary {
   paidCalls: PaidCallRecord[];
   pendingFeeReservations: FeeReservation[];
   deposits: DepositRecord[];
+  pendingDeposits: DepositRecord[];
   formatted: string;
 }
 
@@ -206,6 +220,14 @@ const STROOPS_PER_USDC = 10_000_000;
 /**
  * Resolve the CAIP-2 network identifier used by @x402/stellar and SafeTrust.
  */
+/**
+ * Hex SHA-256 of a raw x402 payment header, as SafeTrust stores it to let the
+ * payer look up the settlement of that proof.
+ */
+export function paymentProofHash(paymentHeader: string): string {
+  return createHash('sha256').update(paymentHeader).digest('hex');
+}
+
 export function toCaip2Network(network: StellarNetworkName): string {
   return network === 'mainnet' ? STELLAR_PUBNET_CAIP2 : STELLAR_TESTNET_CAIP2;
 }
@@ -442,6 +464,12 @@ export function loadSpendingConfigFromEnv(
     env.SAFETRUST_USDC_CONTRACT ?? getDefaultUsdcContract(network)
   ).trim();
 
+  // Note: no mainnet RPC guard here. The effective configuration may come
+  // from a supplied ledger / explicit override / payment-protocol override
+  // rather than the environment, so createPaymentFetch enforces the
+  // mainnet STELLAR_RPC_URL requirement against the effective x402 config.
+  const stellarRpcUrl = env.STELLAR_RPC_URL?.trim() || undefined;
+
   return {
     maxFeePerCallUsdc,
     feeBudgetUsdc,
@@ -452,6 +480,7 @@ export function loadSpendingConfigFromEnv(
     expectedPayTo,
     expectedAssetContract,
     paymentProtocol,
+    stellarRpcUrl,
   };
 }
 
@@ -595,16 +624,20 @@ export function normalize402Requirement(
  * or escrow deposit is signed.
  */
 export class SpendingLedger {
-  private readonly config: Required<AgentSpendingConfig>;
+  private readonly config: Required<Omit<AgentSpendingConfig, 'stellarRpcUrl'>> & {
+    stellarRpcUrl?: string;
+  };
   private readonly maxDepositAtomic: bigint;
   private readonly paidCalls: PaidCallRecord[] = [];
   private readonly deposits: DepositRecord[] = [];
   private readonly feeReservations = new Map<string, FeeReservation>();
   private readonly paidCallsByReservationId = new Map<string, PaidCallRecord>();
   private readonly recordedDepositBookings = new Map<string, DepositRecord>();
+  private readonly pendingDepositBookings = new Map<string, DepositRecord>();
   private feesSpentUsdc = 0;
   private feesReservedUsdc = 0;
   private depositsLockedUsdc = 0;
+  private depositsPendingUsdc = 0;
 
   constructor(config: AgentSpendingConfig) {
     if (!config.expectedPayTo || !config.expectedPayTo.trim()) {
@@ -641,10 +674,15 @@ export class SpendingLedger {
         config.expectedAssetContract ?? getDefaultUsdcContract(config.network)
       ).trim(),
       paymentProtocol: config.paymentProtocol ?? 'x402',
+      stellarRpcUrl: config.stellarRpcUrl?.trim() || undefined,
     };
   }
 
-  public getConfig(): Readonly<Required<AgentSpendingConfig>> {
+  public getConfig(): Readonly<
+    Required<Omit<AgentSpendingConfig, 'stellarRpcUrl'>> & {
+      stellarRpcUrl?: string;
+    }
+  > {
     return this.config;
   }
 
@@ -667,6 +705,10 @@ export class SpendingLedger {
 
   public getDepositsLockedUsdc(): number {
     return roundUsdc(this.depositsLockedUsdc);
+  }
+
+  public getDepositsPendingUsdc(): number {
+    return roundUsdc(this.depositsPendingUsdc);
   }
 
   /**
@@ -849,6 +891,17 @@ export class SpendingLedger {
   }
 
   /**
+   * Record the hash of the payment proof sent for a reserved fee, so a later
+   * reconciliation can ask SafeTrust for the settlement of that exact proof.
+   */
+  public setFeeReservationProofHash(reservationId: string, proofHash: string): void {
+    const reservation = this.feeReservations.get(reservationId);
+    if (reservation && reservation.status === 'reserved') {
+      reservation.proofHash = proofHash;
+    }
+  }
+
+  /**
    * Mark a reserved fee payment as eligible for external reconciliation after
    * its paid retry ended with an ambiguous outcome.
    */
@@ -999,9 +1052,38 @@ export class SpendingLedger {
     }
   }
 
+  private buildDepositRecord(params: {
+    bookingId: string;
+    contractId: string;
+    amountUsdc: number;
+    assetContract?: string;
+    txHash?: string;
+  }): DepositRecord {
+    this.verifyDepositLimit(params.amountUsdc);
+    const amountUsdc = roundUsdc(params.amountUsdc);
+    return {
+      bookingId: params.bookingId,
+      contractId: params.contractId,
+      amountUsdc,
+      amountAtomic: usdcToAtomic(amountUsdc),
+      assetContract: params.assetContract ?? this.config.expectedAssetContract,
+      network: `stellar:${this.config.network}`,
+      txHash: params.txHash,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  private lockDeposit(record: DepositRecord): DepositRecord {
+    this.depositsLockedUsdc = roundUsdc(this.depositsLockedUsdc + record.amountUsdc);
+    this.deposits.push(record);
+    this.recordedDepositBookings.set(record.bookingId, record);
+    return record;
+  }
+
   /**
    * Record a confirmed escrow deposit in the session ledger.
    * Idempotent per bookingId so retries cannot double-count a funded booking.
+   * A pending deposit for the same booking moves into the locked total.
    */
   public recordDeposit(params: {
     bookingId: string;
@@ -1014,24 +1096,57 @@ export class SpendingLedger {
     if (existing) {
       return existing;
     }
+    const pending = this.confirmPendingDeposit(params.bookingId);
+    if (pending) {
+      return pending;
+    }
+    return this.lockDeposit(this.buildDepositRecord(params));
+  }
 
-    this.verifyDepositLimit(params.amountUsdc);
-    const amountUsdc = roundUsdc(params.amountUsdc);
-    const amountAtomic = usdcToAtomic(amountUsdc);
-    this.depositsLockedUsdc = roundUsdc(this.depositsLockedUsdc + amountUsdc);
-    const record: DepositRecord = {
-      bookingId: params.bookingId,
-      contractId: params.contractId,
-      amountUsdc,
-      amountAtomic,
-      assetContract: params.assetContract ?? this.config.expectedAssetContract,
-      network: `stellar:${this.config.network}`,
-      txHash: params.txHash,
-      timestamp: new Date().toISOString(),
-    };
-    this.deposits.push(record);
-    this.recordedDepositBookings.set(params.bookingId, record);
+  /**
+   * Record a deposit SafeTrust accepted but has not confirmed (202
+   * `pending_confirmation`). It is checked against AGENT_MAX_DEPOSIT now and
+   * reported apart from locked deposits until `confirmPendingDeposit`.
+   * Idempotent per bookingId.
+   */
+  public recordPendingDeposit(params: {
+    bookingId: string;
+    contractId: string;
+    amountUsdc: number;
+    assetContract?: string;
+    txHash?: string;
+  }): DepositRecord {
+    const existing =
+      this.recordedDepositBookings.get(params.bookingId) ??
+      this.pendingDepositBookings.get(params.bookingId);
+    if (existing) {
+      return existing;
+    }
+    const record = this.buildDepositRecord(params);
+    this.depositsPendingUsdc = roundUsdc(this.depositsPendingUsdc + record.amountUsdc);
+    this.pendingDepositBookings.set(record.bookingId, record);
     return record;
+  }
+
+  /**
+   * Move a pending deposit into the locked total once SafeTrust reports the
+   * booking funded. Returns the locked record, or undefined when the booking
+   * has no pending deposit.
+   */
+  public confirmPendingDeposit(bookingId: string): DepositRecord | undefined {
+    const locked = this.recordedDepositBookings.get(bookingId);
+    if (locked) {
+      return locked;
+    }
+    const pending = this.pendingDepositBookings.get(bookingId);
+    if (!pending) {
+      return undefined;
+    }
+    this.pendingDepositBookings.delete(bookingId);
+    this.depositsPendingUsdc = roundUsdc(
+      Math.max(0, this.depositsPendingUsdc - pending.amountUsdc)
+    );
+    return this.lockDeposit({ ...pending, timestamp: new Date().toISOString() });
   }
 
   /**
@@ -1041,7 +1156,10 @@ export class SpendingLedger {
     const feesSpent = this.getFeesSpentUsdc();
     const feesReserved = this.getFeesReservedUsdc();
     const depositsLocked = this.getDepositsLockedUsdc();
-    const formatted = `Fees ${feesSpent.toFixed(2)} / ${this.config.feeBudgetUsdc.toFixed(2)} USDC · Deposit ${depositsLocked.toFixed(2)} / ${this.config.maxDepositUsdc.toFixed(2)} USDC`;
+    const depositsPending = this.getDepositsPendingUsdc();
+    const formatted =
+      `Fees ${feesSpent.toFixed(2)} / ${this.config.feeBudgetUsdc.toFixed(2)} USDC · Deposit ${depositsLocked.toFixed(2)} / ${this.config.maxDepositUsdc.toFixed(2)} USDC` +
+      (depositsPending > 0 ? ` · Pending deposit ${depositsPending.toFixed(2)} USDC` : '');
 
     return {
       feesSpentUsdc: feesSpent,
@@ -1050,6 +1168,7 @@ export class SpendingLedger {
       remainingFeeBudgetUsdc: this.getRemainingFeeBudgetUsdc(),
       maxFeePerCallUsdc: this.config.maxFeePerCallUsdc,
       depositsLockedUsdc: depositsLocked,
+      depositsPendingUsdc: depositsPending,
       maxDepositUsdc: this.config.maxDepositUsdc,
       network: this.config.network,
       caip2Network: toCaip2Network(this.config.network),
@@ -1059,6 +1178,7 @@ export class SpendingLedger {
       paidCalls: [...this.paidCalls],
       pendingFeeReservations: this.getPendingFeeReservations(),
       deposits: [...this.deposits],
+      pendingDeposits: Array.from(this.pendingDepositBookings.values()),
       formatted,
     };
   }
@@ -1078,6 +1198,47 @@ export interface CreateX402FetchOptions {
   schemeClient?: SchemeNetworkClient;
   /** Optional Soroban RPC / Horizon config for ExactStellarScheme */
   rpcConfig?: RpcConfig;
+  /**
+   * Optional lookup of the settlement of the exact payment proof a paid retry
+   * sent, read once its response came back 2xx. A success response alone does
+   * not prove this proof settled (a route may answer with an existing result
+   * without charging), so when set the fee is committed only on `settled`,
+   * released on `not_settled`, and kept pending for reconciliation otherwise.
+   * Without it, a 2xx paid retry commits the fee.
+   */
+  confirmSettlement?: (proofHash: string) => Promise<FeeSettlementStatus>;
+  /**
+   * How many times a paid request answered `503 hold_activation_pending` is
+   * sent again with the same payment header (default 3). SafeTrust settled the
+   * fee but has not activated the hold; the same proof resumes that paid hold
+   * without a second payment.
+   */
+  resumeRetries?: number;
+  /** Wait before each resume, in ms (default: the Retry-After header, at most 10 s). */
+  resumeDelayMs?: number;
+}
+
+/** Error code SafeTrust returns when a paid hold settled but is not active yet. */
+export const HOLD_ACTIVATION_PENDING_CODE = 'hold_activation_pending';
+const DEFAULT_RESUME_RETRIES = 3;
+const MAX_RESUME_DELAY_MS = 10_000;
+
+async function isResumablePaidResponse(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  try {
+    const body = (await response.clone().json()) as { code?: unknown };
+    return body?.code === HOLD_ACTIVATION_PENDING_CODE;
+  } catch {
+    return false;
+  }
+}
+
+function resumeDelayFor(response: Response, override?: number): number {
+  if (override !== undefined) return Math.max(0, override);
+  const seconds = Number(response.headers.get('Retry-After'));
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(seconds * 1000, MAX_RESUME_DELAY_MS)
+    : 1000;
 }
 
 const responsePaymentRecords = new WeakMap<Response, PaidCallRecord>();
@@ -1184,122 +1345,52 @@ function isDefinitivePaymentRejection(response: Response): boolean {
 }
 
 /**
- * Normalize either a standard x402 v2 `PAYMENT-REQUIRED` header (which may carry
- * a plain-text or empty body) or a legacy SafeTrust 402 JSON response body into
- * a Response carrying the standard `PAYMENT-REQUIRED` header expected by `@x402/fetch`.
+ * Pre-validate a standard 402 challenge against the ledger (dry check, no
+ * reservation) before the SDK sees it. The SDK applies its spend controls
+ * during requirement selection, before `onBeforePaymentCreation`, so an
+ * over-cap / wrong-asset / wrong-network challenge would otherwise surface
+ * as a generic SDK error and lose the domain `SpendingLimitError` code.
+ * If at least one offered requirement passes, the stock SDK flow proceeds
+ * (SDK caps retained as a second barrier, reservation still made in
+ * `onBeforePaymentCreation`). Unparseable challenges are left to the SDK.
  */
-function adaptSafeTrust402Response(
+async function assertChallengeWithinLedgerLimits(
   response: Response,
-  requestUrl: string,
   ledger: SpendingLedger
-): Promise<{
-  adaptedResponse: Response;
-  verifiedRequirement: NormalizedPaymentRequirement;
-  facilitatorUrl?: string;
-}> {
-  return (async () => {
-    let accepts: Raw402Requirement[] | undefined;
-    let errorMessage = 'Payment Required';
-
-    // 1. Prefer the standard x402 v2 PAYMENT-REQUIRED header before requiring a JSON body
-    const headerPaymentRequired = response.headers.get('PAYMENT-REQUIRED');
-    if (headerPaymentRequired) {
-      try {
-        const decoded = JSON.parse(
-          Buffer.from(headerPaymentRequired, 'base64').toString('utf8')
-        ) as { accepts?: Raw402Requirement[]; error?: unknown };
-        if (Array.isArray(decoded.accepts) && decoded.accepts.length > 0) {
-          accepts = decoded.accepts;
-          if (typeof decoded.error === 'string' && decoded.error.trim()) {
-            errorMessage = decoded.error;
-          }
-        }
-      } catch {
-        // Fall through to legacy JSON body parsing if header is not valid base64 JSON
+): Promise<void> {
+  let challenge: unknown = null;
+  const header = response.headers.get('PAYMENT-REQUIRED');
+  if (header) {
+    challenge = parseSettlementResponseHeader(header);
+  }
+  if (!challenge) {
+    try {
+      challenge = JSON.parse(await response.clone().text()) as unknown;
+    } catch {
+      return;
+    }
+  }
+  if (!challenge || typeof challenge !== 'object') {
+    return;
+  }
+  const accepts = (challenge as { accepts?: unknown }).accepts;
+  if (!Array.isArray(accepts) || accepts.length === 0) {
+    return;
+  }
+  let firstError: SpendingLimitError | null = null;
+  for (const accept of accepts) {
+    try {
+      ledger.verifyBeforePay(accept as Raw402Requirement);
+      return;
+    } catch (err) {
+      if (err instanceof SpendingLimitError && !firstError) {
+        firstError = err;
       }
     }
-
-    // 2. Fall back to legacy SafeTrust JSON body when PAYMENT-REQUIRED header lacks accepts
-    if (!accepts || accepts.length === 0) {
-      const text = await response.text();
-      let body: Record<string, unknown> = {};
-      if (text) {
-        try {
-          body = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          throw new SpendingLimitError(
-            'INVALID_REQUIREMENT',
-            '402 response body is not valid JSON'
-          );
-        }
-      }
-      if (Array.isArray(body.accepts)) {
-        accepts = body.accepts as Raw402Requirement[];
-      }
-      if (typeof body.error === 'string' && body.error.trim()) {
-        errorMessage = body.error;
-      }
-    }
-
-    if (!accepts || accepts.length === 0) {
-      throw new SpendingLimitError(
-        'INVALID_REQUIREMENT',
-        '402 response does not contain any payment requirements in accepts[]'
-      );
-    }
-
-    // Check the requirement against the spending ledger BEFORE any signing or payment
-    const rawReq = accepts[0];
-    const verifiedReq = ledger.verifyBeforePay(rawReq);
-    const caip2Network = toCaip2Network(ledger.getConfig().network) as `${string}:${string}`;
-
-    const v2Requirements: PaymentRequirements = {
-      scheme: 'exact',
-      network: caip2Network,
-      amount: verifiedReq.amountAtomic,
-      asset: verifiedReq.assetContract,
-      payTo: verifiedReq.payTo,
-      maxTimeoutSeconds:
-        typeof rawReq.maxTimeoutSeconds === 'number' && rawReq.maxTimeoutSeconds > 0
-          ? rawReq.maxTimeoutSeconds
-          : 60,
-      extra: {
-        areFeesSponsored: true,
-        ...(rawReq.extra ?? {}),
-      },
-    };
-
-    const paymentRequiredPayload = {
-      x402Version: 2,
-      error: errorMessage,
-      resource: {
-        url: requestUrl || 'https://safetrust.local/api',
-        description: verifiedReq.description ?? 'SafeTrust booking fee',
-        mimeType: 'application/json',
-      },
-      accepts: [v2Requirements],
-    };
-
-    const encodedHeader = Buffer.from(
-      JSON.stringify(paymentRequiredPayload),
-      'utf8'
-    ).toString('base64');
-
-    const headers = new Headers(response.headers);
-    headers.set('PAYMENT-REQUIRED', encodedHeader);
-
-    const adaptedResponse = new Response(JSON.stringify(paymentRequiredPayload), {
-      status: 402,
-      statusText: response.statusText || 'Payment Required',
-      headers,
-    });
-
-    return {
-      adaptedResponse,
-      verifiedRequirement: verifiedReq,
-      facilitatorUrl: verifiedReq.facilitatorUrl,
-    };
-  })();
+  }
+  if (firstError) {
+    throw firstError;
+  }
 }
 
 /**
@@ -1333,16 +1424,56 @@ export function createPaymentFetch(
       ? createEd25519Signer(options.signerOrSecret, caip2Network)
       : options.signerOrSecret;
 
+  const stellarRpcUrl =
+    options.rpcConfig?.url?.trim() ||
+    config.stellarRpcUrl ||
+    process.env.STELLAR_RPC_URL?.trim() ||
+    undefined;
+  if (config.network === 'mainnet' && !stellarRpcUrl) {
+    throw new Error(
+      'STELLAR_RPC_URL is required on mainnet: the @x402/stellar SDK has no default mainnet RPC. Refusing to start.'
+    );
+  }
   const schemeClient: SchemeNetworkClient =
-    options.schemeClient ?? new ExactStellarScheme(signer, options.rpcConfig);
+    options.schemeClient ??
+    new ExactStellarScheme(signer, {
+      ...options.rpcConfig,
+      ...(stellarRpcUrl ? { url: stellarRpcUrl } : {}),
+    });
+
+  /** Settlement of the proof a 2xx paid retry sent (see `confirmSettlement`). */
+  const confirmPaidRetrySettlement = async (
+    reservationId: string
+  ): Promise<FeeSettlementStatus> => {
+    if (!options.confirmSettlement) return 'settled';
+    const proofHash = ledger.getFeeReservation(reservationId)?.proofHash;
+    if (!proofHash) return 'unknown';
+    try {
+      return await options.confirmSettlement(proofHash);
+    } catch {
+      return 'unknown';
+    }
+  };
 
   return async (input: FetchInput, init?: PaymentFetchInit): Promise<Response> => {
     const { onBeforePayment, ...fetchInit } = init ?? {};
     const requestInit: RequestInit | undefined = init ? fetchInit : undefined;
     const client = new x402Client();
-    // Disable built-in $1 default cap so our SpendingLedger enforces the exact
-    // AGENT_MAX_FEE_PER_CALL and AGENT_FEE_BUDGET with clear domain errors.
-    client.setSpendControls(false);
+    // SDK spend cap as a second barrier at AGENT_MAX_FEE_PER_CALL; the
+    // SpendingLedger check in onBeforePaymentCreation remains authoritative
+    // (network/asset/payTo/budget) and runs before anything is signed.
+    client.setSpendControls({
+      maxAmountPerPayment: `$${config.maxFeePerCallUsdc}`,
+      allowedAssets: [
+        {
+          network: caip2Network,
+          asset: config.expectedAssetContract,
+          maxAmountPerPayment: decimalCapToMaxAtomic(
+            config.maxFeePerCallUsdc
+          ).toString(),
+        },
+      ],
+    });
     client.register(caip2Network, schemeClient);
     // Also register `stellar:mainnet` alias when on mainnet
     if (config.network === 'mainnet') {
@@ -1350,7 +1481,6 @@ export function createPaymentFetch(
     }
 
     // Per-call isolated payment state
-    let callFacilitatorUrl: string | undefined;
     let callEndpoint = '';
     let callReservation: FeeReservation | null = null;
     let callPaidRecord: PaidCallRecord | null = null;
@@ -1375,7 +1505,6 @@ export function createPaymentFetch(
               amount: selectedRequirements.amount,
               asset: selectedRequirements.asset,
               payTo: selectedRequirements.payTo,
-              facilitatorUrl: callFacilitatorUrl,
             },
             callEndpoint
           );
@@ -1390,90 +1519,97 @@ export function createPaymentFetch(
 
     const httpClient = new x402HTTPClient(client);
 
+    // Stock @x402/fetch flow: the server's standard PAYMENT-REQUIRED
+    // challenge is passed through untouched (no rewriting, no legacy
+    // X-Payment header). This wrapper only tracks the paid retry so the
+    // ledger reservation can be committed/released/kept pending, and
+    // records the endpoint for the reservation made in
+    // onBeforePaymentCreation.
     const transportFetch: typeof globalThis.fetch = async (
       reqInput: FetchInput,
       reqInit?: RequestInit
     ): Promise<Response> => {
       const req = new Request(reqInput, reqInit);
-      const paymentSig = req.headers.get('PAYMENT-SIGNATURE');
-      const isPaidRetry = Boolean(paymentSig || req.headers.has('x-payment'));
+      const isPaidRetry = req.headers.has('PAYMENT-SIGNATURE');
 
-      // When @x402/fetch retries with PAYMENT-SIGNATURE, also populate SafeTrust's
-      // X-Payment header ("x402 <base64-json>") so both x402 v2 servers and
-      // SafeTrust's x402-processor Rust addon accept the header seamlessly.
-      if (paymentSig && !req.headers.has('x-payment')) {
-        try {
-          const decoded = JSON.parse(
-            Buffer.from(paymentSig, 'base64').toString('utf8')
-          ) as {
-            payload?: { transaction?: string } | string;
-            accepted?: { amount?: string; network?: string };
-          };
-          const txPayload =
-            typeof decoded.payload === 'object' && decoded.payload !== null
-              ? (decoded.payload.transaction ?? JSON.stringify(decoded.payload))
-              : String(decoded.payload ?? '');
-          const atomicStr = decoded.accepted?.amount ?? '0';
-          const amountUsdc = /^\d+$/.test(atomicStr)
-            ? atomicToUsdc(atomicStr)
-            : Number(atomicStr);
-
-          const safeTrustPaymentObj = {
-            scheme: 'exact',
-            network: `stellar:${config.network}`,
-            payload: txPayload,
-            amount: amountUsdc,
-            facilitatorUrl: callFacilitatorUrl ?? '',
-          };
-          const safeTrustEncoded = Buffer.from(
-            JSON.stringify(safeTrustPaymentObj),
-            'utf8'
-          ).toString('base64');
-          req.headers.set('X-Payment', `x402 ${safeTrustEncoded}`);
-        } catch {
-          // Leave original header untouched if custom decoding fails
+      if (!isPaidRetry) {
+        callEndpoint = req.url;
+      } else {
+        paidRetrySent = true;
+        // SafeTrust reads PAYMENT-SIGNATURE first, then X-Payment, and keys the
+        // fee settlement by the SHA-256 of that exact (trimmed) header value.
+        const sentProof = (
+          req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment') ?? ''
+        ).trim();
+        if (callReservation && sentProof) {
+          ledger.setFeeReservationProofHash(
+            callReservation.id,
+            paymentProofHash(sentProof)
+          );
         }
       }
 
+      let response: Response;
       if (isPaidRetry) {
-        paidRetrySent = true;
+        // A settled fee whose hold is not active yet is resumed by sending the
+        // same request with the same payment header: SafeTrust reuses the
+        // settled receipt, so this never creates a second payment.
+        response = await baseFetch(req.clone());
+        const retries = options.resumeRetries ?? DEFAULT_RESUME_RETRIES;
+        for (let attempt = 0; attempt < retries && (await isResumablePaidResponse(response)); attempt++) {
+          const delayMs = resumeDelayFor(response, options.resumeDelayMs);
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+          response = await baseFetch(req.clone());
+        }
+      } else {
+        response = await baseFetch(req);
       }
 
-      const response = await baseFetch(req);
+      if (!isPaidRetry && response.status === 402) {
+        // Preserve domain error codes: SDK spend controls run before
+        // onBeforePaymentCreation, so validate the challenge here first.
+        try {
+          await assertChallengeWithinLedgerLimits(response, ledger);
+        } catch (err) {
+          if (err instanceof SpendingLimitError) {
+            callSpendingLimitError = err;
+          }
+          throw err;
+        }
+      }
 
       if (isPaidRetry && callReservation) {
         if (response.ok) {
-          const txHash = extractX402TxHash(response);
-          callPaidRecord = ledger.commitFeeReservation(callReservation.id, {
-            txHash,
-          });
+          const settlement = await confirmPaidRetrySettlement(callReservation.id);
+          if (settlement === 'settled') {
+            // Save PAYMENT-RESPONSE tx hash in the ledger when the server
+            // sends it (#920); absence is recorded honestly as no hash.
+            const txHash = extractX402TxHash(response);
+            callPaidRecord = ledger.commitFeeReservation(callReservation.id, {
+              txHash,
+            });
+          } else if (settlement === 'not_settled') {
+            ledger.releaseFeeReservation(callReservation.id);
+          } else {
+            ledger.markFeeReservationPendingReconciliation(callReservation.id);
+            const latest = ledger.getFeeReservation(callReservation.id);
+            if (latest) {
+              responsePendingReservations.set(response, latest);
+            }
+          }
         } else if (isDefinitivePaymentRejection(response)) {
           ledger.releaseFeeReservation(callReservation.id);
         } else {
-          // On 5xx or ambiguous settlement response, mark the reservation as
-          // reconcilable and expose it on the Response for in-session recovery.
           ledger.markFeeReservationPendingReconciliation(callReservation.id);
           const latest = ledger.getFeeReservation(callReservation.id);
           if (latest) {
             responsePendingReservations.set(response, latest);
           }
         }
-        return response;
       }
-
-      if (response.status !== 402) {
-        return response;
-      }
-
-      // If a payment was already attached and server still returned 402, do not re-adapt
-      if (isPaidRetry) {
-        return response;
-      }
-
-      callEndpoint = req.url;
-      const adapted = await adaptSafeTrust402Response(response, req.url, ledger);
-      callFacilitatorUrl = adapted.facilitatorUrl;
-      return adapted.adaptedResponse;
+      return response;
     };
 
     const wrappedFetch = wrapFetchWithPayment(transportFetch, httpClient);

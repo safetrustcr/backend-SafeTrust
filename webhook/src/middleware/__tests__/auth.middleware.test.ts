@@ -85,10 +85,14 @@ describe('authMiddleware', () => {
       role: 'host',
     })
     expect(req.context).toEqual({
+      // Every verified user token is labelled with the actor it speaks for,
+      // so the exact-equality assertion has to carry that field too.
+      actor: 'user',
       uid: mockUser.uid,
       tenantId: 'safetrust',
       roles: ['host'],
       email: mockUser.email,
+      actor: 'user',
     })
     expect(next).toHaveBeenCalled()
     expect(res.status).not.toHaveBeenCalled()

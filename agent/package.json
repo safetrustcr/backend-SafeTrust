@@ -19,8 +19,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@safetrust/mpp": "file:../x402/mpp",
     "@stellar/stellar-sdk": "^17.4.0",
-    "@x402/fetch": "^2.32.0",
-    "@x402/stellar": "^2.32.0",
+    "@x402/fetch": "^2.34.0",
+    "@x402/stellar": "^2.34.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -58,7 +58,7 @@
       ]
     },
     "transformIgnorePatterns": [
-      "node_modules/(?!(uint8array-extras|@exodus|@noble)/)"
+      "/node_modules/(?!(@stellar|@noble|@exodus|@x402|uint8array-extras)/)(?!.*/node_modules/)"
     ]
   },
   "engines": {

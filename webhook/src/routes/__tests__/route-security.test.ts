@@ -11,8 +11,8 @@ import * as reservationService from '../../services/reservation.service'
 import * as escrowClaimsService from '../../services/escrow-claims.service'
 import * as listingReportService from '../../services/listing-report.service'
 
-jest.mock('../../middleware/auth.middleware', () => ({
-  authMiddleware: jest.fn((req, res, next) => {
+jest.mock('../../middleware/auth.middleware', () => {
+  const authenticate = jest.fn((req, res, next) => {
     if (!req.headers.authorization) {
       res.status(401).json({ error: 'Unauthorized' })
       return
@@ -22,8 +22,12 @@ jest.mock('../../middleware/auth.middleware', () => ({
     req.context = { uid: 'route-security-user', tenantId: 'safetrust', roles: [role] }
     req.user = { uid: 'route-security-user', role, roles: [role] }
     next()
-  }),
-}))
+  })
+  return {
+    authMiddleware: authenticate,
+    optionalAuthMiddleware: authenticate,
+  }
+})
 
 jest.mock('../../middleware/rate-limit', () => {
   const passThrough = (_req: Request, _res: Response, next: NextFunction) => next()
@@ -100,7 +104,7 @@ const routes: RouteCase[] = [
   { method: 'GET', path: '/api/apartments' },
   { method: 'GET', path: '/api/v1/properties/search?check_in=2099-12-15&check_out=2099-12-20&guests=4', public: true },
   { method: 'POST', path: '/api/apartments', roles: ['host', 'admin'] },
-  { method: 'GET', path: '/api/apartments/apartment-id' },
+  { method: 'GET', path: `/api/apartments/${TEST_UUID}` },
   { method: 'POST', path: `/api/apartments/${TEST_UUID}/reports`, roles: ['guest', 'host'] },
   { method: 'POST', path: '/api/bid-requests', roles: ['guest', 'host'] },
   { method: 'PATCH', path: '/api/bid-requests/bid-id', roles: ['host', 'admin'] },
@@ -112,6 +116,7 @@ const routes: RouteCase[] = [
   { method: 'GET', path: '/api/escrow-claims/escrow-id' },
   { method: 'POST', path: '/api/v1/bookings/hold', roles: ['guest'] },
   { method: 'DELETE', path: '/api/v1/bookings/hold/hold-id', roles: ['guest'] },
+  { method: 'GET', path: '/api/v1/payments/settlements/' + 'a'.repeat(64), roles: ['guest'] },
 ]
 
 const app = express().use(express.json()).use(router)
@@ -154,6 +159,17 @@ function disallowedRole(allowed: string[]): string {
 }
 
 describe('route security', () => {
+  const previousX402Enabled = process.env.X402_ENABLED
+
+  beforeAll(() => {
+    process.env.X402_ENABLED = 'false'
+  })
+
+  afterAll(() => {
+    if (previousX402Enabled === undefined) delete process.env.X402_ENABLED
+    else process.env.X402_ENABLED = previousX402Enabled
+  })
+
   it.each(routes.filter(({ path, public: isPublic }) => path.startsWith('/api') && !isPublic))(
     '$method $path requires authentication',
     async ({ method, path }) => {
@@ -298,14 +314,16 @@ describe('route security', () => {
   })
 })
 
-describe('public route boundary', () => {
+describe('public and internal route boundary', () => {
   const routesIndex = readFileSync(join(__dirname, '..', 'index.ts'), 'utf8')
   const appSource = readFileSync(join(__dirname, '..', '..', 'app.ts'), 'utf8')
 
   it('keeps router mounts under /api except for the explicit public router allowlist', () => {
     const explicitMounts = [...routesIndex.matchAll(/router\.use\(\s*(['"])([^'"]+)\1/g)]
       .map((match) => match[2])
-    expect(explicitMounts.every((path) => path.startsWith('/api'))).toBe(true)
+    expect(explicitMounts.every((path) =>
+      path.startsWith('/api') || path === '/internal/mpp'
+    )).toBe(true)
 
     const rootMounts = [...routesIndex.matchAll(/router\.use\(\s*([A-Za-z_$][\w$]*)\s*\)/g)]
       .map((match) => match[1])
