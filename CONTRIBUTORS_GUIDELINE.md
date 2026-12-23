@@ -102,12 +102,16 @@ We’re excited you’re interested in contributing! Please follow these steps t
 
 Every pull request to `main` runs the **Security** workflow (`.github/workflows/security.yml`):
 
-1. **Code scanning (CodeQL):** Scans `webhook/src` JavaScript/TypeScript with `security-extended`.
+1. **Code scanning (CodeQL):** Scans JavaScript/TypeScript and GitHub Actions workflows in separate jobs with `security-extended`.
 2. **Dependency review:** Fails on new dependencies with `high` or `critical` advisories or known malware.
 3. **Lockfile & package integrity:** Runs `lockfile-lint` (HTTPS, `registry.npmjs.org`, SHA integrity), `npm ci --ignore-scripts`, `npm audit signatures`, and `npm audit --omit=dev --audit-level=high` inside `webhook/`.
 4. **Secret scanning:** Runs `gitleaks` against PR commits using `.gitleaks.toml`.
 5. **Suspicious-code check:** Runs `scripts/check-suspicious-code.mjs` on PR-changed files for hidden Unicode (bidi/zero-width), off-screen long lines (`>500` chars), `eval` / `new Function` / `child_process` / `vm` usage, large base64 payloads, unchecked `curl | sh` / executable downloads, dangerous migration SQL, and overly broad non-admin Hasura permissions (`filter: {}` / `check: {}`).
 6. **Workflow linting:** Runs `zizmor` and `actionlint` on `.github/workflows/**`.
+
+### OpenSSF Scorecard
+
+On pushes to `main` and every Monday at 04:17 UTC, `.github/workflows/scorecard.yml` uploads a SARIF report to **Security → Code scanning**. Filter by Scorecard and review each alert against the current repository settings. For each confirmed gap, link an existing issue or open a follow-up with the affected check, proposed fix and verification steps. Keep sensitive details in private security reports.
 
 ### Running checks locally
 

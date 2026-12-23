@@ -51,7 +51,9 @@ Feature: GET /api/apartments
     And match response.page == 2
     And match karate.sizeOf(response.apartments) == 1
 
-  Scenario: No token → 401
+  Scenario: Anonymous read requires payment when x402 is enabled
     Given path '/api/apartments'
     When method GET
-    Then status 401
+    Then status 402
+    And match header payment-required == '#notnull'
+    And match response == { error: 'Payment required' }
