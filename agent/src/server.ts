@@ -126,7 +126,8 @@ function formatToolError(err: unknown, secretKey: string) {
 /**
  * Create and configure the SafeTrust MCP booking agent server with its core tools
  * (`search_properties`, `check_availability`, `hold_dates`, `release_hold`,
- * `create_booking`, `fund_deposit`, `booking_status`, `spending_summary`,
+ * `create_booking`, `request_deposit_approval`, `get_deposit_approval`,
+ * `fund_deposit`, `booking_status`, `spending_summary`,
  * `reconcile_fee_reservation`) plus the two-step fallback tools
  * (`prepare_deposit`, `confirm_deposit`) for MCP clients that do not support
  * elicitation.
@@ -418,7 +419,7 @@ export function createBookingAgentServer(
           asset_code: booking.assetCode,
           status: booking.status,
           next_step:
-            'Call fund_deposit (or prepare_deposit + confirm_deposit) after human confirmation to sign and lock the USDC deposit.',
+            'Call request_deposit_approval so the guest can approve the deposit, then fund_deposit (or prepare_deposit + confirm_deposit) to sign and lock the USDC deposit.',
         });
       } catch (err) {
         return formatToolError(err, secretKey);
@@ -833,7 +834,7 @@ export function createBookingAgentServer(
     {
       title: 'Verify & Sign Escrow Deposit',
       description:
-        'Verify the escrow XDR calls fund_escrow on the booking contract_id for the exact quoted USDC deposit, obtain human confirmation, sign with the Stellar wallet, and submit.',
+        'Verify the escrow XDR calls fund_escrow on the booking contract_id for the exact quoted USDC deposit, obtain human confirmation, sign with the Stellar wallet, and submit. An agent session needs the guest to have approved this deposit first (request_deposit_approval); SafeTrust refuses the submission otherwise.',
       inputSchema: {
         booking_id: z.string().min(1).describe('Booking ID from create_booking'),
         unsigned_xdr: z
@@ -1067,6 +1068,83 @@ export function createBookingAgentServer(
           status: reconciled.status,
           paid_call: reconciled.paidCall,
           summary: ledger.getSummary().formatted,
+        });
+      } catch (err) {
+        return formatToolError(err, secretKey);
+      }
+    }
+  );
+
+  // ── 10. request_deposit_approval (FREE session, issue #943) ─────────────────
+  registerTool(
+    'request_deposit_approval',
+    {
+      title: 'Ask the Guest to Approve the Deposit',
+      description:
+        "Ask the guest to approve this booking's deposit on the SafeTrust website. The agent cannot submit a deposit without that approval: call this, tell the human to approve it, then poll get_deposit_approval and submit only when it is approved. Safe to retry; returns the still-live request instead of a duplicate.",
+      inputSchema: {
+        booking_id: z.string().min(1).describe('Booking ID from create_booking'),
+      },
+    },
+    async (args) => {
+      try {
+        const approval = await api.requestDepositApproval({ bookingId: args.booking_id });
+        return toolOk({
+          fee_usdc: 0,
+          billing: 'FREE (session)',
+          approval_id: approval.approvalId,
+          status: approval.status,
+          approved: approval.approved,
+          booking_id: approval.bookingId,
+          property_name: approval.propertyName,
+          check_in: approval.checkIn,
+          check_out: approval.checkOut,
+          deposit_usdc: approval.depositUsdc,
+          remaining_usdc: approval.remainingUsdc,
+          total_usdc: approval.totalUsdc,
+          asset_code: approval.currency,
+          expires_at: approval.expiresAt,
+          approval_url: approval.approvalUrl ?? null,
+          message:
+            'The guest must approve this deposit in SafeTrust before anything is signed. Do not submit the deposit until get_deposit_approval reports approved: true.',
+          next_step: approval.next_step,
+        });
+      } catch (err) {
+        return formatToolError(err, secretKey);
+      }
+    }
+  );
+
+  // ── 11. get_deposit_approval (FREE session, issue #943) ─────────────────────
+  registerTool(
+    'get_deposit_approval',
+    {
+      title: 'Read a Deposit Approval Request',
+      description:
+        "Read the guest's answer to a deposit approval request. Submit the deposit only when status is approved; a declined or expired request must never be submitted, and an expired one has to be requested again.",
+      inputSchema: {
+        approval_id: z
+          .string()
+          .min(1)
+          .describe('approval_id from request_deposit_approval or a refused submit_deposit'),
+      },
+    },
+    async (args) => {
+      try {
+        const approval = await api.getDepositApproval(args.approval_id);
+        return toolOk({
+          fee_usdc: 0,
+          billing: 'FREE (session)',
+          approval_id: approval.approvalId,
+          status: approval.status,
+          approved: approval.approved,
+          booking_id: approval.bookingId,
+          deposit_usdc: approval.depositUsdc,
+          asset_code: approval.currency,
+          expires_at: approval.expiresAt,
+          approval_url: approval.approvalUrl ?? null,
+          decided_at: approval.decidedAt ?? null,
+          next_step: approval.next_step,
         });
       } catch (err) {
         return formatToolError(err, secretKey);
