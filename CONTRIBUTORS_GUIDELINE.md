@@ -106,14 +106,14 @@ Every pull request to `main` runs the **Security** workflow (`.github/workflows/
 2. **Dependency review:** Fails on new dependencies with `high` or `critical` advisories or known malware.
 3. **Lockfile & package integrity:** Runs `lockfile-lint` (HTTPS, `registry.npmjs.org`, SHA integrity), `npm ci --ignore-scripts`, `npm audit signatures`, and `npm audit --omit=dev --audit-level=high` inside `webhook/`.
 4. **Secret scanning:** Runs `gitleaks` against PR commits using `.gitleaks.toml`.
-5. **Suspicious-code check:** Runs `scripts/check-suspicious-code.mjs` on PR-changed files for hidden Unicode (bidi/zero-width), off-screen long lines (`>500` chars), `eval` / `new Function` / `child_process` / `vm` usage, large base64 payloads, unchecked `curl | sh` / executable downloads, dangerous migration SQL, and overly broad non-admin Hasura permissions (`filter: {}` / `check: {}`).
+5. **Suspicious-code check:** Runs `scripts/check-suspicious-code.mts` on PR-changed files for hidden Unicode (bidi/zero-width), off-screen long lines (`>500` chars), `eval` / `new Function` / `child_process` / `vm` usage, large base64 payloads, unchecked `curl | sh` / executable downloads, dangerous migration SQL, and overly broad non-admin Hasura permissions (`filter: {}` / `check: {}`).
 6. **Workflow linting:** Runs `zizmor` and `actionlint` on `.github/workflows/**`.
 
 ### Running checks locally
 
 ```bash
-node --test scripts/check-suspicious-code.test.mjs
-git diff --name-only origin/main...HEAD | node scripts/check-suspicious-code.mjs --stdin
+node --test scripts/
+git diff --name-only origin/main...HEAD | node scripts/check-suspicious-code.mts --stdin
 npx --prefix webhook lockfile-lint --path webhook/package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity
 ```
 
