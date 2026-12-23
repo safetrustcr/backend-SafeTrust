@@ -1356,4 +1356,110 @@ export class SafeTrustApiClient {
         'The deposit is submitted. Call booking_status to read when SafeTrust marks the reservation funded.',
     };
   }
+
+  /**
+   * Paid x402/MPP call: verify provable property details
+   * (`/api/v1/agent-services/properties/:id/verification`).
+   */
+  public async verifyPropertyDetails(
+    params: VerifyPropertyDetailsParams
+  ): Promise<PropertyVerificationReport> {
+    const response = await this.payFetch(
+      `${this.baseUrl}/api/v1/agent-services/properties/${encodeURIComponent(params.propertyId)}/verification`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(
+        `verify_property_details failed (${response.status}): ${errText}`
+      );
+    }
+
+    const data = (await response.json()) as Record<string, unknown>;
+    const feePaidUsdc = getPaymentRecordForResponse(response)?.amountUsdc ?? 0;
+
+    return {
+      propertyId: String(data.property_id ?? params.propertyId),
+      listingActive: Boolean(data.listing_active),
+      hostHasVerifiedWallet: Boolean(data.host_has_verified_wallet),
+      openReportsCount: Number(data.open_reports_count ?? 0),
+      capacity:
+        data.capacity !== undefined && data.capacity !== null
+          ? Number(data.capacity)
+          : null,
+      bedrooms:
+        data.bedrooms !== undefined && data.bedrooms !== null
+          ? Number(data.bedrooms)
+          : null,
+      lastUpdatedAt:
+        typeof data.last_updated_at === 'string' ? data.last_updated_at : null,
+      checkedAt: String(data.checked_at ?? ''),
+      verificationScope: String(
+        data.verification_scope ?? 'database_records_only'
+      ),
+      feePaidUsdc,
+    };
+  }
+
+  /**
+   * Paid x402/MPP call: check booking conditions, fees, hold duration, and
+   * unfunded deposit policy (`/api/v1/agent-services/properties/:id/booking-conditions`).
+   */
+  public async checkBookingConditions(
+    params: CheckBookingConditionsParams
+  ): Promise<BookingConditionsReport> {
+    const qs = new URLSearchParams({
+      check_in: params.checkIn,
+      check_out: params.checkOut,
+      guests: String(params.guests),
+    });
+
+    const response = await this.payFetch(
+      `${this.baseUrl}/api/v1/agent-services/properties/${encodeURIComponent(params.propertyId)}/booking-conditions?${qs.toString()}`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(
+        `check_booking_conditions failed (${response.status}): ${errText}`
+      );
+    }
+
+    const data = (await response.json()) as Record<string, unknown>;
+    const feePaidUsdc = getPaymentRecordForResponse(response)?.amountUsdc ?? 0;
+    const rawFees = (data.fees ?? {}) as Record<string, unknown>;
+
+    return {
+      propertyId: String(data.property_id ?? params.propertyId),
+      available: Boolean(data.available),
+      nights: Number(data.nights ?? 0),
+      nightlyPrice: String(data.nightly_price ?? '0.00'),
+      total: String(data.total ?? '0.00'),
+      deposit: String(data.deposit ?? '0.00'),
+      remainingBalance: String(data.remaining_balance ?? data.total ?? '0.00'),
+      asset: 'USDC',
+      fees: {
+        holdFee: String(rawFees.hold_fee ?? '0.01'),
+        bookingFee: String(rawFees.booking_fee ?? '0.10'),
+        asset: 'USDC',
+        refundable: Boolean(rawFees.refundable ?? false),
+      },
+      holdDurationSeconds: Number(data.hold_duration_seconds ?? 600),
+      unfundedDepositPolicy: String(data.unfunded_deposit_policy ?? ''),
+      checkedAt: String(data.checked_at ?? ''),
+      feePaidUsdc,
+    };
+  }
 }

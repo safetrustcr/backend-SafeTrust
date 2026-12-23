@@ -32,8 +32,9 @@ router.use('/internal/mpp', mppInternalRoute)
 // ── 2. Escrows / x402 booking entrypoint ──────────────────────────────────────
 router.use(initializeRoute)
 
-// ── 3. Optional-session agent discovery routes ────────────────────────────────
+// ── 3. Optional-session & paid agent service routes ───────────────────────────
 router.use('/api/v1/properties', v1PropertiesRoute)
+router.use('/api/v1/agent-services', v1AgentServicesRoute)
 
 // Apartment reads are optionally x402-paid; writes enforce auth in their router.
 router.use('/api/apartments', publicRateLimit, apartmentRoutes)
