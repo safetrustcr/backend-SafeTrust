@@ -420,4 +420,3 @@ export const agentApprovalListQuerySchema = z.object({
     .optional(),
 }).passthrough()
 export type AgentApprovalListQuery = z.infer<typeof agentApprovalListQuerySchema>
-
