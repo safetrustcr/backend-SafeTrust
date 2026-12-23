@@ -11,6 +11,7 @@ import { getQuoteForProperty, QuoteResult } from './quote'
 import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.service'
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
 import { postAgentBookingCreatedMessage } from './agent-event-message.service'
+import { claimApprovalForSubmit, releaseApprovalClaim } from './agent-approval.service'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -74,6 +75,10 @@ export interface SubmitBookingParams {
   userId: string
   tenantId: string
   signedXdr: string
+  /** Session kind. An agent session must hold the guest's approval (issue #943). */
+  actor?: 'user' | 'agent'
+  /** Wallet claim from an agent session, recorded on the approval request. */
+  agentWallet?: string | null
 }
 
 export interface SubmitBookingResult {
@@ -1138,7 +1143,17 @@ export async function submitAgentBooking(
     throw new ValidationError('Reservation does not have an associated escrow contract')
   }
 
-  // 2. Delegate directly to existing confirmation.service.ts
+  // 2. An agent session may not move the guest's money on its own (issue #943).
+  //    The claim is one conditional UPDATE, so an approval is used at most once
+  //    and a lapsed one never works. A user session pays its own deposit and
+  //    needs no approval.
+  let claimedApprovalId: string | undefined
+  if (params.actor === 'agent') {
+    const claim = await claimApprovalForSubmit({ reservationId, tenantId })
+    claimedApprovalId = claim.approvalId
+  }
+
+  // 3. Delegate directly to existing confirmation.service.ts
   const network = (process.env.STELLAR_NETWORK as StellarNetwork) || 'testnet'
   const confirmationResult = await processHelperSubmission({
     signedXdr,
@@ -1149,6 +1164,12 @@ export async function submitAgentBooking(
   })
 
   if (!confirmationResult.success) {
+    // The claim is not spent on a submission that never landed: give the
+    // approval back while it is still inside its window, so a network blip does
+    // not cost the guest a second approval.
+    if (claimedApprovalId) {
+      await releaseApprovalClaim(claimedApprovalId)
+    }
     return {
       success: false,
       reservation_id: reservationId,
