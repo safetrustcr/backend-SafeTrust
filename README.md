@@ -76,16 +76,20 @@ bin/start --verbose safetrust        # print full metadata logs
 ```
 
 `bin/start` starts the containers and waits for Hasura. For each tenant, it then
-applies migrations, deploys metadata and loads seeds. It finishes with health
-checks and a `DEPLOYMENT SUMMARY`. It's safe to rerun.
+applies migrations and deploys table/function metadata; once all tenants are
+tracked, it applies the global GraphQL query collection and allowlist before
+loading seeds. It finishes with health checks and a `DEPLOYMENT SUMMARY`. It's
+safe to rerun.
 Logs are written to `tests/results/bin-start/<run-id>/`.
 
 | Service | URL |
 | --- | --- |
-| Hasura GraphQL | http://localhost:8080 |
+| Hasura GraphQL proxy | http://localhost:8080 |
 | Webhook | http://localhost:3000 (`/health/live`, `/health/ready`) |
 
-Troubleshooting: [bin/start guide](docs/infra/bin-start.md).
+Troubleshooting: [bin/start guide](docs/infra/bin-start.md). For Hasura API
+limits and the enforced Community Edition controls, see
+[Hasura GraphQL request protection](docs/infra/hasura-graphql-protection.md).
 
 ---
 
@@ -93,6 +97,8 @@ Troubleshooting: [bin/start guide](docs/infra/bin-start.md).
 
 ```bash
 bin/test                            # Karate API tests in Docker
+node --test scripts/check-docs.test.mts
+node scripts/check-docs.mts          # Verify the docs index and relative links
 npm --prefix webhook ci
 npm --prefix webhook run type-check
 npm --prefix webhook test

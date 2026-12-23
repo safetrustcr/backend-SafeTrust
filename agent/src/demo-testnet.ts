@@ -2,10 +2,23 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { buildUnsignedFundEscrowXdr, verifyAndSignDeposit } from './deposit';
 import {
   SpendingLedger,
+  createPaymentFetch,
   loadSpendingConfigFromEnv,
   type AgentSpendingConfig,
 } from './payments';
 import { SafeTrustApiClient } from './api';
+
+// Plain @x402/express-style challenge: standard PAYMENT-REQUIRED header, no SafeTrust fields.
+function standard402Response(challenge: unknown): Response {
+  const body = JSON.stringify(challenge);
+  return new Response(body, {
+    status: 402,
+    headers: {
+      'Content-Type': 'application/json',
+      'PAYMENT-REQUIRED': Buffer.from(body, 'utf8').toString('base64'),
+    },
+  });
+}
 
 export interface RunTestnetTranscriptOptions {
   /** Optional fixed Stellar secret key (defaults to STELLAR_SECRET_KEY env var or random testnet key) */
@@ -16,7 +29,7 @@ export interface RunTestnetTranscriptOptions {
 
 /**
  * Runs an offline simulated booking-flow transcript using Stellar testnet XDR
- * verification/signing with an in-memory mock SafeTrust `/api/v1` transport and
+ * verification/signing with an in-memory mock of the SafeTrust webhook routes and
  * mock x402 scheme client. Does not contact a live SafeTrust backend.
  */
 export async function runTestnetTranscript(
@@ -38,181 +51,178 @@ export async function runTestnetTranscript(
   const ledger = new SpendingLedger(config);
 
   const contractId = StrKey.encodeContract(Buffer.alloc(32, 7));
-  const propertyId = 'prop_arenal_vista';
+  // Shapes below follow the webhook routes (webhook/src/routes/v1/**,
+  // webhook/src/routes/reservations/get.handler.ts) so the demo exercises the
+  // same contract the real backend serves.
+  const propertyId = '550e8400-e29b-41d4-a716-446655440001';
   const propertyName = 'Villa Arenal Vista';
-  const totalUsdc = 150.0;
-  const depositUsdc = 45.0;
-  const holdId = 'hold_1432';
-  const bookingId = 'book_arenal_01';
+  const checkIn = '2026-12-15';
+  const checkOut = '2026-12-18';
+  const guests = 4;
+  const nightlyPrice = '50.00';
+  const totalPrice = '150.00';
+  const deposit = '45.00';
+  const holdId = '7f9c2a10-4b1d-4c3e-9a55-1c2d3e4f5a6b';
+  const bookingId = '3b8e1f20-6c7d-4e8f-9a01-b2c3d4e5f6a7';
+  const holdExpiresAt = '2026-12-01T14:32:00.000Z';
 
   const unsignedXdr = buildUnsignedFundEscrowXdr({
     contractId,
     signerPublicKey: kp.publicKey(),
-    amountUsdc: depositUsdc,
+    amountUsdc: Number(deposit),
     network: 'testnet',
     assetContract: config.expectedAssetContract,
   });
 
   let holdPaid = false;
   let bookingPaid = false;
+  let reservationStatus = 'escrow_created';
+
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  // Same challenge requireX402Payment answers with (x402-payment.middleware.ts).
+  // Plain @x402/express-style challenge; `amount` is in the asset's base
+  // units (7 decimals), so '100000' is 0.01 USDC.
+  const paymentRequired = (amount: string): Response =>
+    standard402Response({
+      error: 'Payment Required',
+      x402Version: 2,
+      accepts: [
+        {
+          scheme: 'exact',
+          network: 'stellar:testnet',
+          amount,
+          asset: config.expectedAssetContract,
+          payTo: config.expectedPayTo,
+          maxTimeoutSeconds: 60,
+          extra: { areFeesSponsored: true },
+        },
+      ],
+    });
 
   const mockFetch: typeof globalThis.fetch = async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    const headers = new Headers(
-      input instanceof Request ? input.headers : init?.headers
-    );
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    const method = request.method.toUpperCase();
     const hasPayment =
-      headers.has('PAYMENT-SIGNATURE') || headers.has('X-Payment');
+      request.headers.has('PAYMENT-SIGNATURE');
 
-    if (url.endsWith('/api/auth/wallet-challenge/challenge')) {
-      return new Response(
-        JSON.stringify({
-          challengeId: 'chal_testnet_1',
-          challenge: JSON.stringify({
-            purpose: 'SafeTrust wallet ownership verification',
-            walletAddress: kp.publicKey(),
-            network: 'testnet',
-          }),
-          expiresAt: new Date(Date.now() + 300_000).toISOString(),
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+    if (request.headers.get('Authorization') !== 'Bearer demo-firebase-id-token') {
+      return json({ error: 'Unauthorized', message: 'Invalid or expired token' }, 401);
     }
 
-    if (url.endsWith('/api/auth/wallet-challenge/verify')) {
-      return new Response(
-        JSON.stringify({
-          success: true,
-          wallet_address: kp.publicKey(),
-          token: 'session_testnet_jwt',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+    if (method === 'GET' && url.pathname === '/api/v1/properties/search') {
+      return json({
+        properties: [
+          {
+            id: propertyId,
+            name: propertyName,
+            description: 'Lake-view villa near Arenal',
+            address: { city: 'La Fortuna', country: 'CR' },
+            bedrooms: 3,
+            max_guests: 6,
+            available: true,
+            nights: 3,
+            nightly_price: nightlyPrice,
+            total: totalPrice,
+            deposit,
+            asset: 'USDC',
+          },
+          {
+            id: '550e8400-e29b-41d4-a716-446655440002',
+            name: 'Monteverde Eco Lodge',
+            description: null,
+            address: 'Monteverde, CR',
+            bedrooms: 2,
+            max_guests: 4,
+            available: false,
+            nights: 3,
+            nightly_price: '40.00',
+            total: '120.00',
+            deposit: '35.00',
+            asset: 'USDC',
+          },
+        ],
+        page: 1,
+        limit: 20,
+        has_more: false,
+      });
     }
 
-    if (url.includes('/api/v1/properties') && !url.includes('/availability')) {
-      return new Response(
-        JSON.stringify({
-          total: 2,
-          properties: [
-            {
-              id: propertyId,
-              name: propertyName,
-              bedrooms: 3,
-              max_guests: 6,
-              price: 50,
-              warranty_deposit: depositUsdc,
-            },
-            {
-              id: 'prop_monteverde',
-              name: 'Monteverde Eco Lodge',
-              bedrooms: 2,
-              max_guests: 4,
-              price: 40,
-              warranty_deposit: 35,
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+    if (method === 'GET' && url.pathname === `/api/v1/properties/${propertyId}/availability`) {
+      return json({
+        property_id: propertyId,
+        available: true,
+        nights: 3,
+        nightly_price: nightlyPrice,
+        total: totalPrice,
+        deposit,
+        asset: 'USDC',
+      });
     }
 
-    if (url.includes('/availability')) {
-      return new Response(
-        JSON.stringify({
-          property_id: propertyId,
-          property_name: propertyName,
-          available: true,
-          nights: 3,
-          total_usdc: totalUsdc,
-          deposit_usdc: depositUsdc,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (url.endsWith('/api/v1/holds')) {
-      if (!hasPayment) {
-        return new Response(
-          JSON.stringify({
-            error: 'Payment Required',
-            x402Version: 2,
-            accepts: [
-              {
-                scheme: 'exact',
-                network: 'stellar:testnet',
-                max_amount_usdc: 0.01,
-                asset: {
-                  code: 'USDC',
-                  contract: config.expectedAssetContract,
-                },
-                pay_to: config.expectedPayTo,
-                facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
-              },
-            ],
-          }),
-          { status: 402, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
+    if (method === 'POST' && url.pathname === '/api/v1/bookings/hold') {
+      if (!hasPayment) return paymentRequired('100000');
       holdPaid = true;
-      return new Response(
-        JSON.stringify({
+      return json(
+        {
           hold_id: holdId,
-          property_id: propertyId,
-          property_name: propertyName,
-          held_until: '14:32',
-          expires_at: '2026-12-15T14:32:00.000Z',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+          expires_at: holdExpiresAt,
+          quote: { total: totalPrice, deposit, asset: 'USDC' },
+        },
+        201
       );
     }
 
-    if (url.endsWith('/api/v1/bookings')) {
-      if (!hasPayment) {
-        return new Response(
-          JSON.stringify({
-            error: 'Payment Required',
-            x402Version: 2,
-            accepts: [
-              {
-                scheme: 'exact',
-                network: 'stellar:testnet',
-                max_amount_usdc: 0.1,
-                asset: {
-                  code: 'USDC',
-                  contract: config.expectedAssetContract,
-                },
-                pay_to: config.expectedPayTo,
-                facilitator_url: 'https://channels.openzeppelin.com/x402/testnet',
-              },
-            ],
-          }),
-          { status: 402, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
+    if (method === 'POST' && url.pathname === '/api/v1/bookings') {
+      if (!hasPayment) return paymentRequired('1000000');
       bookingPaid = true;
-      return new Response(
-        JSON.stringify({
-          booking_id: bookingId,
-          property_id: propertyId,
-          property_name: propertyName,
+      return json(
+        {
+          reservation_id: bookingId,
           contract_id: contractId,
-          total_usdc: totalUsdc,
-          deposit_usdc: depositUsdc,
+          deposit,
+          asset: 'USDC',
           unsigned_xdr: unsignedXdr,
-        }),
-        { status: 201, headers: { 'Content-Type': 'application/json' } }
+        },
+        201
       );
     }
 
-    if (url.endsWith(`/api/v1/bookings/${bookingId}/fund`)) {
-      return new Response(
-        JSON.stringify({ status: 'funded', contract_id: contractId }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+    if (method === 'POST' && url.pathname === `/api/v1/bookings/${bookingId}/submit`) {
+      const body = (await request.json()) as { signed_xdr?: unknown };
+      if (typeof body.signed_xdr !== 'string' || body.signed_xdr.length === 0) {
+        return json({ error: 'signed_xdr is required and must be a string' }, 400);
+      }
+      return json({
+        success: true,
+        reservation_id: bookingId,
+        contract_id: contractId,
+        tx_hash: 'a'.repeat(64),
+        status: reservationStatus,
+      });
     }
 
-    return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    if (method === 'GET' && url.pathname === `/api/reservations/${bookingId}`) {
+      return json({
+        id: bookingId,
+        status: reservationStatus,
+        checkIn: `${checkIn}T00:00:00.000Z`,
+        checkOut: `${checkOut}T00:00:00.000Z`,
+        amount: totalPrice,
+        asset: 'USDC',
+        apartment: { id: propertyId, name: propertyName },
+        contractId,
+        party: 'guest',
+        allowedActions: ['view', 'view_contract', 'cancel'],
+      });
+    }
+
+    return json({ error: 'Not Found' }, 404);
   };
 
   const mockSchemeClient = {
@@ -231,67 +241,59 @@ export async function runTestnetTranscript(
     baseUrl: 'https://testnet.safetrust.local',
     ledger,
     secretKey,
+    sessionToken: 'demo-firebase-id-token',
     baseFetch: mockFetch,
-    paymentFetch: undefined,
+    paymentFetch: createPaymentFetch({
+      baseFetch: mockFetch,
+      ledger,
+      signerOrSecret: secretKey,
+      schemeClient: mockSchemeClient,
+    }),
   });
 
-  // Wire paymentFetch with mockSchemeClient for offline testnet transcript
-  const { createPaymentFetch } = await import('./payments');
-  const payFetch = createPaymentFetch({
-    baseFetch: mockFetch,
-    ledger,
-    signerOrSecret: secretKey,
-    schemeClient: mockSchemeClient,
-  });
+  const searchRes = await api.searchProperties({ checkIn, checkOut, guests, minBedrooms: 2 });
+  const availableCount = searchRes.properties.filter((p) => p.available).length;
+  lines.push(
+    `search_properties   FREE (session)  ${searchRes.properties.length} found, ${availableCount} available`
+  );
 
-  const searchRes = await api.searchProperties({ guests: 4, minBedrooms: 2 });
-  lines.push(`search_properties   FREE (session)  ${searchRes.total} found`);
+  const avail = await api.checkAvailability({ propertyId, checkIn, checkOut, guests });
+  lines.push(
+    `check_availability  FREE (session)  ${avail.propertyName}: ${avail.totalUsdc.toFixed(2)} total, ${avail.depositUsdc.toFixed(2)} deposit`
+  );
 
-  const avail = await api.checkAvailability({
+  const hold = await api.holdDates({ propertyId, checkIn, checkOut, guests });
+  lines.push(
+    `hold_dates          ${hold.feePaidUsdc.toFixed(2)} USDC x402  held until ${hold.heldUntilFormatted}`
+  );
+
+  lines.push(
+    `? "Book ${propertyName} and lock ${Number(deposit).toFixed(2)} USDC in escrow?" -> user: yes`
+  );
+
+  const booking = await api.createBooking({
     propertyId,
-    checkIn: '2026-12-15',
-    checkOut: '2026-12-20',
-    guests: 4,
+    checkIn,
+    checkOut,
+    guests,
+    holdId: hold.holdId,
   });
   lines.push(
-    `check_availability  FREE (session)  ${avail.propertyName}: ${avail.totalUsdc.toFixed(2)} total, ${avail.depositUsdc !== null ? avail.depositUsdc.toFixed(2) : 'unknown'} deposit`
+    `create_booking      ${booking.feePaidUsdc.toFixed(2)} USDC x402  escrow created`
   );
-
-  // Use payFetch for hold_dates & create_booking
-  const holdResp = await payFetch('https://testnet.safetrust.local/api/v1/holds', {
-    method: 'POST',
-    body: JSON.stringify({ property_id: propertyId }),
-  });
-  const holdJson = (await holdResp.json()) as { held_until: string };
-  lines.push(`hold_dates          0.01 USDC x402  held until ${holdJson.held_until}`);
-
-  lines.push(
-    `? "Book ${propertyName} and lock ${depositUsdc.toFixed(2)} USDC in escrow?" -> user: yes`
-  );
-
-  const bookResp = await payFetch('https://testnet.safetrust.local/api/v1/bookings', {
-    method: 'POST',
-    body: JSON.stringify({ property_id: propertyId, hold_id: holdId }),
-  });
-  const bookJson = (await bookResp.json()) as {
-    booking_id: string;
-    contract_id: string;
-    deposit_usdc: number;
-    unsigned_xdr: string;
-  };
-  lines.push(`create_booking      0.10 USDC x402  escrow created`);
 
   const signed = verifyAndSignDeposit({
-    bookingId: bookJson.booking_id,
-    unsignedXdr: bookJson.unsigned_xdr,
-    expectedContractId: bookJson.contract_id,
-    expectedAmountUsdc: bookJson.deposit_usdc,
+    bookingId: booking.bookingId,
+    unsignedXdr: booking.unsignedXdr,
+    expectedContractId: booking.contractId,
+    expectedAmountUsdc: booking.depositUsdc,
     network: 'testnet',
+    expectedAssetContract: booking.assetContract,
     secretKey,
     ledger,
     humanConfirmed: true,
   });
-  await api.submitSignedDeposit({
+  const submitted = await api.submitSignedDeposit({
     bookingId: signed.bookingId,
     contractId: signed.contractId,
     signedXdr: signed.signedXdr,
@@ -306,8 +308,13 @@ export async function runTestnetTranscript(
     txHash: signed.txHash,
   });
   lines.push(
-    `fund_deposit        ${signed.amountUsdc.toFixed(2)} USDC     signed by your wallet -> escrow contract`
+    `fund_deposit        ${signed.amountUsdc.toFixed(2)} USDC     ${submitted.status}, signed by your wallet -> escrow contract`
   );
+
+  // The backend poller marks the reservation funded once the deposit lands.
+  reservationStatus = 'funded';
+  const status = await api.getBookingStatus(booking.bookingId);
+  lines.push(`booking_status      FREE (session)  ${status.status}`);
 
   const summary = ledger.getSummary();
   lines.push(summary.formatted);

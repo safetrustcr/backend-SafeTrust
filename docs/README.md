@@ -15,6 +15,8 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 |---|---|
 | [Architecture Overview](architecture/overview.md) | System layers, unsigned XDR signing, and indexer reconciliation |
 | [Multi-Tenant Architecture](architecture/multi-tenant.md) | Two-tenant isolation model (`safetrust` and `hotel_industry`), schema routing, and RBAC rules |
+| [SafeTrust ER Diagram](database/safetrust-er-diagram.md) | Apartment rental tables, foreign keys, and cross-record integrity rules |
+| [Hotel Industry ER Diagram](database/hotel-industry-er-diagram.md) | Hotel reservation tables, foreign keys, and cross-record integrity rules |
 | [Safetrust Permissions](architecture/safetrust-permissions.md) | Role-scoped Hasura permissions (`guest`, `host`, `admin`) across `safetrust` tables and actions |
 | [SafeTrust Schema Normalization](architecture/safetrust-normalization.md) | Canonical ownership for users, apartments, pricing overrides, and bid request facts |
 | [Escrow Claims API](architecture/escrow-claims-api.md) | Request and response contract, error codes, idempotency and rate limit for claims on released escrows |
@@ -47,7 +49,8 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | Document | Description |
 |---|---|
 | [Backups](infra/backups.md) | PostgreSQL backup scope, retention, encryption, and restore guidance |
-| [bin/start Guide](infra/bin-start.md) | Container startup orchestration, database health checks, and tenant initialization |
+| [bin/start Guide](infra/bin-start.md) | Container startup orchestration, database health checks, tenant initialization, and global allowlist deployment |
+| [Hasura GraphQL Request Protection](infra/hasura-graphql-protection.md) | Community Edition limit support, allowlist, Nginx request limits, and local verification steps |
 | [Backup and Restore Guide](infra/backups.md) | Encrypted database backups, retention, restore verification, and recovery procedures |
 
 ### 🕰️ History

@@ -1,3 +1,11 @@
+jest.mock('../../../middleware/auth.middleware', () => {
+  const passThrough = (_req: unknown, _res: unknown, next: (error?: Error) => void) => next()
+  return {
+    authMiddleware: passThrough,
+    optionalAuthMiddleware: passThrough,
+  }
+})
+
 import express from 'express'
 import request from 'supertest'
 import apartmentsRouter from '../index'
