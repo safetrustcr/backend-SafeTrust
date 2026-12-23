@@ -113,6 +113,19 @@ export async function insertVerifiedWallet(
   )
 }
 
+export async function markWalletOwnershipVerified(
+  client: PoolClient,
+  uid: string,
+  address: string
+): Promise<void> {
+  await client.query(
+    `UPDATE safetrust.user_wallets
+     SET ownership_verified_at = NOW(), updated_at = NOW()
+     WHERE user_id = $1 AND wallet_address = $2`,
+    [uid, address]
+  )
+}
+
 export async function unlinkWallet(
   client: PoolClient,
   uid: string,
