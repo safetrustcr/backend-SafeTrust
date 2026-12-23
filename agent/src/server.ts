@@ -126,8 +126,7 @@ function formatToolError(err: unknown, secretKey: string) {
 /**
  * Create and configure the SafeTrust MCP booking agent server with its core tools
  * (`search_properties`, `check_availability`, `hold_dates`, `release_hold`,
- * `create_booking`, `request_deposit_approval`, `get_deposit_approval`,
- * `fund_deposit`, `booking_status`, `spending_summary`,
+ * `create_booking`, `fund_deposit`, `booking_status`, `spending_summary`,
  * `reconcile_fee_reservation`) plus the two-step fallback tools
  * (`prepare_deposit`, `confirm_deposit`) for MCP clients that do not support
  * elicitation.
@@ -419,7 +418,7 @@ export function createBookingAgentServer(
           asset_code: booking.assetCode,
           status: booking.status,
           next_step:
-            'Call request_deposit_approval so the guest can approve the deposit, then fund_deposit (or prepare_deposit + confirm_deposit) to sign and lock the USDC deposit.',
+            'Call fund_deposit (or prepare_deposit + confirm_deposit) after human confirmation to sign and lock the USDC deposit.',
         });
       } catch (err) {
         return formatToolError(err, secretKey);
@@ -834,7 +833,7 @@ export function createBookingAgentServer(
     {
       title: 'Verify & Sign Escrow Deposit',
       description:
-        'Verify the escrow XDR calls fund_escrow on the booking contract_id for the exact quoted USDC deposit, obtain human confirmation, sign with the Stellar wallet, and submit. An agent session needs the guest to have approved this deposit first (request_deposit_approval); SafeTrust refuses the submission otherwise.',
+        'Verify the escrow XDR calls fund_escrow on the booking contract_id for the exact quoted USDC deposit, obtain human confirmation, sign with the Stellar wallet, and submit.',
       inputSchema: {
         booking_id: z.string().min(1).describe('Booking ID from create_booking'),
         unsigned_xdr: z
