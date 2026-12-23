@@ -44,7 +44,7 @@ function getPropertyPaymentMiddleware(
           network: config.network,
           payTo: config.payTo,
         }],
-        description: 'SafeTrust property discovery',
+        description: 'SafeTrust API access',
         mimeType: 'application/json',
       },
     },

@@ -67,8 +67,9 @@ Feature: Reconciliation — POST /reconciliation/sync-escrows
   # Scenario 4: Secret guard — wrong secret returns 401
   # ───────────────────────────────────────────────────────────────────────────
   Scenario: Wrong event secret returns 401
+    # Override the Background headers for this call only.
+    * configure headers = { 'Content-Type': 'application/json', 'x-hasura-event-secret': 'wrong-secret-value' }
     Given path '/reconciliation/sync-escrows'
-    And header x-hasura-event-secret = 'wrong-secret-value'
     When method POST
     Then status 401
     And match response.error == 'Unauthorized: invalid event secret'
