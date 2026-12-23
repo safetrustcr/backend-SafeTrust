@@ -2,9 +2,9 @@
  * Structural mirror of mppx's `Store` contract (mppx 0.6.x, `dist/Store.d.ts`).
  *
  * Declared locally so this package has no runtime dependency on the MPP SDK —
- * only PostgreSQL. `tests/compat.type-test.ts` asserts these types are mutually
- * assignable with `Store.AtomicStore` from `mppx`, so drift is caught at
- * compile time rather than at the call site in the MPP service.
+ * only PostgreSQL. These types mirror `Store.AtomicStore` from `mppx`
+ * structurally, so drift surfaces at the call site in the MPP service rather
+ * than being hidden by an adapter cast.
  */
 
 export type StoreItemMap = Record<string, unknown>;

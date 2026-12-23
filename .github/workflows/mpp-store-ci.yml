@@ -4,12 +4,12 @@ on:
   push:
     paths:
       - 'x402/mpp-store-postgres/**'
-      - 'migrations/safetrust/1796500000000_mpp_postgres_store/**'
+      - 'migrations/safetrust/1796700000000_mpp_postgres_store/**'
       - '.github/workflows/mpp-store-ci.yml'
   pull_request:
     paths:
       - 'x402/mpp-store-postgres/**'
-      - 'migrations/safetrust/1796500000000_mpp_postgres_store/**'
+      - 'migrations/safetrust/1796700000000_mpp_postgres_store/**'
       - '.github/workflows/mpp-store-ci.yml'
 
 permissions:
@@ -57,13 +57,13 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE hasura LOGIN;'
 
       - name: Apply migration
-        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796500000000_mpp_postgres_store/up.sql
+        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796700000000_mpp_postgres_store/up.sql
 
       - name: Roll the migration back
-        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796500000000_mpp_postgres_store/down.sql
+        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796700000000_mpp_postgres_store/down.sql
 
       - name: Re-apply migration (must be idempotent)
-        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796500000000_mpp_postgres_store/up.sql
+        run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796700000000_mpp_postgres_store/up.sql
 
       - name: Install
         working-directory: x402/mpp-store-postgres

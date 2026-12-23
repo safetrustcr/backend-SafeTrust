@@ -4,14 +4,16 @@
  * Drop-in replacement for `Store.memory()` in the MPP service (#927):
  *
  * ```ts
- * import { createPostgresStore } from '@safetrust/mpp-store-postgres';
+ * import {
+ *   assertPersistentStoreForMainnet,
+ *   createPostgresStore,
+ * } from '@safetrust/mpp-store-postgres';
  *
- * const store = createPostgresStore({ pool, keyPrefix: 'mpp:' });
+ * const store = createPostgresStore({ db: pool, pool, keyPrefix: 'mpp:' });
  * assertPersistentStoreForMainnet(network, store.kind); // refuse mainnet on memory
  * ```
  *
- * The store satisfies the `Store.AtomicStore` contract from `mppx`; see
- * `tests/compat.type-test.ts` for the compile-time proof.
+ * The store satisfies the `Store.AtomicStore` contract from `mppx`.
  */
 
 export type { AtomicStore, Change, Store, StoreItemMap, Update } from './types';
@@ -35,7 +37,10 @@ export {
   type SettlementStatus,
 } from './settlements';
 
-export { pruneExpiredStoreEntries } from './retention';
+export {
+  pruneExpiredStoreEntries,
+  type PruneExpiredStoreEntriesOptions,
+} from './retention';
 
 export {
   assertPersistentStoreForMainnet,

@@ -19,7 +19,49 @@ describe('pruneExpiredStoreEntries', () => {
     const [query] = db.queries;
     // Permanent replay markers (expires_at IS NULL) must never be selected.
     expect(query.text).toContain('expires_at IS NOT NULL');
-    expect(query.text).toContain('expires_at <= $1');
+    expect(query.text).toContain('expires_at <= LEAST($1::timestamptz, NOW())');
+  });
+
+  it('uses the database clock when no cutoff is given', async () => {
+    const db = new RecordingDb();
+
+    await pruneExpiredStoreEntries(db as never);
+
+    // No application-side timestamp: LEAST(NULL, NOW()) resolves to NOW().
+    expect(db.queries[0].values?.[0]).toBeNull();
+    expect(db.queries[0].text).toContain('NOW()');
+  });
+
+  it('caps an explicit cutoff at the database clock', async () => {
+    const db = new RecordingDb();
+    const before = new Date('2030-01-01T00:00:00Z');
+
+    await pruneExpiredStoreEntries(db as never, { before });
+
+    // A future cutoff from a host clock running ahead cannot widen the window.
+    expect(db.queries[0].text).toContain('LEAST($1::timestamptz, NOW())');
+    expect(db.queries[0].values?.[0]).toBe(before);
+  });
+
+  it('prunes a store table created with a custom schema and table', async () => {
+    const db = new RecordingDb();
+
+    await pruneExpiredStoreEntries(db as never, {
+      schema: 'billing',
+      table: 'mpp_store_shadow',
+    });
+
+    expect(db.queries[0].text).toContain('billing.mpp_store_shadow');
+    expect(db.queries[0].text).not.toContain('safetrust.mpp_store');
+  });
+
+  it('rejects identifiers that are not plain SQL names', async () => {
+    const db = new RecordingDb();
+
+    await expect(
+      pruneExpiredStoreEntries(db as never, { table: 'mpp_store; DROP TABLE x' }),
+    ).rejects.toThrow(/invalid schema\/table identifier/);
+    expect(db.queries).toHaveLength(0);
   });
 
   it('batches the delete so a large backlog does not lock the table', async () => {

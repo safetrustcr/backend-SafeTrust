@@ -27,7 +27,7 @@ survives a restart and is shared by every instance.
 ```ts
 import { createPostgresStore, assertPersistentStoreForMainnet } from '@safetrust/mpp-store-postgres';
 
-const store = createPostgresStore({ pool, keyPrefix: 'mpp:' });
+const store = createPostgresStore({ db: pool, pool, keyPrefix: 'mpp:' });
 
 assertPersistentStoreForMainnet(network, store.kind); // refuses mainnet on memory
 ```
@@ -104,7 +104,7 @@ so an in-memory store is a startup error rather than a silent replay window.
 
 ## Database
 
-Migration: `migrations/safetrust/1796500000000_mpp_postgres_store`
+Migration: `migrations/safetrust/1796700000000_mpp_postgres_store`
 (`up.sql` / `down.sql`, reversible).
 
 | Table | Purpose |

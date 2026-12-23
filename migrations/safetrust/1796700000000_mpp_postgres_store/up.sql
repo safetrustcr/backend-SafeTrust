@@ -103,6 +103,10 @@ DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mpp') THEN
     CREATE ROLE mpp LOGIN; -- security-reviewed: dedicated least-privilege role for the MPP service
+    -- Ownership marker: the down migration only drops the role when this
+    -- comment is present, so an externally provisioned `mpp` role survives a
+    -- rollback.
+    EXECUTE 'COMMENT ON ROLE mpp IS ''created by migration 1796700000000_mpp_postgres_store''';
   END IF;
 END
 $$;

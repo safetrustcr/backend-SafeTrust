@@ -5,7 +5,7 @@
  *   - a credential used before a restart is rejected after it
  *   - two instances sharing one database reject each other's used credentials
  *
- * These require PostgreSQL with the `1796500000000_mpp_postgres_store`
+ * These require PostgreSQL with the `1796700000000_mpp_postgres_store`
  * migration applied. Run them with:
  *
  *   MPP_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5434/postgres \
