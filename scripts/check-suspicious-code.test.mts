@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkFileContent } from './check-suspicious-code.mjs';
+import { checkFileContent } from './check-suspicious-code.mts';
 
 test('passes on clean TypeScript, SQL, YAML, and Dockerfile content', () => {
   const ts = checkFileContent(
@@ -121,6 +121,20 @@ test('detects eval, new Function, ' + 'child' + '_process, and vm in runtime pat
 
   const vm = checkFileContent('webhook/src/vm.ts', 'const vm = require("v' + 'm");\n');
   assert.equal(vm.findings[0].rule, 'dangerous-runtime-api');
+});
+
+test('detects dangerous runtime APIs and zero-width characters in .mts files', () => {
+  const result = checkFileContent(
+    'webhook/src/unsafe.mts',
+    'ev' + 'al("1+1");\nconst value = user\u200Bname;\n',
+  );
+  assert.deepEqual(
+    result.findings.map(({ rule, line }) => ({ rule, line })),
+    [
+      { rule: 'dangerous-runtime-api', line: 1 },
+      { rule: 'zero-width', line: 2 },
+    ],
+  );
 });
 
 test('detects base64 strings > 200 chars near decoder or eval', () => {
