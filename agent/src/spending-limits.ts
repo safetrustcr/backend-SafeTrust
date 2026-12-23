@@ -41,34 +41,54 @@ interface PickedLimit {
   text: string;
 }
 
+/** Parse a positive decimal cap into its exact 7-decimal atomic bigint. */
+function toAtomicOrNull(value: number | string): bigint | null {
+  try {
+    const atomic = decimalCapToMaxAtomic(value);
+    return atomic > 0n ? atomic : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pick the lower of an environment limit and the matching server limit. Logs
  * which one was used; the server only wins when it is strictly lower (and a
  * valid positive amount), so a server that echoes the env value or is larger
  * never loosens the agent's own limit.
+ *
+ * The comparison runs on exact atomic integers, never through Number(): two
+ * large decimal caps that round to the same float must still be ordered by
+ * their real values.
  */
 function pickLower(
   envValue: number,
+  envAtomic: bigint,
   serverText: string,
   name: string,
   logger: SpendingLimitLogger
 ): PickedLimit {
-  const serverValue = Number(serverText);
-  if (
-    Number.isFinite(serverValue) &&
-    serverValue > 0 &&
-    serverValue < envValue
-  ) {
-    logger.info(
-      `${name}: using server limit ${serverText} USDC (lower than env ${envValue})`
-    );
-    return { value: serverValue, source: 'server', text: serverText };
+  const serverAtomic = toAtomicOrNull(serverText);
+  if (serverAtomic !== null && serverAtomic < envAtomic) {
+    const serverValue = Number(serverText);
+    if (Number.isFinite(serverValue)) {
+      logger.info(
+        `${name}: using server limit ${serverText} USDC (lower than env ${envValue})`
+      );
+      return { value: serverValue, source: 'server', text: serverText };
+    }
   }
   logger.info(
     `${name}: using env limit ${envValue} USDC (server ${serverText} is not lower)`
   );
   return { value: envValue, source: 'env', text: String(envValue) };
 }
+
+/**
+ * Upper bound for the advisory limits request. Keeps a stalled endpoint (or a
+ * body that never finishes) from blocking agent startup past this deadline.
+ */
+export const SPENDING_LIMITS_REQUEST_TIMEOUT_MS = 5000;
 
 /**
  * Set each SpendingLedger limit (per-call fee, session fee budget and max
@@ -80,20 +100,27 @@ export function applyServerSpendingLimits(
   limits: ServerAgentSpendingLimits,
   logger: SpendingLimitLogger = stderrLogger
 ): AgentSpendingConfig {
+  const envDepositAtomic = BigInt(
+    envConfig.maxDepositAtomic ??
+      decimalCapToMaxAtomic(envConfig.maxDepositUsdc).toString()
+  );
   const perCall = pickLower(
     envConfig.maxFeePerCallUsdc,
+    decimalCapToMaxAtomic(envConfig.maxFeePerCallUsdc),
     limits.max_per_call,
     'AGENT_MAX_FEE_PER_CALL',
     logger
   );
   const budget = pickLower(
     envConfig.feeBudgetUsdc,
+    decimalCapToMaxAtomic(envConfig.feeBudgetUsdc),
     limits.session_budget,
     'AGENT_FEE_BUDGET',
     logger
   );
   const deposit = pickLower(
     envConfig.maxDepositUsdc,
+    envDepositAtomic,
     limits.max_deposit,
     'AGENT_MAX_DEPOSIT',
     logger
@@ -130,41 +157,49 @@ export interface LoadEffectiveSpendingConfigOptions {
 async function fetchAgentSpendingLimits(
   options: LoadEffectiveSpendingConfigOptions
 ): Promise<ServerAgentSpendingLimits> {
+  // Use the supplied environment as the single source when one is given, so a
+  // test or caller that passes `env: {}` is not silently re-checked against
+  // process.env afterwards.
+  const env = options.env ?? process.env;
   const baseUrl = (
-    options.baseUrl ??
-    options.env?.SAFETRUST_API_URL ??
-    process.env.SAFETRUST_API_URL ??
-    DEFAULT_SAFETRUST_API_URL
+    options.baseUrl ?? env.SAFETRUST_API_URL ?? DEFAULT_SAFETRUST_API_URL
   ).replace(/\/+$/, '');
-  const token = (
-    options.sessionToken ??
-    options.env?.SAFETRUST_API_TOKEN ??
-    process.env.SAFETRUST_API_TOKEN ??
-    ''
-  ).trim();
+  const token = (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim();
   if (!token) {
     throw new Error('SAFETRUST_API_TOKEN is required to read agent spending limits');
   }
 
   const doFetch = options.fetch ?? globalThis.fetch;
-  const response = await doFetch(`${baseUrl}/api/v1/agent/limits`, {
-    method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-  });
-  if (!response.ok) {
-    throw new Error(`GET /api/v1/agent/limits failed (${response.status})`);
-  }
-
-  const parsed = agentSpendingLimitsResponseSchema.safeParse(
-    await response.json()
+  // One deadline covers both the request and reading the response body, so a
+  // server that sends headers and then stalls cannot hang agent startup.
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    SPENDING_LIMITS_REQUEST_TIMEOUT_MS
   );
-  if (!parsed.success) {
-    throw new Error('GET /api/v1/agent/limits returned an unexpected body');
+  try {
+    const response = await doFetch(`${baseUrl}/api/v1/agent/limits`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`GET /api/v1/agent/limits failed (${response.status})`);
+    }
+
+    const parsed = agentSpendingLimitsResponseSchema.safeParse(
+      await response.json()
+    );
+    if (!parsed.success) {
+      throw new Error('GET /api/v1/agent/limits returned an unexpected body');
+    }
+    return parsed.data;
+  } finally {
+    clearTimeout(timer);
   }
-  return parsed.data;
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   DEFAULT_AGENT_SPENDING_LIMITS,
 } from '../config/agent-spending-limits'
 import { ForbiddenError } from '../utils/errors'
+import { findUserByUid } from '../repositories/user.repository'
 
 /**
  * A user's agent spending limits as the API returns them. Amounts are always
@@ -63,17 +64,29 @@ function defaultsView(): AgentSpendingLimits {
 }
 
 /**
+ * Resolve the canonical `safetrust.users.id` for a caller uid. Reconciled
+ * accounts can keep a `users.id` that differs from the Firebase UID, so limits
+ * must be read and written under the canonical id (the column is an FK to
+ * `users.id`). Accounts whose id already equals the uid resolve to themselves.
+ */
+async function resolveCanonicalUserId(uid: string): Promise<string> {
+  const user = await findUserByUid(uid)
+  return user?.id ?? uid
+}
+
+/**
  * A user's stored limits, or the platform defaults when the user has no row.
  */
 export async function getAgentSpendingLimits(
   userId: string,
   client: Queryable = db
 ): Promise<AgentSpendingLimits> {
+  const canonicalUserId = await resolveCanonicalUserId(userId)
   const result = await client.query<AgentSpendingLimitsRow>(
     `SELECT ${LIMITS_COLUMNS}
        FROM safetrust.agent_spending_limits
       WHERE user_id = $1`,
-    [userId]
+    [canonicalUserId]
   )
   const row = result.rows[0]
   return row ? toView(row) : defaultsView()
@@ -93,6 +106,7 @@ export async function upsertAgentSpendingLimits(
   tenantId: string,
   input: AgentSpendingLimitsInput
 ): Promise<AgentSpendingLimits> {
+  const canonicalUserId = await resolveCanonicalUserId(userId)
   const result = await db.query<AgentSpendingLimitsRow>(
     `INSERT INTO safetrust.agent_spending_limits
        (user_id, tenant_id, max_per_call, session_budget, max_deposit, asset_code, updated_at)
@@ -106,7 +120,7 @@ export async function upsertAgentSpendingLimits(
        updated_at = NOW()
      RETURNING ${LIMITS_COLUMNS}`,
     [
-      userId,
+      canonicalUserId,
       tenantId,
       input.maxPerCall,
       input.sessionBudget,

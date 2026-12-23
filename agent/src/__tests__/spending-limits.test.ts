@@ -61,6 +61,23 @@ describe('agent server spending limits (#944)', () => {
       expect(info.some((m) => m.includes('AGENT_MAX_DEPOSIT'))).toBe(true);
     });
 
+    it('compares large deposit caps as exact atomics instead of Number()', () => {
+      const envConfig = loadSpendingConfigFromEnv({
+        AGENT_MAX_DEPOSIT: '10000000000.0000002',
+      });
+      const { logger } = captureLogger();
+
+      const effective = applyServerSpendingLimits(
+        envConfig,
+        limitsBody({ maxDeposit: '10000000000.0000001' }),
+        logger
+      );
+
+      // The server cap is lower by one stroop even though both values round to
+      // the same Number, so the exact atomic cap must follow the server.
+      expect(effective.maxDepositAtomic).toBe('100000000000000001');
+    });
+
     it('keeps the env value when the server value is not lower', () => {
       const envConfig = loadSpendingConfigFromEnv({});
       const { logger, info } = captureLogger();
@@ -158,6 +175,7 @@ describe('agent server spending limits (#944)', () => {
 
       const effective = await loadEffectiveSpendingConfig({
         baseUrl: 'https://api.safetrust.test',
+        sessionToken: '',
         fetch: fetchMock as unknown as typeof globalThis.fetch,
         env: {},
         logger,

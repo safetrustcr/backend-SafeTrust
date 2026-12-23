@@ -231,6 +231,17 @@ export type SettledProofRecovery = (
 export interface X402PaymentOptions {
   /** Consulted only when verification fails, before answering 402. */
   recoverSettledProof?: SettledProofRecovery
+  /**
+   * Ownership check for an already-settled proof. A retry of a paid hold whose
+   * fee settled must reach the handler that resumes it even when the user has
+   * since lowered max_per_call, but only when the settlement belongs to this
+   * caller: `findSettledHoldFee` proves settlement, not ownership.
+   */
+  settledProofBelongsTo?: (
+    paymentHeader: string,
+    amountUsdc: number,
+    context: { uid: string; tenantId: string }
+  ) => Promise<boolean>
 }
 
 /**
@@ -310,8 +321,20 @@ export const requireX402Payment =
       if (req.context?.actor === 'agent') {
         const limits = await getAgentSpendingLimits(req.context.uid)
         if (exceedsUsdcLimit(amountUsdc, limits.max_per_call)) {
-          res.status(403).json({ error: 'limit_exceeded', limit: 'max_per_call' })
-          return
+          // A retry of a hold whose fee already settled must resume, not be
+          // refused because the limit was later lowered. Only let it past the
+          // guard when the settled proof is owned by this caller.
+          const ownedProof =
+            paymentHeader !== undefined &&
+            options.settledProofBelongsTo !== undefined &&
+            (await options.settledProofBelongsTo(paymentHeader, amountUsdc, {
+              uid: req.context.uid,
+              tenantId: req.context.tenantId,
+            }))
+          if (!ownedProof) {
+            res.status(403).json({ error: 'limit_exceeded', limit: 'max_per_call' })
+            return
+          }
         }
       }
 

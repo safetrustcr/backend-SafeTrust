@@ -11,8 +11,18 @@ type LimitsRow = {
 
 const stored = new Map<string, LimitsRow>()
 
+// Reconciled accounts keep a safetrust.users.id that differs from the Firebase UID.
+const USER_ID_BY_UID: Record<string, string> = {
+  'firebase-uid-1': 'user-1',
+}
+
 const mockQuery = jest.fn(async (sql: string, params: unknown[] = []) => {
   const lower = sql.toLowerCase().trim()
+  if (lower.startsWith('select id from safetrust.users')) {
+    const uid = params[0] as string
+    const id = USER_ID_BY_UID[uid] ?? uid
+    return { rows: [{ id }], rowCount: 1 }
+  }
   if (lower.startsWith('insert into safetrust.agent_spending_limits')) {
     const [userId, , maxPerCall, sessionBudget, maxDeposit, assetCode] =
       params as string[]
@@ -174,8 +184,59 @@ describe('/api/v1/agent/limits', () => {
     expect(res.body.fields).toHaveProperty('max_deposit')
   })
 
+  it('PUT compares max_per_call and session_budget without Number() precision loss', async () => {
+    const res = await request(app(USER_CONTEXT))
+      .put('/api/v1/agent/limits')
+      .send({
+        max_per_call: '10000000000.0000001',
+        session_budget: '10000000000.0000000',
+        max_deposit: '25.00',
+      })
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('validation_failed')
+    expect(res.body.fields).toHaveProperty('max_per_call')
+  })
+
+  it('PUT rejects an amount above the NUMERIC(20,7) range with the field name', async () => {
+    const res = await request(app(USER_CONTEXT))
+      .put('/api/v1/agent/limits')
+      .send({ max_per_call: '0.005', session_budget: '0.010', max_deposit: '10000000000000' })
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('validation_failed')
+    expect(res.body.fields).toHaveProperty('max_deposit')
+  })
+
   it('requires a session', async () => {
     const res = await request(app(null)).get('/api/v1/agent/limits')
     expect(res.status).toBe(401)
+  })
+
+  it('resolves a reconciled Firebase UID to the canonical users.id for GET', async () => {
+    stored.set('user-1', {
+      max_per_call: '0.005',
+      session_budget: '0.10',
+      max_deposit: '25',
+      asset_code: 'USDC',
+      updated_at: new Date('2026-12-01T12:00:00.000Z'),
+    })
+
+    const res = await request(
+      app({ ...USER_CONTEXT, uid: 'firebase-uid-1' })
+    ).get('/api/v1/agent/limits')
+
+    expect(res.status).toBe(200)
+    expect(res.body.max_per_call).toBe('0.0050000')
+  })
+
+  it('writes limits under the canonical users.id for PUT', async () => {
+    const res = await request(app({ ...USER_CONTEXT, uid: 'firebase-uid-1' }))
+      .put('/api/v1/agent/limits')
+      .send({ max_per_call: '0.005', session_budget: '0.010', max_deposit: '25.00' })
+
+    expect(res.status).toBe(200)
+    expect(stored.get('user-1')?.max_per_call).toBe('0.005')
+    expect(stored.has('firebase-uid-1')).toBe(false)
   })
 })
