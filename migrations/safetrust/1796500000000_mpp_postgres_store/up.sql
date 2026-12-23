@@ -16,6 +16,11 @@
 -- not round through a binary float.
 -- ============================================================================
 
+-- The migration is applied on its own by mpp-store-ci.yml (no earlier migration
+-- in the chain runs first), so make the schema resolvable if it is not there yet.
+-- IF NOT EXISTS keeps the script idempotent and a no-op on real deployments.
+CREATE SCHEMA IF NOT EXISTS safetrust;
+
 -- ---------------------------------------------------------------------------
 -- Replay-protection / MPP store entries
 -- ---------------------------------------------------------------------------

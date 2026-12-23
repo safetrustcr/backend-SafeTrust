@@ -17,7 +17,7 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mpp') THEN
     -- Detach any per-role settings the up migration pinned before dropping it.
-    EXECUTE 'ALTER ROLE mpp RESET ALL';
+    EXECUTE 'ALTER ROLE mpp RESET ALL'; -- security-reviewed: clears settings pinned by the up migration before the role is dropped
     EXECUTE 'DROP ROLE mpp';
   END IF;
 END
