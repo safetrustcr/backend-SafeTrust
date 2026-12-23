@@ -1,7 +1,7 @@
 import express, { RequestHandler } from 'express'
 
 import { authMiddleware } from '../middleware/auth.middleware'
-import { apiRateLimit, apiRouteIpRateLimit, authRateLimit } from '../middleware/rate-limit'
+import { apiRateLimit, apiRouteIpRateLimit, authRateLimit, publicRateLimit } from '../middleware/rate-limit'
 
 import { getTransitionTable } from '../lib/escrow-transitions'
 
@@ -14,30 +14,39 @@ import authRoutes from './auth'
 import apartmentRoutes from './apartments'
 import bidRequestsRoute from './bid-requests'
 import reservationsRoute from './reservations'
+import mppInternalRoute from './mpp-internal.route'
 import escrowClaimsRoute from './escrow-claims'
 import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
+import v1PaymentsRoute from './v1/payments'
 
 const router = express.Router()
 
 // ── 1. Dependency readiness check (public) ────────────────────────────────────
 router.use(healthRoutes)
 
+// ── MPP signed internal data lookups ─────────────────────────────────────────
+router.use('/internal/mpp', mppInternalRoute)
+
 // ── 2. Escrows / x402 booking entrypoint ──────────────────────────────────────
 router.use(initializeRoute)
 
-// ── 3. Optional-session agent discovery routes ────────────────────────────────
+// ── 3. Optional-session & paid agent service routes ───────────────────────────
 router.use('/api/v1/properties', v1PropertiesRoute)
+router.use('/api/v1/agent-services', v1AgentServicesRoute)
+
+// Apartment reads are optionally x402-paid; writes enforce auth in their router.
+router.use('/api/apartments', publicRateLimit, apartmentRoutes)
 
 // ── 4. Authenticated routes (Firebase auth required) ──────────────────────────
 router.use('/api', apiRouteIpRateLimit, authMiddleware as unknown as RequestHandler, apiRateLimit)
 router.use('/api/auth', authRateLimit)
 router.use('/api/auth',         authRoutes)
-router.use('/api/apartments',   apartmentRoutes)
 router.use('/api/bid-requests', bidRequestsRoute)
 router.use('/api/reservations', reservationsRoute)
 router.use('/api/escrow-claims', escrowClaimsRoute)
 router.use('/api/v1/bookings', v1BookingsRoute)
+router.use('/api/v1/payments', v1PaymentsRoute)
 router.use(confirmTransactionRoute)
 
 export default router

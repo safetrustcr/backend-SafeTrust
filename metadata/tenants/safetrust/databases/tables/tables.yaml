@@ -23,3 +23,4 @@
 - "!include public_conversations.yaml"
 - "!include public_messages.yaml"
 - "!include public_chat_participants.yaml"
+- "!include public_x402_settlements.yaml"

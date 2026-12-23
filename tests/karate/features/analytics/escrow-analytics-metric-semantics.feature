@@ -8,6 +8,10 @@ Background:
     * header x-hasura-role = 'host'
     * eval db.execute("DELETE FROM safetrust.trustless_work_webhook_events WHERE contract_id LIKE 'ana03-%'")
     * eval db.execute("DELETE FROM safetrust.trustless_work_escrows WHERE contract_id LIKE 'ana03-%'")
+    # Remove the fixtures when the feature ends: reconciliation syncs every
+    # tenant that owns escrow rows, so leftover ana03-tenant escrows would be
+    # counted by the reconciliation features that run later.
+    * configure afterFeature = function(){ db.execute("DELETE FROM safetrust.trustless_work_webhook_events WHERE contract_id LIKE 'ana03-%'"); db.execute("DELETE FROM safetrust.trustless_work_escrows WHERE contract_id LIKE 'ana03-%'") }
     # Applied changes (processed rows), bucketed by processed_at:
     #   day 1: k1 initialized (plus an unprocessed claim, not counted)
     #   day 2: k1 funded (row created on day 1, applied on day 2), k2 funded
