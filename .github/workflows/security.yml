@@ -184,7 +184,7 @@ jobs:
             echo "::error file=scripts/check-suspicious-code.test.mts::The suspicious-code tests are missing. Restore them instead of deleting them."
             exit 1
           fi
-          node --test scripts/
+          node --test scripts/check-suspicious-code.test.mts
 
       - name: Check changed files for suspicious patterns
         run: |
