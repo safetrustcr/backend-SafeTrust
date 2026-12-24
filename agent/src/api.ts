@@ -214,34 +214,39 @@ function toAmount(value: string): number {
 
 /**
  * The 403 body from /submit carries the pending approval (`approval_id`), so the
- * agent can poll instead of asking again. Older bodies have neither field, so
- * this never throws.
+ * agent can poll instead of asking again. Only an approval refusal is mapped:
+ * any other 403 (ownership, role, tenant, expired session) returns null and is
+ * reported as itself, because requesting an approval cannot resolve it. A body
+ * that is not JSON returns null for the same reason.
  */
-function parseApprovalBlock(errText: string): { message: string; approvalId?: string } {
+function parseApprovalBlock(errText: string): { message: string; approvalId?: string } | null {
+  let body: Record<string, unknown>;
   try {
-    const body = JSON.parse(errText) as Record<string, unknown>;
-    const approvalId = typeof body.approval_id === 'string' ? body.approval_id : undefined;
-    const approvalStatus =
-      typeof body.approval_status === 'string' ? body.approval_status : undefined;
-    const base =
-      typeof body.error === 'string' ? body.error : 'deposit needs the guest\'s approval';
-    if (approvalId) {
-      return {
-        message:
-          `${base} (approval ${approvalId}, ${approvalStatus ?? 'unknown'}). ` +
-          'Call get_deposit_approval with that id, or request_deposit_approval first, and submit only after the guest approves.',
-        approvalId,
-      };
-    }
+    const parsed = JSON.parse(errText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const isApprovalRefusal =
+    body.code === 'approval_required' || typeof body.approval_status === 'string';
+  if (!isApprovalRefusal) return null;
+
+  const approvalId = typeof body.approval_id === 'string' ? body.approval_id : undefined;
+  const approvalStatus =
+    typeof body.approval_status === 'string' ? body.approval_status : undefined;
+  const base = typeof body.error === 'string' ? body.error : 'The deposit needs the guest\'s approval';
+  if (approvalId) {
     return {
       message:
-        `${base}. Call request_deposit_approval for this booking and submit only after the guest approves.`,
-    };
-  } catch {
-    return {
-      message: `${errText} (call request_deposit_approval and submit only after the guest approves)`,
+        `${base} (approval ${approvalId}, ${approvalStatus ?? 'unknown'}). ` +
+        'Call get_deposit_approval with that id and submit only after the guest approves.',
+      approvalId,
     };
   }
+  return {
+    message: `${base}. Call request_deposit_approval for this booking and submit only after the guest approves.`,
+  };
 }
 
 /**
@@ -490,6 +495,51 @@ export interface BookingStatus {
   propertyName: string;
 }
 
+export interface VerifyPropertyDetailsParams {
+  propertyId: string;
+}
+
+export interface PropertyVerificationReport {
+  propertyId: string;
+  listingActive: boolean;
+  hostHasVerifiedWallet: boolean;
+  openReportsCount: number;
+  capacity: number | null;
+  bedrooms: number | null;
+  lastUpdatedAt: string | null;
+  checkedAt: string;
+  verificationScope: string;
+  feePaidUsdc: number;
+}
+
+export interface CheckBookingConditionsParams {
+  propertyId: string;
+  checkIn: string;
+  checkOut: string;
+  guests: number;
+}
+
+export interface BookingConditionsReport {
+  propertyId: string;
+  available: boolean;
+  nights: number;
+  nightlyPrice: string;
+  total: string;
+  deposit: string;
+  remainingBalance: string;
+  asset: 'USDC';
+  fees: {
+    holdFee: string;
+    bookingFee: string;
+    asset: 'USDC';
+    refundable: boolean;
+  };
+  holdDurationSeconds: number;
+  unfundedDepositPolicy: string;
+  checkedAt: string;
+  feePaidUsdc: number;
+}
+
 /** One guest deposit approval (`/api/v1/agent/approvals`, issue #943). */
 export const depositApprovalSchema = z.object({
   id: z.string().min(1),
@@ -681,785 +731,3 @@ export class SafeTrustApiClient {
       Authorization: `Bearer ${this.sessionToken}`,
     };
   }
-
-  /**
-   * Free session call: search SafeTrust properties for a stay
-   * (`GET /api/v1/properties/search`). Dates and guests are required.
-   */
-  public async searchProperties(
-    params: SearchPropertiesParams
-  ): Promise<SearchPropertiesResponse> {
-    const operation = 'search_properties';
-    const headers = this.getSessionHeaders();
-    const qs = new URLSearchParams({
-      check_in: params.checkIn,
-      check_out: params.checkOut,
-      guests: String(params.guests),
-    });
-    if (params.location) qs.set('location', params.location);
-    if (params.minBedrooms !== undefined) {
-      qs.set('min_bedrooms', String(params.minBedrooms));
-    }
-    if (params.maxPrice !== undefined) {
-      qs.set('max_price', formatMaxPrice(params.maxPrice));
-    }
-    if (params.page !== undefined) qs.set('page', String(params.page));
-    if (params.limit !== undefined) qs.set('limit', String(params.limit));
-
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/properties/search?${qs.toString()}`,
-      { method: 'GET', headers }
-    );
-
-    if (!response.ok) {
-      throw new Error(
-        `${operation} failed (${response.status}): ${await failureText(response)}`
-      );
-    }
-
-    const data = parseContract(
-      propertySearchResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-
-    const properties: PropertyListing[] = data.properties.map((item) => ({
-      id: item.id,
-      name: item.name,
-      description: item.description,
-      address: item.address,
-      bedrooms: item.bedrooms,
-      maxGuests: item.max_guests,
-      available: item.available,
-      nights: item.nights,
-      nightlyPriceUsdc: toAmount(item.nightly_price),
-      totalUsdc: toAmount(item.total),
-      depositUsdc: toAmount(item.deposit),
-      assetCode: item.asset,
-    }));
-
-    // Each result is the server's quote for this exact stay: keep it so a
-    // later booking can check AGENT_MAX_DEPOSIT before paying.
-    for (const property of properties) {
-      this.propertyNames.set(property.id, property.name);
-      this.availabilityByStay.set(
-        this.makeStayQuoteKey(property.id, params.checkIn, params.checkOut, params.guests),
-        {
-          propertyId: property.id,
-          propertyName: property.name,
-          available: property.available,
-          checkIn: params.checkIn,
-          checkOut: params.checkOut,
-          guests: params.guests,
-          nights: property.nights,
-          nightlyPriceUsdc: property.nightlyPriceUsdc,
-          totalUsdc: property.totalUsdc,
-          depositUsdc: property.depositUsdc,
-          assetCode: 'USDC',
-          feePaidUsdc: 0,
-        }
-      );
-    }
-
-    return {
-      properties,
-      page: data.page,
-      limit: data.limit,
-      hasMore: data.has_more,
-      feePaidUsdc: 0,
-    };
-  }
-
-  /**
-   * Free session call: availability and total + deposit quote for a stay
-   * (`GET /api/v1/properties/:id/availability`).
-   */
-  public async checkAvailability(
-    params: CheckAvailabilityParams
-  ): Promise<AvailabilityQuote> {
-    const operation = 'check_availability';
-    const headers = this.getSessionHeaders();
-    const qs = new URLSearchParams({
-      check_in: params.checkIn,
-      check_out: params.checkOut,
-      guests: String(params.guests),
-    });
-
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/properties/${encodeURIComponent(params.propertyId)}/availability?${qs.toString()}`,
-      { method: 'GET', headers }
-    );
-
-    if (!response.ok) {
-      throw new Error(
-        `${operation} failed (${response.status}): ${await failureText(response)}`
-      );
-    }
-
-    const data = parseContract(
-      propertyAvailabilityResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-
-    const quote: AvailabilityQuote = {
-      propertyId: data.property_id,
-      propertyName: this.propertyNames.get(data.property_id),
-      available: data.available,
-      checkIn: params.checkIn,
-      checkOut: params.checkOut,
-      guests: params.guests,
-      nights: data.nights,
-      nightlyPriceUsdc: toAmount(data.nightly_price),
-      totalUsdc: toAmount(data.total),
-      depositUsdc: toAmount(data.deposit),
-      assetCode: data.asset,
-      feePaidUsdc: 0,
-    };
-
-    this.availabilityByStay.set(
-      this.makeStayQuoteKey(params.propertyId, params.checkIn, params.checkOut, params.guests),
-      quote
-    );
-    return quote;
-  }
-
-  /**
-   * Paid x402 call: place a temporary hold on dates (`POST /api/v1/bookings/hold`).
-   */
-  public async holdDates(params: HoldDatesParams): Promise<HoldRecord> {
-    const operation = 'hold_dates';
-    const headers = this.getSessionHeaders();
-
-    const response = await this.payFetch(`${this.baseUrl}/api/v1/bookings/hold`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        property_id: params.propertyId,
-        check_in: params.checkIn,
-        check_out: params.checkOut,
-        guests: params.guests,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `${operation} failed (${response.status}): ${await failureText(response)}`
-      );
-    }
-
-    const data = parseContract(
-      holdResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-    const feePaidUsdc = getPaymentRecordForResponse(response)?.amountUsdc ?? 0;
-
-    const hold: HoldRecord = {
-      holdId: data.hold_id,
-      propertyId: params.propertyId,
-      propertyName: this.propertyNames.get(params.propertyId),
-      checkIn: params.checkIn,
-      checkOut: params.checkOut,
-      guests: params.guests,
-      expiresAt: data.expires_at,
-      heldUntilFormatted: formatTimeHHMM(data.expires_at),
-      totalUsdc: toAmount(data.quote.total),
-      depositUsdc: toAmount(data.quote.deposit),
-      assetCode: data.quote.asset,
-      feePaidUsdc,
-    };
-
-    this.holdsById.set(hold.holdId, hold);
-    return hold;
-  }
-
-  /**
-   * Free session call: release an active date hold (`DELETE /api/v1/bookings/hold/:id`).
-   */
-  public async releaseHold(
-    params: ReleaseHoldParams
-  ): Promise<ReleaseHoldResponse> {
-    const headers = this.getSessionHeaders();
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/bookings/hold/${encodeURIComponent(params.holdId)}`,
-      { method: 'DELETE', headers }
-    );
-
-    if (!response.ok) {
-      throw new Error(
-        `release_hold failed (${response.status}): ${await failureText(response)}`
-      );
-    }
-
-    this.holdsById.delete(params.holdId);
-    return {
-      holdId: params.holdId,
-      released: true,
-      status: 'released',
-    };
-  }
-
-  /**
-   * Paid x402 call: create a booking and deploy its escrow (`POST /api/v1/bookings`).
-   *
-   * AGENT_MAX_DEPOSIT is checked before paying against the server's own quote
-   * for the stay (hold, search or availability), and again against the
-   * `deposit` the booking response returns. A booking whose returned deposit
-   * is above the limit is kept (its fee is paid) but refused before signing.
-   */
-  public async createBooking(
-    params: CreateBookingParams
-  ): Promise<BookingRecord> {
-    const operation = 'create_booking';
-    const stayKey = this.makeStayQuoteKey(
-      params.propertyId,
-      params.checkIn,
-      params.checkOut,
-      params.guests
-    );
-    const holdMatchesRequest = (hold: HoldRecord): boolean =>
-      hold.propertyId === params.propertyId &&
-      hold.checkIn === params.checkIn &&
-      hold.checkOut === params.checkOut &&
-      hold.guests === params.guests;
-    const getMatchingHold = (): HoldRecord | undefined => {
-      const raw = params.holdId ? this.holdsById.get(params.holdId) : undefined;
-      return raw && holdMatchesRequest(raw) ? raw : undefined;
-    };
-
-    // SafeTrust books the hold's own stay, so a hold for other terms would be
-    // paid for and labeled as this request. Refuse it before paying. A hold
-    // this session does not know is checked by the webhook, which answers 409
-    // `hold_terms_mismatch` before settling the fee.
-    const knownHold = params.holdId ? this.holdsById.get(params.holdId) : undefined;
-    if (knownHold && !holdMatchesRequest(knownHold)) {
-      throw new Error(
-        `${operation}: hold ${knownHold.holdId} is for property ${knownHold.propertyId}, ` +
-          `${knownHold.checkIn} to ${knownHold.checkOut}, ${knownHold.guests} guest(s); ` +
-          'it does not match the requested booking. Nothing was paid.'
-      );
-    }
-
-    // The server's quote for this stay, if one is known. Once refreshed
-    // below, the current availability quote wins over an older hold or search
-    // quote, since the booking route recomputes the deposit itself.
-    let refreshedQuote = false;
-    const knownServerDeposit = (): number | undefined => {
-      const cached = this.availabilityByStay.get(stayKey)?.depositUsdc;
-      return refreshedQuote
-        ? (cached ?? getMatchingHold()?.depositUsdc)
-        : (getMatchingHold()?.depositUsdc ?? cached);
-    };
-    const exceedsDepositCap = (amount: number): boolean => {
-      try {
-        this.ledger.verifyDepositLimit(amount);
-        return false;
-      } catch (err) {
-        if (err instanceof SpendingLimitError) return true;
-        throw err;
-      }
-    };
-
-    // Refresh the quote when none is known, and before refusing on a cached
-    // one: the host may have lowered the deposit since it was quoted.
-    const cachedDeposit = knownServerDeposit();
-    if (cachedDeposit === undefined || exceedsDepositCap(cachedDeposit)) {
-      try {
-        await this.checkAvailability({
-          propertyId: params.propertyId,
-          checkIn: params.checkIn,
-          checkOut: params.checkOut,
-          guests: params.guests,
-        });
-        refreshedQuote = true;
-      } catch {
-        // The booking route quotes the deposit itself; the check on its
-        // returned `deposit` below still refuses an over-limit booking.
-      }
-    }
-
-    const verifyLatestDepositCap = (): void => {
-      const serverDeposit = knownServerDeposit();
-      if (serverDeposit !== undefined) {
-        this.ledger.verifyDepositLimit(serverDeposit);
-      }
-      if (params.depositUsdc !== undefined) {
-        this.ledger.verifyDepositLimit(params.depositUsdc);
-      }
-    };
-
-    // Check AGENT_MAX_DEPOSIT before paying, and again right before the x402
-    // payment is created so a newer cached quote cannot bypass the cap.
-    verifyLatestDepositCap();
-    const headers = this.getSessionHeaders();
-
-    const body: Record<string, unknown> = {
-      property_id: params.propertyId,
-      check_in: params.checkIn,
-      check_out: params.checkOut,
-      guests: params.guests,
-    };
-    if (params.holdId) body.hold_id = params.holdId;
-
-    const response = await this.payFetch(`${this.baseUrl}/api/v1/bookings`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      onBeforePayment: () => verifyLatestDepositCap(),
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `${operation} failed (${response.status}): ${await failureText(response)}`
-      );
-    }
-
-    const data = parseContract(
-      createBookingResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-    const feePaidUsdc = getPaymentRecordForResponse(response)?.amountUsdc ?? 0;
-
-    // Validate the raw deposit string before Number() so an over-precise
-    // value cannot be rounded into range.
-    if (!isExact7DecimalAmount(data.deposit)) {
-      throw new SpendingLimitError(
-        'INVALID_REQUIREMENT',
-        `Booking deposit "${data.deposit}" is not an exact 7-decimal USDC amount (booking_id: ${data.reservation_id})`
-      );
-    }
-    const depositUsdc = toAmount(data.deposit);
-
-    const hold = getMatchingHold();
-    const quote = this.availabilityByStay.get(stayKey);
-
-    const booking: BookingRecord = {
-      bookingId: data.reservation_id,
-      propertyId: params.propertyId,
-      propertyName:
-        hold?.propertyName ?? quote?.propertyName ?? this.propertyNames.get(params.propertyId),
-      contractId: data.contract_id,
-      checkIn: params.checkIn,
-      checkOut: params.checkOut,
-      guests: params.guests,
-      totalUsdc: hold?.totalUsdc ?? quote?.totalUsdc,
-      depositUsdc,
-      assetCode: data.asset,
-      // The route returns the asset code only; the contract is the configured
-      // network USDC, and fund_deposit verifies the XDR against it.
-      assetContract: this.ledger.getConfig().expectedAssetContract,
-      unsignedXdr: data.unsigned_xdr,
-      status: 'escrow_created',
-      feePaidUsdc,
-    };
-
-    // Keep the paid booking before the cap check so its ID is never lost.
-    this.bookingsById.set(booking.bookingId, booking);
-
-    try {
-      this.ledger.verifyDepositLimit(depositUsdc);
-    } catch (err) {
-      if (err instanceof SpendingLimitError) {
-        throw new SpendingLimitError(
-          err.code,
-          `${err.message} (booking_id: ${booking.bookingId})`
-        );
-      }
-      throw err;
-    }
-
-    return booking;
-  }
-
-  /**
-   * Settlement status of a fee paid with the given proof hash
-   * (`GET /api/v1/payments/settlements/:proof_hash`). The backend only
-   * returns the caller's own fees; any other hash answers 404.
-   */
-  public async getFeeSettlementStatus(proofHash: string): Promise<FeeSettlementStatus> {
-    const operation = 'reconcile_fee_reservation';
-    const headers = this.getSessionHeaders();
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/payments/settlements/${encodeURIComponent(proofHash)}`,
-      { method: 'GET', headers }
-    );
-
-    // 404: SafeTrust holds no settlement of this proof for this account, which
-    // can also mean the request never reached it yet. Keep the fee pending.
-    // SafeTrust writes `failed` only when settlement was declined or never
-    // attempted; a lost facilitator reply stays `pending`.
-    if (!response.ok) {
-      return 'unknown';
-    }
-
-    const data = parseContract(
-      feeSettlementResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-    switch (data.status) {
-      case 'settled':
-        return 'settled';
-      case 'failed':
-        return 'not_settled';
-      default:
-        return 'unknown';
-    }
-  }
-
-  /**
-   * Settlement of a fee proof whose paid request already completed with 2xx.
-   * SafeTrust settles a fee inside the request, so once the request finished
-   * a proof with no settlement row was never charged: an idempotent replay
-   * (e.g. a converted hold returning its existing booking) answers 2xx
-   * without settling the new proof. A failed lookup stays `unknown`.
-   */
-  public async getCompletedFeeSettlementStatus(
-    proofHash: string
-  ): Promise<FeeSettlementStatus> {
-    const operation = 'confirm_fee_settlement';
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/payments/settlements/${encodeURIComponent(proofHash)}`,
-      { method: 'GET', headers: this.getSessionHeaders() }
-    );
-    if (response.status === 404) {
-      return 'not_settled';
-    }
-    if (!response.ok) {
-      return 'unknown';
-    }
-    const data = parseContract(
-      feeSettlementResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-    switch (data.status) {
-      case 'settled':
-        return 'settled';
-      case 'failed':
-        return 'not_settled';
-      default:
-        return 'unknown';
-    }
-  }
-
-  /**
-   * Reconcile a pending x402 fee reservation by asking SafeTrust for the
-   * settlement of the exact payment proof it sent. Commits if settled,
-   * releases if the settlement failed, and keeps it pending otherwise.
-   */
-  public async reconcilePendingFee(
-    reservationId: string
-  ): Promise<ReconcileFeeReservationResult> {
-    const resolver: FeeSettlementResolver =
-      this.queryFeeSettlement ??
-      (async (reservation: Readonly<FeeReservation>): Promise<FeeSettlementStatus> => {
-        if (!reservation.proofHash) {
-          return 'unknown';
-        }
-        return this.getFeeSettlementStatus(reservation.proofHash);
-      });
-
-    return this.ledger.reconcileFeeReservation(reservationId, resolver);
-  }
-
-  /**
-   * Read the booking's reservation status (`GET /api/reservations/:id`). Only
-   * the backend's on-chain poller marks a deposit funded.
-   */
-  public async getBookingStatus(bookingId: string): Promise<BookingStatus> {
-    const operation = 'booking_status';
-    const headers = this.getSessionHeaders();
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/reservations/${encodeURIComponent(bookingId)}`,
-      { method: 'GET', headers }
-    );
-
-    if (!response.ok) {
-      throw new Error(
-        `${operation} failed (${response.status}): ${await failureText(response)}`
-      );
-    }
-
-    const data = parseContract(
-      reservationResponseSchema,
-      await readJson(response, operation),
-      operation
-    );
-    const depositFunded = DEPOSIT_FUNDED_STATUSES.has(data.status);
-    const existing = this.bookingsById.get(bookingId);
-    if (existing && depositFunded) {
-      existing.status = 'funded';
-    }
-
-    return {
-      bookingId: data.id,
-      status: data.status,
-      depositFunded,
-      contractId: data.contractId,
-      propertyName: data.apartment.name,
-    };
-  }
-
-  /**
-   * Before retrying a deposit whose submission outcome was uncertain, ask
-   * SafeTrust whether it was funded. `escrow_created` does not prove the
-   * earlier transaction failed (the poller may not have run yet), so anything
-   * short of a funded status stays `unknown` and no second deposit is signed.
-   */
-  public async reconcileBookingFunding(
-    bookingId: string
-  ): Promise<'funded' | 'unknown'> {
-    try {
-      const status = await this.getBookingStatus(bookingId);
-      return status.depositFunded ? 'funded' : 'unknown';
-    } catch {
-      return 'unknown';
-    }
-  }
-
-  /**
-   * Ask the guest to approve this deposit (`POST /api/v1/agent/approvals`).
-   *
-   * The agent never signs a deposit on its own authority: this creates (or
-   * returns the still-live) request, and the guest approves it on the SafeTrust
-   * website. The call is safe to retry; it returns the same request instead of
-   * a duplicate.
-   */
-  public async requestDepositApproval(
-    params: RequestDepositApprovalParams
-  ): Promise<DepositApprovalRecord> {
-    const operation = 'request_deposit_approval';
-    const response = await this.baseFetch(`${this.baseUrl}/api/v1/agent/approvals`, {
-      method: 'POST',
-      headers: this.getSessionHeaders(),
-      body: JSON.stringify({ reservation_id: params.bookingId }),
-    });
-
-    if (!response.ok) {
-      const errText = await failureText(response);
-      throw new ApiContractError(
-        operation,
-        `request failed (${response.status}): ${errText}`
-      );
-    }
-
-    const body = await readJson(response, operation);
-    const approval = parseContract(depositApprovalSchema, body, operation);
-    return toDepositApprovalRecord(approval, response.status === 201);
-  }
-
-  /**
-   * Read one approval request (`GET /api/v1/agent/approvals/:id`). Poll this
-   * after asking, then submit only when `approved` is true.
-   */
-  public async getDepositApproval(approvalId: string): Promise<DepositApprovalRecord> {
-    const operation = 'get_deposit_approval';
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/agent/approvals/${encodeURIComponent(approvalId)}`,
-      { method: 'GET', headers: this.getSessionHeaders() }
-    );
-
-    if (!response.ok) {
-      const errText = await failureText(response);
-      throw new ApiContractError(
-        operation,
-        `read failed (${response.status}): ${errText}`
-      );
-    }
-
-    const body = await readJson(response, operation);
-    const approval = parseContract(depositApprovalSchema, body, operation);
-    return toDepositApprovalRecord(approval, false);
-  }
-
-  /**
-   * Submit the signed escrow deposit XDR (`POST /api/v1/bookings/:id/submit`).
-   * A success means SafeTrust accepted the deposit (`submitted`); the
-   * reservation stays `escrow_created` until the on-chain poller marks it funded.
-   */
-  public async submitSignedDeposit(
-    params: SubmitDepositParams
-  ): Promise<SubmitDepositResponse> {
-    const operation = 'fund_deposit';
-    const headers = this.getSessionHeaders();
-    const response = await this.baseFetch(
-      `${this.baseUrl}/api/v1/bookings/${encodeURIComponent(params.bookingId)}/submit`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ signed_xdr: params.signedXdr }),
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await failureText(response);
-      const definitive = response.status >= 400 && response.status < 500;
-      if (response.status === 403) {
-        // Issue #943: an agent session cannot move the deposit without the
-        // guest's approval. Say which request is waiting instead of leaving a
-        // bare 403 for the model to guess at.
-        const blocked = parseApprovalBlock(errText);
-        throw new DepositSubmissionError(
-          `${operation} refused (403): ${blocked.message}`,
-          { definitive: true, statusCode: response.status }
-        );
-      }
-      throw new DepositSubmissionError(
-        `${operation} submission failed (${response.status}): ${errText}`,
-        { definitive, statusCode: response.status }
-      );
-    }
-
-    const body = await readJson(response, operation);
-    let txHash: string;
-    let confirmation: 'confirmed' | 'pending';
-    let reservationStatus: string;
-    let contractId: string;
-    if (response.status === 202) {
-      const pending = parseContract(submitBookingPendingSchema, body, operation);
-      txHash = pending.tx_hash ?? params.txHash;
-      confirmation = 'pending';
-      reservationStatus = pending.status;
-      contractId = pending.contract_id;
-    } else {
-      const done = parseContract(submitBookingSuccessSchema, body, operation);
-      txHash = done.tx_hash;
-      confirmation = 'confirmed';
-      reservationStatus = done.status;
-      contractId = done.contract_id;
-    }
-
-    if (contractId !== params.contractId) {
-      throw new ApiContractError(
-        operation,
-        `contract_id ${contractId} does not match the signed deposit's ${params.contractId}`
-      );
-    }
-
-    const existing = this.bookingsById.get(params.bookingId);
-    if (existing && existing.status !== 'funded') {
-      existing.status = 'submitted';
-    }
-
-    return {
-      bookingId: params.bookingId,
-      contractId,
-      txHash,
-      status: 'submitted',
-      confirmation,
-      reservationStatus,
-      amountUsdc: params.amountUsdc,
-      next_step:
-        'The deposit is submitted. Call booking_status to read when SafeTrust marks the reservation funded.',
-    };
-  }
-
-  /**
-   * Paid x402/MPP call: verify provable property details
-   * (`/api/v1/agent-services/properties/:id/verification`).
-   */
-  public async verifyPropertyDetails(
-    params: VerifyPropertyDetailsParams
-  ): Promise<PropertyVerificationReport> {
-    const response = await this.payFetch(
-      `${this.baseUrl}/api/v1/agent-services/properties/${encodeURIComponent(params.propertyId)}/verification`,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-        },
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(
-        `verify_property_details failed (${response.status}): ${errText}`
-      );
-    }
-
-    const data = (await response.json()) as Record<string, unknown>;
-    const feePaidUsdc = getPaymentRecordForResponse(response)?.amountUsdc ?? 0;
-
-    return {
-      propertyId: String(data.property_id ?? params.propertyId),
-      listingActive: Boolean(data.listing_active),
-      hostHasVerifiedWallet: Boolean(data.host_has_verified_wallet),
-      openReportsCount: Number(data.open_reports_count ?? 0),
-      capacity:
-        data.capacity !== undefined && data.capacity !== null
-          ? Number(data.capacity)
-          : null,
-      bedrooms:
-        data.bedrooms !== undefined && data.bedrooms !== null
-          ? Number(data.bedrooms)
-          : null,
-      lastUpdatedAt:
-        typeof data.last_updated_at === 'string' ? data.last_updated_at : null,
-      checkedAt: String(data.checked_at ?? ''),
-      verificationScope: String(
-        data.verification_scope ?? 'database_records_only'
-      ),
-      feePaidUsdc,
-    };
-  }
-
-  /**
-   * Paid x402/MPP call: check booking conditions, fees, hold duration, and
-   * unfunded deposit policy (`/api/v1/agent-services/properties/:id/booking-conditions`).
-   */
-  public async checkBookingConditions(
-    params: CheckBookingConditionsParams
-  ): Promise<BookingConditionsReport> {
-    const qs = new URLSearchParams({
-      check_in: params.checkIn,
-      check_out: params.checkOut,
-      guests: String(params.guests),
-    });
-
-    const response = await this.payFetch(
-      `${this.baseUrl}/api/v1/agent-services/properties/${encodeURIComponent(params.propertyId)}/booking-conditions?${qs.toString()}`,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-        },
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(
-        `check_booking_conditions failed (${response.status}): ${errText}`
-      );
-    }
-
-    const data = (await response.json()) as Record<string, unknown>;
-    const feePaidUsdc = getPaymentRecordForResponse(response)?.amountUsdc ?? 0;
-    const rawFees = (data.fees ?? {}) as Record<string, unknown>;
-
-    return {
-      propertyId: String(data.property_id ?? params.propertyId),
-      available: Boolean(data.available),
-      nights: Number(data.nights ?? 0),
-      nightlyPrice: String(data.nightly_price ?? '0.00'),
-      total: String(data.total ?? '0.00'),
-      deposit: String(data.deposit ?? '0.00'),
-      remainingBalance: String(data.remaining_balance ?? data.total ?? '0.00'),
-      asset: 'USDC',
-      fees: {
-        holdFee: String(rawFees.hold_fee ?? '0.01'),
-        bookingFee: String(rawFees.booking_fee ?? '0.10'),
-        asset: 'USDC',
-        refundable: Boolean(rawFees.refundable ?? false),
-      },
-      holdDurationSeconds: Number(data.hold_duration_seconds ?? 600),
-      unfundedDepositPolicy: String(data.unfunded_deposit_policy ?? ''),
-      checkedAt: String(data.checked_at ?? ''),
-      feePaidUsdc,
-    };
-  }
-}
