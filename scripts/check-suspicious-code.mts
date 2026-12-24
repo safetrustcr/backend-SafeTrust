@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 const BIDI_REGEX = /[\u202A-\u202E\u2066-\u2069]/;
 const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/;
 
-const JS_TS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs']);
+const JS_TS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs', '.cts']);
 const STRICT_ZERO_WIDTH_EXTS = new Set(['.sql', '.sh', '.yaml', '.yml']);
 const LONG_LINE_SKIP_EXTS = new Set(['.md', '.svg', '.graphql']);
 
