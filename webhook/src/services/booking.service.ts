@@ -11,7 +11,11 @@ import { getQuoteForProperty, QuoteResult } from './quote'
 import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.service'
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
 import { postAgentBookingCreatedMessage } from './agent-event-message.service'
-import { claimApprovalForSubmit, releaseApprovalClaim } from './agent-approval.service'
+import {
+  claimApprovalForSubmit,
+  releaseApprovalClaim,
+  shouldReleaseApprovalClaim,
+} from './agent-approval.service'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -1164,11 +1168,22 @@ export async function submitAgentBooking(
   })
 
   if (!confirmationResult.success) {
-    // The claim is not spent on a submission that never landed: give the
-    // approval back while it is still inside its window, so a network blip does
-    // not cost the guest a second approval.
-    if (claimedApprovalId) {
+    // The claim is only given back when the submission definitively never
+    // reached the network (`xdr_issued` means it was rejected before the hash
+    // was persisted; `dead_letter` means it failed on-ledger and is terminal).
+    // `pending_confirmation` is still in flight and `ledger_confirmed` is queued
+    // for retry: releasing either would let a second /submit fund the deposit
+    // twice from one approval.
+    const definitive = shouldReleaseApprovalClaim(confirmationResult.stage)
+    if (claimedApprovalId && definitive) {
       await releaseApprovalClaim(claimedApprovalId)
+    }
+    if (claimedApprovalId && !definitive) {
+      logger.warn('agent.approval.claim_retained', {
+        approvalId: claimedApprovalId,
+        reservationId,
+        stage: confirmationResult.stage,
+      })
     }
     return {
       success: false,
