@@ -5,7 +5,7 @@ import {
   AGENT_SPENDING_LIMITS_ASSET_CODE,
   DEFAULT_AGENT_SPENDING_LIMITS,
 } from '../config/agent-spending-limits'
-import { ForbiddenError } from '../utils/errors'
+import { AppError, ForbiddenError } from '../utils/errors'
 import { findUserByUid } from '../repositories/user.repository'
 
 /**
@@ -33,12 +33,25 @@ const LIMITS_COLUMNS =
   'max_per_call::text AS max_per_call, session_budget::text AS session_budget, ' +
   'max_deposit::text AS max_deposit, asset_code, updated_at'
 
+const DECIMAL_AMOUNT_PATTERN = /^(?:\d+(?:\.\d*)?|\.\d+)$/
+
+function invalidSpendingLimit(): AppError {
+  return new AppError('Invalid agent spending limit amount', 500, {
+    code: 'invalid_spending_limit',
+  })
+}
+
 /**
  * Format a decimal string to exactly 7 fractional digits without a Number()
- * round-trip, so a large NUMERIC value keeps its exact digits.
+ * round-trip, so a large NUMERIC value keeps its exact digits. Reject malformed
+ * stored values here so they cannot reach BigInt parsing later.
  */
 function toSevenDecimals(value: string): string {
-  const [intPart, fracPart = ''] = value.trim().split('.')
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (!DECIMAL_AMOUNT_PATTERN.test(trimmed)) {
+    throw invalidSpendingLimit()
+  }
+  const [intPart, fracPart = ''] = trimmed.split('.')
   const int = intPart === '' ? '0' : intPart
   return `${int}.${`${fracPart}0000000`.slice(0, 7)}`
 }
@@ -131,9 +144,23 @@ export async function upsertAgentSpendingLimits(
   return toView(result.rows[0])
 }
 
-/** Round a decimal amount to its exact 7-decimal atomic (integer) value. */
+/**
+ * Round a decimal amount to its exact 7-decimal atomic (integer) value. Throws
+ * a controlled AppError for malformed values so BigInt never raises SyntaxError
+ * during request handling.
+ */
 function toAtomic(value: number | string): bigint {
-  const raw = typeof value === 'number' ? value.toFixed(7) : value.trim()
+  const raw =
+    typeof value === 'number'
+      ? Number.isFinite(value)
+        ? value.toFixed(7)
+        : ''
+      : typeof value === 'string'
+        ? value.trim()
+        : ''
+  if (!DECIMAL_AMOUNT_PATTERN.test(raw)) {
+    throw invalidSpendingLimit()
+  }
   const [intPart, fracPart = ''] = raw.split('.')
   const int = intPart === '' ? '0' : intPart
   return BigInt(`${int}${`${fracPart}0000000`.slice(0, 7)}`)

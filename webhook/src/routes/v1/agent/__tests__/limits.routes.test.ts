@@ -53,6 +53,10 @@ jest.mock('../../../../db/pool', () => ({
 
 import agentRouter from '../index'
 import { errorHandler } from '../../../../middleware/error-handler'
+import {
+  assertDepositWithinLimit,
+  exceedsUsdcLimit,
+} from '../../../../services/agent-spending-limits.service'
 
 const USER_CONTEXT = {
   uid: 'user-1',
@@ -225,6 +229,68 @@ describe('/api/v1/agent/limits', () => {
   it('requires a session', async () => {
     const res = await request(app(null)).get('/api/v1/agent/limits')
     expect(res.status).toBe(401)
+  })
+
+  it.each(['max_per_call', 'session_budget', 'max_deposit'] as const)(
+    'GET returns a controlled error when stored %s is malformed',
+    async (field) => {
+      stored.set('user-1', {
+        max_per_call: '0.005',
+        session_budget: '0.10',
+        max_deposit: '25',
+        asset_code: 'USDC',
+        updated_at: new Date('2026-12-01T12:00:00.000Z'),
+        [field]: 'not-a-number',
+      })
+
+      const res = await request(app(USER_CONTEXT)).get('/api/v1/agent/limits')
+
+      expect(res.status).toBe(500)
+      expect(res.body.success).toBe(false)
+      expect(res.body.code).toBe('invalid_spending_limit')
+      expect(res.body.error).toBe('Internal server error')
+    }
+  )
+
+  it.each(['not-a-number', '', '1e3', '-1', '0x10'])(
+    'rejects malformed stored limit %p with a controlled error',
+    (limit) => {
+      let thrown: unknown
+      try {
+        exceedsUsdcLimit('0.10', limit)
+      } catch (error) {
+        thrown = error
+      }
+
+      expect(thrown).toMatchObject({
+        name: 'AppError',
+        statusCode: 500,
+        code: 'invalid_spending_limit',
+      })
+      expect(thrown).not.toBeInstanceOf(SyntaxError)
+    }
+  )
+
+  it('still compares valid decimal strings exactly', () => {
+    expect(exceedsUsdcLimit('0.1000001', '0.1000000')).toBe(true)
+    expect(exceedsUsdcLimit('0.1000000', '0.1000000')).toBe(false)
+    expect(exceedsUsdcLimit(0.1, '0.1000000')).toBe(false)
+  })
+
+  it('rejects a malformed stored max_deposit with a controlled error', async () => {
+    stored.set('user-1', {
+      max_per_call: '0.005',
+      session_budget: '0.10',
+      max_deposit: 'not-a-number',
+      asset_code: 'USDC',
+      updated_at: new Date('2026-12-01T12:00:00.000Z'),
+    })
+
+    await expect(assertDepositWithinLimit('user-1', 10)).rejects.toMatchObject({
+      name: 'AppError',
+      statusCode: 500,
+      code: 'invalid_spending_limit',
+    })
   })
 
   it('resolves a reconciled Firebase UID to the canonical users.id for GET', async () => {
