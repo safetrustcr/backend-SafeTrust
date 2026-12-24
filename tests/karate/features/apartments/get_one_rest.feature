@@ -7,11 +7,12 @@ Background:
 # acting user from the x-test-uid header (see webhook/src/middleware/auth.js).
 * def validToken = karate.call('classpath:helpers/get-firebase-token.js')
 
-Scenario: returns 401 without token
+Scenario: Anonymous read requires payment when x402 is enabled
 Given url apiBase + '/api/apartments/00000000-0000-0000-0000-000000000000'
 When method get
-Then status 401
-And match response == { error: 'Unauthorized', message: 'Missing or malformed Authorization header' }
+Then status 402
+And match header payment-required == '#notnull'
+And match response == { error: 'Payment required' }
 
 Scenario: returns 404 when apartment does not exist
 Given url apiBase + '/api/apartments/00000000-0000-0000-0000-000000000000'

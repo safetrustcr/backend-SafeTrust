@@ -1,1 +1,6 @@
-[]
+- collection: frontend-safetrust-operations
+  scope:
+    global: true
+- collection: frontend-hotel_industry-operations
+  scope:
+    global: true

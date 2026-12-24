@@ -14,9 +14,14 @@ jest.mock('../../../../repositories/hold.repository', () => ({
 
 const mockSettleBookingFee = jest.fn()
 const mockFindSettledHoldFee = jest.fn()
+const mockPostAgentHoldPlacedMessage = jest.fn()
 jest.mock('../../../../services/x402-settlement.service', () => ({
   settleBookingFee: (...a: unknown[]) => mockSettleBookingFee(...a),
   findSettledHoldFee: (...a: unknown[]) => mockFindSettledHoldFee(...a),
+}))
+
+jest.mock('../../../../services/agent-event-message.service', () => ({
+  postAgentHoldPlacedMessage: (...a: unknown[]) => mockPostAgentHoldPlacedMessage(...a),
 }))
 
 import bookingsRouter from '../index'
@@ -54,11 +59,11 @@ function holdRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function app(uid: string | null) {
+function app(uid: string | null, actor?: 'user' | 'agent') {
   const a = express()
   a.use(express.json())
   a.use((req, _res, next) => {
-    if (uid) (req as any).context = { uid, tenantId: 'safetrust', roles: [] }
+    if (uid) (req as any).context = { uid, tenantId: 'safetrust', roles: [], actor }
     next()
   })
   a.use('/api/v1/bookings', bookingsRouter)
@@ -75,6 +80,7 @@ describe('v1 booking holds routes', () => {
       validateX402Payment: () => JSON.stringify({ is_valid: true, payer_address: 'GPAYER', amount_usdc: 0.01, network: 'stellar:testnet' }),
     })
     mockFindSettledHoldFee.mockResolvedValue(undefined)
+    mockPostAgentHoldPlacedMessage.mockResolvedValue(null)
   })
 
   it('answers 402 with a 0.01 USDC requirement when no payment is sent', async () => {
@@ -126,6 +132,34 @@ describe('v1 booking holds routes', () => {
       mockQuery.mock.invocationCallOrder[0]
     )
     expect(mockQuery.mock.calls[0][0]).toContain("status = 'active'")
+    expect(mockPostAgentHoldPlacedMessage).not.toHaveBeenCalled()
+  })
+
+  it('posts one hold message for an agent-created hold', async () => {
+    mockCreate.mockResolvedValue({
+      id: 'h1',
+      apartment_id: APT,
+      user_id: 'u1',
+      expires_at: LIVE_EXPIRY,
+      quote_deposit: '45',
+      asset_code: 'USDC',
+      price_total: '150.00',
+      created_via: 'agent',
+    })
+    mockSettleBookingFee.mockResolvedValue({ idempotencyKey: 'k', transactionHash: 'tx', reused: false })
+    mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+
+    const res = await request(app('u1', 'agent')).post('/api/v1/bookings/hold').set('payment-signature', 'abc').send(body)
+
+    expect(res.status).toBe(201)
+    expect(mockPostAgentHoldPlacedMessage).toHaveBeenCalledTimes(1)
+    expect(mockPostAgentHoldPlacedMessage).toHaveBeenCalledWith({
+      tenantId: 'safetrust',
+      apartmentId: APT,
+      guestId: 'u1',
+      createdVia: 'agent',
+      expiresAt: LIVE_EXPIRY,
+    })
   })
 
   it('keeps the legacy x-payment header working', async () => {
@@ -202,6 +236,26 @@ describe('v1 booking holds routes', () => {
     // The proof already paid for this hold: no second hold, no second charge.
     expect(mockCreate).not.toHaveBeenCalled()
     expect(mockSettleBookingFee).not.toHaveBeenCalled()
+  })
+
+  it('posts the hold message when a retry activates a pending_payment agent hold', async () => {
+    mockFindSettledHoldFee.mockResolvedValueOnce({ idempotencyKey: 'k', holdId: 'h1' })
+    mockQuery.mockResolvedValueOnce({ rows: [holdRow({ created_via: 'agent' })] })
+    mockQuery.mockResolvedValueOnce({ rowCount: 1, rows: [] }) // activation
+
+    const res = await request(app('u1', 'agent')).post('/api/v1/bookings/hold').set('x-payment', 'abc').send(body)
+
+    expect(res.status).toBe(201)
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(mockSettleBookingFee).not.toHaveBeenCalled()
+    expect(mockPostAgentHoldPlacedMessage).toHaveBeenCalledTimes(1)
+    expect(mockPostAgentHoldPlacedMessage).toHaveBeenCalledWith({
+      tenantId: 'safetrust',
+      apartmentId: APT,
+      guestId: 'u1',
+      createdVia: 'agent',
+      expiresAt: LIVE_EXPIRY,
+    })
   })
 
   it('matches the paid hold case-insensitively on property id', async () => {

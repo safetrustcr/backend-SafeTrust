@@ -3,6 +3,10 @@ import { publicRateLimit } from '../../../middleware/rate-limit'
 import { validate } from '../../../middleware/validate'
 import { x402UnlessAuthenticated } from '../../../middleware/x402-unless-authenticated'
 import {
+  PROPERTY_AVAILABILITY_ROUTE,
+  PROPERTY_SEARCH_ROUTE,
+} from '../../../config/x402-discovery'
+import {
   propertyAvailabilityParamsSchema,
   propertyAvailabilityQuerySchema,
   propertySearchQuerySchema,
@@ -21,7 +25,7 @@ router.get(
   validate(propertySearchQuerySchema, 'query'),
   x402UnlessAuthenticated(
     PROPERTY_SEARCH_PRICE_USDC,
-    'GET /search'
+    PROPERTY_SEARCH_ROUTE
   ),
   searchProperties
 )
@@ -31,7 +35,7 @@ router.get(
   validate(propertyAvailabilityQuerySchema, 'query'),
   x402UnlessAuthenticated(
     PROPERTY_SEARCH_PRICE_USDC,
-    'GET /:id/availability'
+    PROPERTY_AVAILABILITY_ROUTE
   ),
   getPropertyAvailability
 )
