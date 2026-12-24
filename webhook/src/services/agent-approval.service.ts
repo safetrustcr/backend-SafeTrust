@@ -99,10 +99,48 @@ export interface DecideApprovalParams {
   ip?: string | null
 }
 
+/** NUMERIC(20,7) carries seven decimals; keep arithmetic in those units. */
+const AMOUNT_DECIMALS = 7
+const AMOUNT_FACTOR = 10n ** BigInt(AMOUNT_DECIMALS)
+
+/**
+ * Read a NUMERIC(20,7) value as integer units of 10^-7. Decimal strings from
+ * the driver are parsed digit by digit: going through `Number` would round a
+ * value the guest is about to approve, and the contract settles the exact units.
+ */
+function parseApprovalUnits(value: string | number | null | undefined): bigint {
+  if (value === null || value === undefined || value === '') return 0n
+  const text = String(value).trim()
+  if (!/^-?\d+(\.\d+)?$/.test(text)) return 0n
+  const negative = text.startsWith('-')
+  const unsigned = negative ? text.slice(1) : text
+  const [whole, fraction = ''] = unsigned.split('.')
+  const units = BigInt(whole || '0') * AMOUNT_FACTOR + BigInt(fraction.padEnd(AMOUNT_DECIMALS, '0').slice(0, AMOUNT_DECIMALS))
+  return negative ? -units : units
+}
+
+/** Render integer 10^-7 units as the 7-decimal string the contract expects. */
+function formatApprovalUnits(units: bigint): string {
+  const negative = units < 0n
+  const abs = negative ? -units : units
+  const whole = abs / AMOUNT_FACTOR
+  const fraction = (abs % AMOUNT_FACTOR).toString().padStart(AMOUNT_DECIMALS, '0')
+  return `${negative ? '-' : ''}${whole}.${fraction}`
+}
+
+/**
+ * A claimed approval is handed back only when the submission definitively never
+ * reached the network. `pending_confirmation` is still in flight and
+ * `ledger_confirmed` is queued for retry; releasing either would let a second
+ * /submit spend the same approval twice.
+ */
+export function shouldReleaseApprovalClaim(stage: string | undefined | null): boolean {
+  return stage === 'xdr_issued' || stage === 'dead_letter'
+}
+
 /** Amounts are NUMERIC(20,7) in the database and decimal strings on the wire. */
 export function formatApprovalAmount(value: string | number | null | undefined): string {
-  const parsed = Number(value ?? 0)
-  return Number.isFinite(parsed) ? parsed.toFixed(7) : '0.0000000'
+  return formatApprovalUnits(parseApprovalUnits(value))
 }
 
 function toIsoString(value: Date | string): string {
@@ -250,12 +288,16 @@ export async function createApprovalRequest(
       total_amount: string
       asset_code: string | null
       status: string
-      warranty_deposit: string | null
+      booked_deposit: string | null
     }>(
+      // The deposit is the amount already booked into the reservation's escrow,
+      // fixed when the escrow was deployed. apartments.warranty_deposit is
+      // editable by the host after booking, so approving it would let the two
+      // numbers drift apart before the agent submits.
       `SELECT r.id, r.guest_id, r.apartment_id, r.total_amount, r.asset_code, r.status,
-              p.warranty_deposit
+              e.amount::text AS booked_deposit
          FROM safetrust.reservations r
-         JOIN safetrust.apartments p ON p.id = r.apartment_id
+         LEFT JOIN safetrust.trustless_work_escrows e ON e.id = r.escrow_id
         WHERE r.id = $1 AND r.tenant_id = $2
         FOR UPDATE OF r`,
       [reservationId, tenantId]
@@ -286,8 +328,8 @@ export async function createApprovalRequest(
       [reservationId]
     )
 
-    const liveRes = await client.query<{ id: string }>(
-      `SELECT id FROM safetrust.agent_approval_requests
+    const liveRes = await client.query<{ id: string; status: string }>(
+      `SELECT id, status FROM safetrust.agent_approval_requests
         WHERE reservation_id = $1
           AND status IN ('pending', 'approved')
         LIMIT 1`,
@@ -297,36 +339,78 @@ export async function createApprovalRequest(
       return { id: liveRes.rows[0].id, created: false }
     }
 
-    const total = Number(reservation.total_amount)
-    const deposit = Number(reservation.warranty_deposit ?? 0)
-    if (!Number.isFinite(total) || total < 0) {
+    // A `used` request inside its window is a submission in flight, not history:
+    // its claim can still be given back, and the one-live-per-reservation index
+    // has no room for a second row until that claim settles.
+    const inFlightRes = await client.query<{ id: string }>(
+      `SELECT id FROM safetrust.agent_approval_requests
+        WHERE reservation_id = $1
+          AND status = 'used'
+          AND expires_at > NOW()
+        LIMIT 1`,
+      [reservationId]
+    )
+    if (inFlightRes.rows[0]) {
+      throw new ConflictError('An approval for this reservation is already funded', {
+        code: 'approval_in_flight',
+        details: { approval_id: inFlightRes.rows[0].id, approval_status: 'used' },
+      })
+    }
+
+    if (!reservation.booked_deposit) {
+      throw new ConflictError('This reservation has no booked deposit to approve', {
+        code: 'deposit_not_booked',
+      })
+    }
+
+    const totalUnits = parseApprovalUnits(reservation.total_amount)
+    const depositUnits = parseApprovalUnits(reservation.booked_deposit)
+    if (totalUnits < 0n) {
       throw new ValidationError('Reservation total is not a valid amount')
     }
-    if (!Number.isFinite(deposit) || deposit < 0) {
-      throw new ValidationError('Apartment warranty deposit is not a valid amount')
+    if (depositUnits < 0n) {
+      throw new ValidationError('Booked deposit is not a valid amount')
     }
-    const remaining = Math.max(0, total - deposit)
+    const remainingUnits = totalUnits > depositUnits ? totalUnits - depositUnits : 0n
 
     const inserted = await client.query<{ id: string }>(
+      // A concurrent request for the same reservation loses the race on the
+      // one-live index instead of surfacing a unique violation to the agent.
       `INSERT INTO safetrust.agent_approval_requests
          (tenant_id, user_id, reservation_id, agent_wallet,
           deposit_amount, remaining_amount, total_amount, asset_code,
           status, expires_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', NOW() + ($9::bigint * interval '1 millisecond'))
+       ON CONFLICT DO NOTHING
        RETURNING id`,
       [
         tenantId,
         userId,
         reservationId,
         agentWallet ?? null,
-        deposit.toFixed(7),
-        remaining.toFixed(7),
-        total.toFixed(7),
+        formatApprovalUnits(depositUnits),
+        formatApprovalUnits(remainingUnits),
+        formatApprovalUnits(totalUnits),
         reservation.asset_code ?? 'USDC',
         APPROVAL_TTL_MS,
       ]
     )
-    return { id: inserted.rows[0].id, created: true }
+    if (inserted.rows[0]) {
+      return { id: inserted.rows[0].id, created: true }
+    }
+    const racedRes = await client.query<{ id: string }>(
+      `SELECT id FROM safetrust.agent_approval_requests
+        WHERE reservation_id = $1
+          AND status IN ('pending', 'approved')
+        LIMIT 1`,
+      [reservationId]
+    )
+    if (!racedRes.rows[0]) {
+      throw new ConflictError('Could not create the approval request', {
+        code: 'approval_conflict',
+      })
+    }
+    return { id: racedRes.rows[0].id, created: false }
   })
 
   const row = await loadDetail(
@@ -353,22 +437,22 @@ export async function createApprovalRequest(
 }
 
 /**
- * Read one request. An agent session sees only its own reservation's requests
- * (ownership was already enforced when it created the request); a user session
- * sees only its own.
+ * Read one request. Both session kinds are scoped to the guest who owns it: an
+ * agent session presents that guest's token, so reading a request that belongs
+ * to someone else must fail whether it asks as a user or as an agent. The list
+ * path already filters by user_id for both actors.
  */
 export async function getApprovalRequest(params: {
   approvalId: string
   userId: string
   tenantId: string
-  actor: 'user' | 'agent'
 }): Promise<ApprovalView> {
   await expireApprovalRequests({ tenantId: params.tenantId })
   const row = await loadDetail('a.id = $1 AND a.tenant_id = $2', [params.approvalId, params.tenantId])
   if (!row) {
     throw new NotFoundError('Approval request not found')
   }
-  if (params.actor === 'user' && row.user_id !== params.userId) {
+  if (row.user_id !== params.userId) {
     throw new ForbiddenError('Not your approval request')
   }
   return toApprovalView(row)
