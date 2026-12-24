@@ -316,7 +316,7 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
   throw new Error(`contract test database has no fake for: ${sql.slice(0, 160)}`);
 }
 
-jest.mock('../../../webhook/src/db/pool', () => {
+jest.mock('../../../../webhook/src/db/pool', () => {
   const query = (sql: string, params?: any[]) => mockQuery(sql, params);
   const client = { query, release: () => undefined };
   return {
@@ -337,7 +337,7 @@ jest.mock('../../../webhook/src/db/pool', () => {
 // Firebase is an external service: each test token stands for one user.
 jest.mock(
   require.resolve('firebase-admin/auth', {
-    paths: [require('node:path').resolve(__dirname, '../../../webhook')],
+    paths: [require('node:path').resolve(__dirname, '../../../../webhook')],
   }),
   () => ({
     getAuth: () => ({
@@ -351,17 +351,17 @@ jest.mock(
 );
 
 const mockStellarSubmission = jest.fn();
-const CONFIRMATION_SERVICE = '../../../webhook/src/services/confirmation.service';
-jest.mock('../../../webhook/src/services/confirmation.service', () => ({
-  ...jest.requireActual('../../../webhook/src/services/confirmation.service'),
+const CONFIRMATION_SERVICE = '../../../../webhook/src/services/confirmation.service';
+jest.mock('../../../../webhook/src/services/confirmation.service', () => ({
+  ...jest.requireActual('../../../../webhook/src/services/confirmation.service'),
   processHelperSubmission: (params: unknown) => mockStellarSubmission(params),
 }));
 
 // ── Test wiring ───────────────────────────────────────────────────────────────
 
 /** Real modules, loaded after the mocks above (paths kept out of type-checking). */
-const WEBHOOK_APP = '../../../webhook/src/app';
-const WEBHOOK_X402 = '../../../webhook/src/middleware/x402-payment.middleware';
+const WEBHOOK_APP = '../../../../webhook/src/app';
+const WEBHOOK_X402 = '../../../../webhook/src/middleware/x402-payment.middleware';
 
 let server: Server;
 let baseUrl = '';
