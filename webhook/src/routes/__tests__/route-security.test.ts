@@ -116,6 +116,7 @@ const routes: RouteCase[] = [
   { method: 'GET', path: '/api/escrow-claims/escrow-id' },
   { method: 'POST', path: '/api/v1/bookings/hold', roles: ['guest'] },
   { method: 'DELETE', path: '/api/v1/bookings/hold/hold-id', roles: ['guest'] },
+  { method: 'GET', path: '/api/v1/agent/activity' },
   { method: 'GET', path: '/api/v1/payments/settlements/' + 'a'.repeat(64), roles: ['guest'] },
 ]
 
@@ -336,7 +337,12 @@ describe('public and internal route boundary', () => {
     )]
       .filter((match) => match.index! < authBoundary)
       .map((match) => match[3])
-    expect(preAuthMounts).toEqual(['v1PropertiesRoute', 'v1AgentServicesRoute'])
+    expect(preAuthMounts).toEqual([
+      'mppInternalRoute',
+      'v1PropertiesRoute',
+      'v1AgentServicesRoute',
+      'publicRateLimit',
+    ])
     expect(routesIndex.indexOf('router.use(confirmTransactionRoute)')).toBeGreaterThan(authBoundary)
 
     const directRouterRoutes = [...routesIndex.matchAll(
