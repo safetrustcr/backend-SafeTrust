@@ -20,6 +20,7 @@ import {
   expireApprovalRequests,
   formatApprovalAmount,
   formatApprovalLocation,
+  shouldReleaseApprovalClaim,
   claimApprovalForSubmit,
   releaseApprovalClaim,
   toApprovalView,
@@ -61,7 +62,10 @@ describe('formatApprovalAmount', () => {
     expect(formatApprovalAmount('45')).toBe('45.0000000')
     expect(formatApprovalAmount('45.5')).toBe('45.5000000')
     expect(formatApprovalAmount(150)).toBe('150.0000000')
-    expect(formatApprovalAmount('0.1234567891')).toBe('0.1234568')
+    // Digit-exact, not float-rounded: the contract settles these units, so the
+    // guest never sees one amount and signs another.
+    expect(formatApprovalAmount('0.1234567891')).toBe('0.1234567')
+    expect(formatApprovalAmount('9007199254740993.0000001')).toBe('9007199254740993.0000001')
   })
 
   it('never renders NaN or a negative zero for a missing amount', () => {
@@ -194,6 +198,20 @@ describe('claimApprovalForSubmit', () => {
     }).catch((e) => e)
 
     expect(error.details.approval_status).toBe('used')
+  })
+})
+
+describe('shouldReleaseApprovalClaim', () => {
+  it('gives the approval back only when the submission definitively failed', () => {
+    expect(shouldReleaseApprovalClaim('xdr_issued')).toBe(true)
+    expect(shouldReleaseApprovalClaim('dead_letter')).toBe(true)
+  })
+
+  it('keeps the claim while the submission is in flight or still retrying', () => {
+    // Releasing here would let a second /submit fund the same deposit twice.
+    expect(shouldReleaseApprovalClaim('pending_confirmation')).toBe(false)
+    expect(shouldReleaseApprovalClaim('ledger_confirmed')).toBe(false)
+    expect(shouldReleaseApprovalClaim(undefined)).toBe(false)
   })
 })
 
