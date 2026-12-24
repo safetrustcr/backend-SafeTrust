@@ -36,7 +36,8 @@ interface ReservationRow {
   total_amount: string
   asset_code: string
   status: string
-  warranty_deposit: string
+  /** Amount already booked into the reservation's escrow. */
+  booked_deposit: string | null
 }
 
 interface ApartmentRow {
@@ -106,7 +107,7 @@ function createFakeDb() {
                 total_amount: found.total_amount,
                 asset_code: found.asset_code,
                 status: found.status,
-                warranty_deposit: found.warranty_deposit,
+                booked_deposit: found.booked_deposit,
               },
             ]
           : [],
@@ -165,7 +166,7 @@ function createFakeDb() {
     }
 
     // approvalRequiredDetails: the newest request for the reservation.
-    if (sql.includes('select id, status')) {
+    if (sql.includes('select id, status') && sql.includes('order by created_at desc')) {
       const rows = state.approvals
         .filter((a) => a.reservation_id === params[0] && a.tenant_id === params[1])
         .sort((a, b) => b.created_at.getTime() - a.created_at.getTime())
@@ -173,9 +174,23 @@ function createFakeDb() {
     }
 
     // createApprovalRequest: an already-live request for this reservation.
-    if (sql.includes('select id from safetrust.agent_approval_requests')) {
+    if (sql.includes('select id, status')) {
       const row = state.approvals.find(
         (a) => a.reservation_id === params[0] && isLive(a)
+      )
+      return {
+        rows: row ? [{ id: row.id, status: row.status }] : [],
+        rowCount: row ? 1 : 0,
+      }
+    }
+
+    // createApprovalRequest: a funded request still inside its window.
+    if (sql.includes("status = 'used'")) {
+      const row = state.approvals.find(
+        (a) =>
+          a.reservation_id === params[0] &&
+          a.status === 'used' &&
+          a.expires_at.getTime() > Date.now()
       )
       return { rows: row ? [{ id: row.id }] : [], rowCount: row ? 1 : 0 }
     }
@@ -291,7 +306,7 @@ function seedReservation(overrides: Partial<ReservationRow> = {}) {
     total_amount: '150.0000000',
     asset_code: 'USDC',
     status: 'confirmed',
-    warranty_deposit: '45.0000000',
+    booked_deposit: '45.0000000',
     ...overrides,
   })
 }
@@ -322,6 +337,23 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
   }
 
   describe('POST / - an agent asks the guest', () => {
+    it('keeps a large total exact in the snapshot it stores and shows', async () => {
+      // Regression: Number(...).toFixed(7) turned 10099999998.9900000 into
+      // 10099999998.9899998. The quote allows totals this size, and the guest
+      // approves exactly what is persisted, so the strings must not move.
+      db.state.reservations.length = 0
+      seedReservation({ total_amount: '10099999998.9900000', booked_deposit: '45.0000000' })
+
+      const res = await createRequest()
+
+      expect(res.status).toBe(201)
+      expect(res.body.total).toBe('10099999998.9900000')
+      expect(res.body.deposit).toBe('45.0000000')
+      expect(res.body.remaining).toBe('10099999953.9900000')
+      expect(db.state.approvals[0]?.total_amount).toBe('10099999998.9900000')
+      expect(db.state.approvals[0]?.remaining_amount).toBe('10099999953.9900000')
+    })
+
     it('creates the request from the reservation amounts, never from the body', async () => {
       const res = await request(app(agent))
         .post('/api/v1/agent/approvals')
