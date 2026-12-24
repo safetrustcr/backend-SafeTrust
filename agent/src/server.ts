@@ -1074,7 +1074,65 @@ export function createBookingAgentServer(
     }
   );
 
-  // ── 10. request_deposit_approval (FREE session, issue #943) ─────────────────
+  // ── 10. verify_property_details (PAID x402/MPP) ────────────────────────────
+  registerTool(
+    'verify_property_details',
+    {
+      title: 'Verify Property Details',
+      description:
+        'Paid service (0.005 USDC) returning provable listing facts: active status, verified host wallet, open report count, capacity, bedrooms, and last update time.',
+      inputSchema: {
+        property_id: z.string().min(1).describe('Property ID (UUID)'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await api.verifyPropertyDetails({
+          propertyId: args.property_id,
+        });
+        return toolOk({
+          billing: `${result.feePaidUsdc.toFixed(3)} USDC ${api.getPaymentProtocol()}`,
+          ...result,
+        });
+      } catch (err) {
+        return formatToolError(err, secretKey);
+      }
+    }
+  );
+
+  // ── 11. check_booking_conditions (PAID x402/MPP) ──────────────────────────
+  registerTool(
+    'check_booking_conditions',
+    {
+      title: 'Check Booking Conditions',
+      description:
+        'Paid service (0.005 USDC) returning availability, stay total, deposit, remaining balance, non-refundable hold/booking fees, hold duration, and unfunded deposit policy.',
+      inputSchema: {
+        property_id: z.string().min(1).describe('Property ID (UUID)'),
+        check_in: z.string().min(1).describe('Check-in date (YYYY-MM-DD)'),
+        check_out: z.string().min(1).describe('Check-out date (YYYY-MM-DD)'),
+        guests: z.number().int().positive().describe('Number of guests'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await api.checkBookingConditions({
+          propertyId: args.property_id,
+          checkIn: args.check_in,
+          checkOut: args.check_out,
+          guests: args.guests,
+        });
+        return toolOk({
+          billing: `${result.feePaidUsdc.toFixed(3)} USDC ${api.getPaymentProtocol()}`,
+          ...result,
+        });
+      } catch (err) {
+        return formatToolError(err, secretKey);
+      }
+    }
+  );
+
+  // ── 12. request_deposit_approval (FREE session, issue #943) ─────────────────
   registerTool(
     'request_deposit_approval',
     {
@@ -1114,7 +1172,7 @@ export function createBookingAgentServer(
     }
   );
 
-  // ── 11. get_deposit_approval (FREE session, issue #943) ─────────────────────
+  // ── 13. get_deposit_approval (FREE session, issue #943) ─────────────────────
   registerTool(
     'get_deposit_approval',
     {
