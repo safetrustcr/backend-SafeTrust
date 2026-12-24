@@ -208,6 +208,20 @@ describe('/api/v1/agent/limits', () => {
     expect(res.body.fields).toHaveProperty('max_deposit')
   })
 
+  it.each([
+    ['max_deposit', { max_per_call: '0.005', session_budget: '0.010', max_deposit: 'abc' }],
+    ['max_per_call', { max_per_call: 'abc', session_budget: '0.010', max_deposit: '25.00' }],
+  ])('PUT returns 400 for malformed %s instead of throwing', async (field, body) => {
+    const res = await request(app(USER_CONTEXT))
+      .put('/api/v1/agent/limits')
+      .send(body)
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('validation_failed')
+    expect(res.body.fields).toHaveProperty(field)
+    expect(stored.size).toBe(0)
+  })
+
   it('requires a session', async () => {
     const res = await request(app(null)).get('/api/v1/agent/limits')
     expect(res.status).toBe(401)

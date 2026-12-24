@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from 'express'
+import { Request, Response, NextFunction, RequestHandler } from 'express'
 import type {
   PaymentPayload,
   PaymentRequirements,
@@ -280,6 +280,30 @@ export function requireX402Enabled(
     return
   }
   next()
+}
+
+/**
+ * Enforce the agent per-call limit before an x402 challenge is advertised.
+ * User sessions and anonymous callers pass through unchanged. Used by paid
+ * routes that sit outside the `/api` auth boundary and run their own payment
+ * gate instead of `requireX402Payment`.
+ */
+export function requireAgentPerCallLimit(amountUsdc: number): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.context?.actor !== 'agent') {
+      next()
+      return
+    }
+    void getAgentSpendingLimits(req.context.uid)
+      .then((limits) => {
+        if (exceedsUsdcLimit(amountUsdc, limits.max_per_call)) {
+          res.status(403).json({ error: 'limit_exceeded', limit: 'max_per_call' })
+          return
+        }
+        next()
+      })
+      .catch(next)
+  }
 }
 
 export const requireX402Payment =

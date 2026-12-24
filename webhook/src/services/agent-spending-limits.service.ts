@@ -145,11 +145,11 @@ export function exceedsUsdcLimit(amount: number | string, limit: string): boolea
 }
 
 /**
- * Enforce `max_deposit` before an agent files a deposit-approval request
- * (#943). Refuses with `403 { code: "limit_exceeded", limit: "max_deposit" }`
- * when the deposit exceeds the caller's stored limit; user sessions are never
- * limited. The approval-creation route calls this with the reservation's
- * deposit before inserting the request.
+ * Enforce `max_deposit` for an agent session. Booking creation calls this
+ * before charging the fee or issuing funding XDR; the deposit-approval route
+ * (#943) must also call it before inserting an approval request. Refuses with
+ * `403 { code: "limit_exceeded", limit: "max_deposit" }` when the deposit
+ * exceeds the caller's stored limit; user sessions are never limited.
  */
 export async function assertDepositWithinLimit(
   userId: string,

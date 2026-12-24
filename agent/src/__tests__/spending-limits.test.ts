@@ -78,6 +78,28 @@ describe('agent server spending limits (#944)', () => {
       expect(effective.maxDepositAtomic).toBe('100000000000000001');
     });
 
+    it('keeps exact fee caps in the returned config when the server value wins', () => {
+      const envConfig = loadSpendingConfigFromEnv({
+        AGENT_MAX_FEE_PER_CALL: '10000000000000',
+        AGENT_FEE_BUDGET: '10000000000000',
+      });
+      const { logger } = captureLogger();
+
+      const effective = applyServerSpendingLimits(
+        envConfig,
+        limitsBody({
+          maxPerCall: '9999999999999.9999999',
+          sessionBudget: '9999999999999.9999999',
+        }),
+        logger
+      );
+
+      // Number() would round both server caps to 10000000000000; the exact
+      // 7-decimal atoms must still follow the server values.
+      expect(effective.maxFeePerCallAtomic).toBe('99999999999999999999');
+      expect(effective.feeBudgetAtomic).toBe('99999999999999999999');
+    });
+
     it('keeps the env value when the server value is not lower', () => {
       const envConfig = loadSpendingConfigFromEnv({});
       const { logger, info } = captureLogger();

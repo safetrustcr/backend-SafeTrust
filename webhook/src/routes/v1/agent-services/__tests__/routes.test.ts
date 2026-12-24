@@ -15,8 +15,30 @@ jest.mock('../../../../repositories/property.repository', () => ({
   findPropertyAvailability: jest.fn(),
 }))
 
+jest.mock('../../../../middleware/auth.middleware', () => ({
+  optionalAuthMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
+}))
+
+const mockGetAgentSpendingLimits = jest.fn()
+jest.mock('../../../../services/agent-spending-limits.service', () => ({
+  getAgentSpendingLimits: (...args: unknown[]) => mockGetAgentSpendingLimits(...args),
+  exceedsUsdcLimit: (amount: number | string, limit: string) => Number(amount) > Number(limit),
+}))
+
 const PROPERTY_ID = '11111111-1111-4111-8111-111111111111'
 const QUERY = 'check_in=2099-12-15&check_out=2099-12-20&guests=2'
+const AGENT_CONTEXT = {
+  uid: 'agent-user',
+  tenantId: 'safetrust',
+  roles: ['guest'],
+  actor: 'agent' as const,
+}
+const USER_CONTEXT = {
+  uid: 'guest-user',
+  tenantId: 'safetrust',
+  roles: ['guest'],
+  actor: 'user' as const,
+}
 
 const originalEnv = {
   enabled: process.env.X402_ENABLED,
@@ -24,8 +46,12 @@ const originalEnv = {
   payTo: process.env.SAFETRUST_PLATFORM_WALLET,
 }
 
-function createApp() {
+function createApp(context?: Record<string, unknown> | null) {
   const app = express()
+  app.use((req, _res, next) => {
+    if (context) (req as any).context = context
+    next()
+  })
   app.use('/api/v1/agent-services', agentServicesRouter)
   app.use(errorHandler)
   return app
@@ -39,6 +65,13 @@ describe('agent-services routes', () => {
     process.env.SAFETRUST_PLATFORM_WALLET =
       'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ'
     ;(findPropertyExists as jest.Mock).mockResolvedValue(true)
+    mockGetAgentSpendingLimits.mockResolvedValue({
+      max_per_call: '0.1000000',
+      session_budget: '0.1500000',
+      max_deposit: '200.0000000',
+      currency: 'USDC',
+      updated_at: null,
+    })
   })
 
   afterEach(() => {
@@ -105,6 +138,55 @@ describe('agent-services routes', () => {
     expect(challenge.accepts[0].amount).toBe('50000')
     expect(findPropertyVerification).not.toHaveBeenCalled()
     expect(findPropertyAvailability).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['verification', `/api/v1/agent-services/properties/${PROPERTY_ID}/verification`],
+    ['booking-conditions', `/api/v1/agent-services/properties/${PROPERTY_ID}/booking-conditions?${QUERY}`],
+  ])('refuses an agent call above max_per_call on %s with 403 before the challenge', async (_label, path) => {
+    mockGetAgentSpendingLimits.mockResolvedValue({
+      max_per_call: '0.0010000',
+      session_budget: '0.1500000',
+      max_deposit: '200.0000000',
+      currency: 'USDC',
+      updated_at: null,
+    })
+
+    const res = await request(createApp(AGENT_CONTEXT)).get(path)
+
+    expect(res.status).toBe(403)
+    expect(res.body).toEqual({ error: 'limit_exceeded', limit: 'max_per_call' })
+    expect(res.headers['payment-required']).toBeUndefined()
+    expect(findPropertyVerification).not.toHaveBeenCalled()
+    expect(findPropertyAvailability).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['verification', `/api/v1/agent-services/properties/${PROPERTY_ID}/verification`],
+    ['booking-conditions', `/api/v1/agent-services/properties/${PROPERTY_ID}/booking-conditions?${QUERY}`],
+  ])('lets an agent call within max_per_call reach the 402 challenge on %s', async (_label, path) => {
+    const res = await request(createApp(AGENT_CONTEXT)).get(path)
+
+    expect(res.status).toBe(402)
+    expect(res.headers['payment-required']).toBeDefined()
+    expect(mockGetAgentSpendingLimits).toHaveBeenCalledWith('agent-user')
+  })
+
+  it('keeps user sessions exempt from the agent per-call limit', async () => {
+    mockGetAgentSpendingLimits.mockResolvedValue({
+      max_per_call: '0.0010000',
+      session_budget: '0.1500000',
+      max_deposit: '200.0000000',
+      currency: 'USDC',
+      updated_at: null,
+    })
+
+    const res = await request(createApp(USER_CONTEXT)).get(
+      `/api/v1/agent-services/properties/${PROPERTY_ID}/verification`
+    )
+
+    expect(res.status).toBe(402)
+    expect(mockGetAgentSpendingLimits).not.toHaveBeenCalled()
   })
 
   it('returns verification payload when paid', async () => {

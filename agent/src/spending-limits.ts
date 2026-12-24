@@ -35,10 +35,10 @@ const stderrLogger: SpendingLimitLogger = {
 
 interface PickedLimit {
   value: number;
-  /** Where the winning value came from, so the deposit cap stays exact. */
+  /** Where the winning value came from. */
   source: 'env' | 'server';
-  /** Raw decimal text of the winning value. */
-  text: string;
+  /** Exact 7-decimal atomic value of the winning limit. */
+  atomic: bigint;
 }
 
 /** Parse a positive decimal cap into its exact 7-decimal atomic bigint. */
@@ -75,13 +75,13 @@ function pickLower(
       logger.info(
         `${name}: using server limit ${serverText} USDC (lower than env ${envValue})`
       );
-      return { value: serverValue, source: 'server', text: serverText };
+      return { value: serverValue, source: 'server', atomic: serverAtomic };
     }
   }
   logger.info(
     `${name}: using env limit ${envValue} USDC (server ${serverText} is not lower)`
   );
-  return { value: envValue, source: 'env', text: String(envValue) };
+  return { value: envValue, source: 'env', atomic: envAtomic };
 }
 
 /**
@@ -100,20 +100,28 @@ export function applyServerSpendingLimits(
   limits: ServerAgentSpendingLimits,
   logger: SpendingLimitLogger = stderrLogger
 ): AgentSpendingConfig {
+  const envPerCallAtomic = BigInt(
+    envConfig.maxFeePerCallAtomic ??
+      decimalCapToMaxAtomic(envConfig.maxFeePerCallUsdc).toString()
+  );
+  const envBudgetAtomic = BigInt(
+    envConfig.feeBudgetAtomic ??
+      decimalCapToMaxAtomic(envConfig.feeBudgetUsdc).toString()
+  );
   const envDepositAtomic = BigInt(
     envConfig.maxDepositAtomic ??
       decimalCapToMaxAtomic(envConfig.maxDepositUsdc).toString()
   );
   const perCall = pickLower(
     envConfig.maxFeePerCallUsdc,
-    decimalCapToMaxAtomic(envConfig.maxFeePerCallUsdc),
+    envPerCallAtomic,
     limits.max_per_call,
     'AGENT_MAX_FEE_PER_CALL',
     logger
   );
   const budget = pickLower(
     envConfig.feeBudgetUsdc,
-    decimalCapToMaxAtomic(envConfig.feeBudgetUsdc),
+    envBudgetAtomic,
     limits.session_budget,
     'AGENT_FEE_BUDGET',
     logger
@@ -131,13 +139,12 @@ export function applyServerSpendingLimits(
     maxFeePerCallUsdc: perCall.value,
     feeBudgetUsdc: budget.value,
     maxDepositUsdc: deposit.value,
-    // Keep the exact 7-decimal stroop cap in step with the chosen deposit
-    // limit: parse the server decimal text directly (no Number round-trip),
-    // and reuse the env-parsed value when the env limit wins.
-    maxDepositAtomic:
-      deposit.source === 'server'
-        ? decimalCapToMaxAtomic(deposit.text).toString()
-        : envConfig.maxDepositAtomic,
+    // Keep the exact 7-decimal stroop caps in step with the chosen limits:
+    // the atomic comparison already keeps the winning value exact, so a large
+    // server cap is not rounded back up through Number().
+    maxFeePerCallAtomic: perCall.atomic.toString(),
+    feeBudgetAtomic: budget.atomic.toString(),
+    maxDepositAtomic: deposit.atomic.toString(),
   };
 }
 

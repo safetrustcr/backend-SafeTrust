@@ -11,6 +11,7 @@ import { getQuoteForProperty, QuoteResult } from './quote'
 import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.service'
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
 import { postAgentBookingCreatedMessage } from './agent-event-message.service'
+import { assertDepositWithinLimit } from './agent-spending-limits.service'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -730,6 +731,12 @@ export async function createAgentBooking(
     // Recompute quote strictly on the server (never trusting client amounts)
     const quote = await getQuoteForProperty(propertyId, checkIn, checkOut, guests)
 
+    // Agent sessions must not settle a fee or receive funding XDR for a
+    // deposit above their stored max_deposit. User sessions are never limited.
+    if (createdVia === 'agent') {
+      await assertDepositWithinLimit(userId, quote.deposit)
+    }
+
     // The hold is active and unexpired: re-check that the dates are still
     // bookable, then settle the fee. The converted-hold path above returned
     // already, so an idempotent retry never reaches this settlement.
@@ -845,13 +852,13 @@ export async function createAgentBooking(
       wallets,
     })
 
-    const createdVia = hold.created_via ?? 'web'
-    if (createdVia === 'agent') {
+    const holdCreatedVia = hold.created_via ?? 'web'
+    if (holdCreatedVia === 'agent') {
       await postAgentBookingCreatedMessage({
         tenantId,
         apartmentId: propertyId,
         guestId: userId,
-        createdVia,
+        createdVia: holdCreatedVia,
         checkIn,
         checkOut,
         dedupeKey: reservationId,
@@ -894,6 +901,12 @@ export async function createAgentBooking(
       deposit: quote.deposit,
       asset: quote.asset,
     })
+  }
+
+  // Agent sessions must not settle a fee or receive funding XDR for a deposit
+  // above their stored max_deposit. User sessions are never limited.
+  if (createdVia === 'agent') {
+    await assertDepositWithinLimit(userId, quote.deposit)
   }
 
   // Reject unavailable properties and overlapping dates before charging, so

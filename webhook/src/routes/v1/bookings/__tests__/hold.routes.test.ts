@@ -36,6 +36,7 @@ jest.mock('../../../../services/agent-spending-limits.service', () => ({
     updated_at: null,
   }),
   exceedsUsdcLimit: (amount: number | string, limit: string) => Number(amount) > Number(limit),
+  assertDepositWithinLimit: jest.fn(),
 }))
 
 import bookingsRouter from '../index'

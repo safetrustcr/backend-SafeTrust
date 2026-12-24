@@ -1,6 +1,7 @@
 const mockDbQuery = jest.fn()
 const mockWithTransaction = jest.fn()
 const mockPostAgentBookingCreatedMessage = jest.fn()
+const mockAssertDepositWithinLimit = jest.fn()
 
 jest.mock('../../db/pool', () => ({
   __esModule: true,
@@ -25,6 +26,11 @@ jest.mock('../confirmation.service', () => ({
 jest.mock('../agent-event-message.service', () => ({
   postAgentBookingCreatedMessage: (...args: unknown[]) =>
     mockPostAgentBookingCreatedMessage(...args),
+}))
+
+jest.mock('../agent-spending-limits.service', () => ({
+  assertDepositWithinLimit: (...args: unknown[]) =>
+    mockAssertDepositWithinLimit(...args),
 }))
 
 import { createAgentBooking } from '../booking.service'
@@ -87,6 +93,7 @@ describe('agent booking event messages', () => {
     jest.clearAllMocks()
     mockBookingDeps()
     mockPostAgentBookingCreatedMessage.mockResolvedValue({ conversationId: 'conv-1', messageId: 'msg-1' })
+    mockAssertDepositWithinLimit.mockResolvedValue(undefined)
   })
 
   async function book(createdVia: 'web' | 'agent') {
@@ -107,6 +114,7 @@ describe('agent booking event messages', () => {
     const result = await book('agent')
 
     expect(result.reservation_id).toBe('res-1')
+    expect(mockAssertDepositWithinLimit).toHaveBeenCalledWith(GUEST_ID, '45.00')
     expect(mockPostAgentBookingCreatedMessage).toHaveBeenCalledTimes(1)
     expect(mockPostAgentBookingCreatedMessage).toHaveBeenCalledWith({
       tenantId: 'safetrust',
@@ -123,7 +131,56 @@ describe('agent booking event messages', () => {
     const result = await book('web')
 
     expect(result.reservation_id).toBe('res-1')
+    expect(mockAssertDepositWithinLimit).not.toHaveBeenCalled()
     expect(mockPostAgentBookingCreatedMessage).not.toHaveBeenCalled()
+  })
+
+  it('enforces max_deposit before deploying escrow for an agent direct booking', async () => {
+    mockAssertDepositWithinLimit.mockRejectedValueOnce(new Error('deposit limit exceeded'))
+
+    await expect(book('agent')).rejects.toThrow('deposit limit exceeded')
+
+    expect(mockedDeploy).not.toHaveBeenCalled()
+    expect(mockedFundXdr).not.toHaveBeenCalled()
+    expect(mockWithTransaction).not.toHaveBeenCalled()
+  })
+
+  it('enforces max_deposit before converting an agent hold', async () => {
+    mockDbQuery.mockReset()
+    mockDbQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'hold-1',
+          tenant_id: 'safetrust',
+          apartment_id: APT_ID,
+          user_id: GUEST_ID,
+          check_in: new Date('2027-01-10T00:00:00Z'),
+          check_out: new Date('2027-01-13T00:00:00Z'),
+          guests: 2,
+          status: 'active',
+          expires_at: new Date(Date.now() + 600000),
+          is_expired: false,
+          created_via: 'agent',
+        },
+      ],
+    })
+    mockAssertDepositWithinLimit.mockRejectedValueOnce(new Error('deposit limit exceeded'))
+    const chargeBookingFee = jest.fn()
+
+    await expect(
+      createAgentBooking({
+        userId: GUEST_ID,
+        tenantId: 'safetrust',
+        holdId: 'hold-1',
+        createdVia: 'agent',
+        agentWallet: WALLET,
+        chargeBookingFee,
+      })
+    ).rejects.toThrow('deposit limit exceeded')
+
+    expect(mockAssertDepositWithinLimit).toHaveBeenCalledWith(GUEST_ID, '45.00')
+    expect(chargeBookingFee).not.toHaveBeenCalled()
+    expect(mockWithTransaction).not.toHaveBeenCalled()
   })
 
   it('still returns the booking when posting the message fails', async () => {

@@ -11,6 +11,7 @@ jest.mock('../../middleware/auth.middleware', () => ({
     req.context = { uid: 'test-user', tenantId: 'safetrust', roles: [] }
     next()
   }),
+  optionalAuthMiddleware: jest.fn((_req, _res, next) => next()),
 }))
 
 jest.mock('../../services/escrow.service', () => ({
