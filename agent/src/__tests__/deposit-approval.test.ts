@@ -192,9 +192,17 @@ describe('deposit approvals (issue #943)', () => {
     expect(error.definitive).toBe(true);
   });
 
-  it('tells the agent to ask first when the 403 carries no approval id', async () => {
+  it('tells the agent to ask first when the 403 is an approval refusal with no request yet', async () => {
     const api = makeApi(async () =>
-      jsonResponse({ success: false, error: "This deposit needs the guest's approval" }, 403)
+      jsonResponse(
+        {
+          success: false,
+          error: "This deposit needs the guest's approval",
+          code: 'approval_required',
+          approval_status: 'none',
+        },
+        403
+      )
     );
 
     const error = await api
@@ -210,7 +218,7 @@ describe('deposit approvals (issue #943)', () => {
     expect(error.message).toContain('request_deposit_approval');
   });
 
-  it('never throws on a non-JSON 403 body', async () => {
+  it('never throws on a non-JSON 403 body and keeps the original text', async () => {
     const api = makeApi(
       async () => new Response('Forbidden', { status: 403, headers: { 'Content-Type': 'text/plain' } })
     );
@@ -226,7 +234,36 @@ describe('deposit approvals (issue #943)', () => {
       .catch((e) => e);
 
     expect(error).toBeInstanceOf(DepositSubmissionError);
-    expect(error.message).toContain('request_deposit_approval');
+    expect(error.message).toContain('Forbidden');
+    // An unparseable body says nothing about approvals, so no approval advice is
+    // bolted onto it.
+    expect(error.message).not.toContain('request_deposit_approval');
+    expect(error.message).not.toContain("guest's approval");
+    expect(error.definitive).toBe(true);
+  });
+
+  it('leaves an ownership 403 alone instead of sending the agent after an approval', async () => {
+    const api = makeApi(async () =>
+      jsonResponse(
+        { success: false, error: 'Not your reservation', code: 'forbidden' },
+        403
+      )
+    );
+
+    const error = await api
+      .submitSignedDeposit({
+        bookingId: 'res_42',
+        contractId: CONTRACT_ID,
+        signedXdr: 'AAAA',
+        txHash: 'hash',
+        amountUsdc: 45,
+      })
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(DepositSubmissionError);
+    expect(error.message).toContain('Not your reservation');
+    expect(error.message).not.toContain('request_deposit_approval');
+    expect(error.definitive).toBe(true);
   });
 
   it('exposes both approval tools to the model as free tools', async () => {
