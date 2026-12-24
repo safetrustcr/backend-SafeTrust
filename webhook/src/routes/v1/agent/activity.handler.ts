@@ -1,6 +1,6 @@
 import { NextFunction, Response } from 'express'
 import { AuthenticatedRequest } from '../../../middleware/auth.middleware'
-import { ValidationError } from '../../../utils/errors'
+import { AuthError, ValidationError } from '../../../utils/errors'
 import {
   AgentActivityCursor,
   decodeAgentActivityCursor,
@@ -27,8 +27,7 @@ export async function agentActivityHandler(
   try {
     const context = req.context
     if (!context) {
-      res.status(401).json({ error: 'Unauthorized', message: 'Authentication required' })
-      return
+      throw new AuthError('Authentication required')
     }
 
     const limitValue = queryString(req.query.limit, 'limit')
