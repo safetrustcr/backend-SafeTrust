@@ -33,6 +33,8 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | [Escrow Lifecycle](stellar/escrow-lifecycle.md) | Full TrustlessWork Stellar smart contract state machine, retry mechanics, and fund, approve, release, and dispute/resolve flows |
 | [Escrow State Source & Reconciliation](stellar/reconciliation.md) | Polling architecture, Trustless Work V1 indexer endpoint, status derivation, field mapping, and the boundary for a future on-chain check |
 | [x402 Protocol](stellar/x402-protocol.md) | Agentic payments on Stellar using Soroban authorization entries and USDC SEP-41 |
+| [MPP Session](stellar/mpp-session.md) | Testnet one-way payment channels: channel registration, off-chain vouchers, and retry-safe closing |
+| [Live Testnet Booking Scenario](stellar/testnet-scenario.md) | Wallet setup, Circle testnet USDC, the La Fortuna seed, and the agent's end-to-end booking run on Stellar testnet |
 
 ### 🤖 Agents & API Clients
 | Document | Description |

@@ -105,7 +105,7 @@ npm install
 npm run build
 npm run type-check
 npm test
-npm run demo:testnet
+npm run demo:mock        # offline mock transcript, no backend, no Stellar
 ```
 
 `src/__tests__/contract.test.ts` runs the agent client against the real webhook Express app (`webhook/src/app.ts`) with only the database, Firebase token verification, the x402 facilitator and Stellar submission faked. A route, parameter or field that drifts on either side fails it.
@@ -159,3 +159,18 @@ claude mcp add safetrust-booking \
 - `prepare_deposit` / `confirm_deposit` — Two-step confirmation fallback for clients without elicitation
 - `spending_summary` — View session x402 fees spent, remaining budget, pending fee reservations, locked deposits, and deposits SafeTrust accepted as `pending_confirmation` but has not reported funded yet (`depositsPendingUsdc`; moved to locked when `booking_status` reports funded)
 - `reconcile_fee_reservation` — Query SafeTrust for the settlement of a pending x402 fee by its payment proof hash after an ambiguous paid retry (commits if settled, releases if it failed, keeps pending otherwise)
+
+---
+
+## Live testnet scenario (#931)
+
+`npm run demo:mock` is a mock. The live run is a separate command that talks to a real SafeTrust webhook and Stellar testnet, with no mocks:
+
+```bash
+cd agent
+npm run setup:testnet      # agent, host and platform wallets: XLM from Friendbot + USDC trustline
+# fund the agent wallet with testnet USDC from https://faucet.circle.com (see the guide)
+SAFETRUST_API_URL=https://your-webhook.example SAFETRUST_API_TOKEN=<firebase-id-token> npm run scenario:testnet
+```
+
+The full guide, including wallet safety, the Circle faucet, the La Fortuna seed, expected costs and which backend issues the run still waits on, is in [docs/stellar/testnet-scenario.md](../docs/stellar/testnet-scenario.md).

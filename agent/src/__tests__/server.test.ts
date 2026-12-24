@@ -6,7 +6,7 @@ import { ApiContractError, SafeTrustApiClient } from '../api';
 import { buildUnsignedFundEscrowXdr } from '../deposit';
 import { SpendingLedger, getDefaultUsdcContract } from '../payments';
 import { createBookingAgentServer } from '../server';
-import { runTestnetTranscript } from '../demo-testnet';
+import { runMockTranscript } from '../demo-mock';
 import {
   TEST_SESSION_TOKEN,
   availabilityBody,
@@ -898,7 +898,7 @@ describe('MCP Booking Agent Server', () => {
 
   it('produces the expected end-to-end testnet transcript (including custom USDC contract)', async () => {
     const customUsdc = StrKey.encodeContract(Buffer.alloc(32, 42));
-    const lines = await runTestnetTranscript({
+    const lines = await runMockTranscript({
       secretKey: Keypair.random().secret(),
       spendingConfig: {
         maxFeePerCallUsdc: 0.1,

@@ -1,0 +1,92 @@
+name: agent testnet scenario
+
+# Spends real Stellar testnet funds against a deployed webhook, so it runs only
+# on demand or on a schedule. Never on push or pull_request.
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Scenario variant
+        type: choice
+        default: funded
+        options:
+          - funded
+          - declined
+          - budget_stopped
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-testnet-scenario
+  cancel-in-progress: false
+
+jobs:
+  scenario:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      HAS_SECRET: ${{ secrets.TESTNET_AGENT_SECRET_KEY != '' }}
+      HAS_URL: ${{ vars.TESTNET_SAFETRUST_API_URL != '' }}
+      HAS_TOKEN: ${{ secrets.TESTNET_SAFETRUST_API_TOKEN != '' }}
+    steps:
+      - name: Check configuration
+        id: config
+        run: |
+          if [ "$HAS_SECRET" != "true" ] || [ "$HAS_URL" != "true" ] || [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice::TESTNET_AGENT_SECRET_KEY, TESTNET_SAFETRUST_API_TOKEN or TESTNET_SAFETRUST_API_URL is not configured; skipping. See docs/stellar/testnet-scenario.md."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.config.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.config.outputs.ready == 'true'
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            x402/mpp/package-lock.json
+            agent/package-lock.json
+
+      # The agent type-checks against the built @safetrust/mpp package.
+      - name: Build MPP client
+        if: steps.config.outputs.ready == 'true'
+        working-directory: x402/mpp
+        run: |
+          npm ci --legacy-peer-deps
+          npm run build
+
+      - name: Install agent dependencies
+        if: steps.config.outputs.ready == 'true'
+        working-directory: agent
+        run: npm ci --legacy-peer-deps
+
+      - name: Run live scenario
+        if: steps.config.outputs.ready == 'true'
+        working-directory: agent
+        env:
+          STELLAR_NETWORK: testnet
+          AGENT_STELLAR_SECRET_KEY: ${{ secrets.TESTNET_AGENT_SECRET_KEY }}
+          SAFETRUST_API_URL: ${{ vars.TESTNET_SAFETRUST_API_URL }}
+          SAFETRUST_API_TOKEN: ${{ secrets.TESTNET_SAFETRUST_API_TOKEN }}
+          SAFETRUST_PLATFORM_WALLET: ${{ vars.TESTNET_PLATFORM_WALLET }}
+          VARIANT: ${{ inputs.variant || 'funded' }}
+        run: |
+          echo "::add-mask::$AGENT_STELLAR_SECRET_KEY"
+          case "$VARIANT" in
+            funded)         export SCENARIO_APPROVE=yes SCENARIO_EXPECT=funded ;;
+            declined)       export SCENARIO_APPROVE=no SCENARIO_EXPECT=declined ;;
+            budget_stopped) export SCENARIO_APPROVE=yes SCENARIO_EXPECT=budget_stopped AGENT_FEE_BUDGET=0.10 ;;
+            *) echo "unknown variant"; exit 1 ;;
+          esac
+          npm run -s scenario:testnet
