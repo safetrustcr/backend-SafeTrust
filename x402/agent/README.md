@@ -91,7 +91,7 @@ When a paid x402 call ends ambiguously, the fee stays reserved in the session le
 
 ## Build & Test
 
-Install and build the isolated MPP client package first, then build and test the agent:
+Install and build the MPP client package first, then build and test the agent:
 
 ```bash
 (cd webhook && npm ci --ignore-scripts)   # needed by the contract test
@@ -100,7 +100,7 @@ cd x402/mpp
 npm install
 npm run build
 
-cd ../../agent
+cd ../agent
 npm install
 npm run build
 npm run type-check
@@ -114,7 +114,10 @@ npm run demo:mock        # offline mock transcript, no backend, no Stellar
 
 ## Setup with Claude Desktop / Claude Code
 
-First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../../agent && npm install && npm run build`), then add the server to your MCP configuration.
+First build the MPP client and agent packages (`cd x402/mpp && npm install && npm run build && cd ../agent && npm install && npm run build`), then add the server to your MCP configuration.
+
+If you already configured this agent before it moved, update the path in your
+Claude configuration from `agent/dist/index.js` to `x402/agent/dist/index.js`.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 ```json
@@ -122,7 +125,7 @@ First build the MPP client and agent packages (`cd x402/mpp && npm install && np
   "mcpServers": {
     "safetrust-booking": {
       "command": "node",
-      "args": ["/absolute/path/to/backend-SafeTrust/agent/dist/index.js"],
+      "args": ["/absolute/path/to/backend-SafeTrust/x402/agent/dist/index.js"],
       "env": {
         "STELLAR_SECRET_KEY": "S...",
         "STELLAR_NETWORK": "testnet",
@@ -144,7 +147,7 @@ claude mcp add safetrust-booking \
   -e STELLAR_NETWORK=testnet \
   -e SAFETRUST_API_URL=http://localhost:3000 \
   -e SAFETRUST_API_TOKEN=<firebase-id-token> \
-  -- node /absolute/path/to/backend-SafeTrust/agent/dist/index.js
+  -- node /absolute/path/to/backend-SafeTrust/x402/agent/dist/index.js
 ```
 
 ## Available MCP Tools
@@ -167,7 +170,7 @@ claude mcp add safetrust-booking \
 `npm run demo:mock` is a mock. The live run is a separate command that talks to a real SafeTrust webhook and Stellar testnet, with no mocks:
 
 ```bash
-cd agent
+cd x402/agent
 npm run setup:testnet      # agent, host and platform wallets: XLM from Friendbot + USDC trustline
 # fund the agent wallet with testnet USDC from https://faucet.circle.com (see the guide)
 SAFETRUST_API_URL=https://your-webhook.example SAFETRUST_API_TOKEN=<firebase-id-token> npm run scenario:testnet

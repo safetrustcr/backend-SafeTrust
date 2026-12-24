@@ -7,14 +7,14 @@ concurrency:
 on:
   push:
     paths:
-      - 'agent/**'
+      - 'x402/agent/**'
       - 'webhook/src/**'
       - 'webhook/package-lock.json'
       - 'x402/mpp/**'
       - '.github/workflows/agent-ci.yml'
   pull_request:
     paths:
-      - 'agent/**'
+      - 'x402/agent/**'
       - 'webhook/src/**'
       - 'webhook/package-lock.json'
       - 'x402/mpp/**'
@@ -44,7 +44,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             x402/mpp/package-lock.json
-            agent/package-lock.json
+            x402/agent/package-lock.json
             webhook/package-lock.json
 
       - name: Install MPP client dependencies
@@ -60,7 +60,7 @@ jobs:
         run: npm run build
 
       - name: Install agent dependencies
-        working-directory: agent
+        working-directory: x402/agent
         run: npm ci --legacy-peer-deps
 
       # The contract test runs the agent client against the real webhook
@@ -70,13 +70,13 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Type-check agent
-        working-directory: agent
+        working-directory: x402/agent
         run: npm run type-check
 
       - name: Build agent
-        working-directory: agent
+        working-directory: x402/agent
         run: npm run build
 
       - name: Run agent unit tests
-        working-directory: agent
+        working-directory: x402/agent
         run: npm test
