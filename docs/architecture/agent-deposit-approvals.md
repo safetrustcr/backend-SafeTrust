@@ -9,9 +9,15 @@ it, and what that protection does *not* cover.
 1. The agent calls `request_deposit_approval` (`booking_id` only). It hits
    `POST /api/v1/agent/approvals` from an **agent session**.
    The amounts (`deposit`, `remaining`, `total` as `NUMERIC(20, 7)`, asset
-   `USDC`) are snapshotted from the reservation and the apartment's warranty
-   deposit. The body cannot carry amounts, so a confused or compromised agent
-   cannot ask the guest to approve less than is charged.
+   `USDC`) are snapshotted from the reservation: `deposit` is the amount already
+   booked into the reservation's escrow (`trustless_work_escrows.amount`), not
+   `apartments.warranty_deposit`, which the host can edit after booking. A
+   reservation whose deposit was never booked is refused with `409
+   deposit_not_booked` rather than asked to approve a number nothing backs. The
+   body cannot carry amounts, so a confused or compromised agent cannot ask the
+   guest to approve less than is charged. Amount arithmetic stays in integer
+   `10^-7` units, so the number the guest approves is the number the contract
+   settles.
 2. The guest sees the request on the website (`GET /api/v1/agent/approvals`
    lists their live requests) and answers it with
    `POST /api/v1/agent/approvals/:id/approve` or `.../decline` from a **user
@@ -20,16 +26,25 @@ it, and what that protection does *not* cover.
    anyone.
 3. The agent polls `get_deposit_approval` (`GET /api/v1/agent/approvals/:id`)
    and submits with `POST /api/v1/bookings/:id/submit` only when the request is
-   `approved`.
+   `approved`. Reads are scoped to the guest who owns the request for both
+   actors: an agent session presenting another guest's approval id gets `403`,
+   the same answer the list endpoint gives by filtering on `user_id`.
 4. `/submit` from an agent session claims the approval with a single
    conditional `UPDATE ... WHERE status = 'approved' AND expires_at > NOW()`
    that flips it to `used`, so an approval funds at most one deposit. Without a
-   live approval the response is `403` with `error: "approval_required"` and the
-   `approval_id` the agent should be waiting on. A user session pays its own
-   deposit and is unchanged.
-5. A submission that never landed puts the claim back to `approved` (while it is
-   still inside its window), so a network blip does not cost the guest a second
-   approval.
+   live approval the response is `403` whose `code` is `approval_required`
+   (`error` carries the human-readable message, as `middleware/error-handler.ts`
+   puts the discriminator in `code`), with `approval_id` and `approval_status`
+   naming the request the agent should be waiting on. A user session pays its own
+   deposit and is unchanged. A funded request whose claim is still inside its
+   window is `409 approval_in_flight`: there is no room for a second live row
+   until that claim settles.
+5. A submission that never reached the network (`xdr_issued`) or terminally
+   failed on-ledger (`dead_letter`) puts the claim back to `approved` while it is
+   still inside its window, so a network blip does not cost the guest a second
+   approval. `pending_confirmation` and `ledger_confirmed` keep the claim: the
+   first is in flight and the second is queued for retry, and releasing either
+   would let a second `/submit` fund the deposit twice from one approval.
 
 Requests expire 15 minutes after creation. Expiry is enforced when the row is
 read (`pending`/`approved` past `expires_at` is reported as `expired`) and swept
@@ -55,3 +70,28 @@ own, for example by keeping the guest's key on the guest's device and signing
 the deposit there, or by having the escrow contract accept only a signature the
 agent cannot produce. Until then, this feature is a guardrail on the SafeTrust
 API surface, not a cryptographic guarantee.
+
+## Agent sessions are not provisioned yet
+
+The backend classifies a caller as an agent only from the verified Firebase claim
+`actor: "agent"` (`middleware/auth.middleware.ts`), never from a header or body
+field, and approvals are always bound to the guest on the reservation
+(`agent_approval_requests.user_id = reservations.guest_id`). What is missing is a
+way to *mint* that session: `services/claims.ts` writes only the Hasura role
+claims and no code path issues `actor`, so today an agent session can only be
+produced by an operator setting the claim by hand. That leaves a real limitation
+this PR does not close:
+
+- an agent holding the guest's plain Firebase ID token is classified as `user`,
+  which is indistinguishable from the guest using the website, and a user session
+  submits its own deposit without an approval;
+- a per-user claim cannot fix it: set on the guest account it also reclassifies
+  refreshed guest sessions as agents, and a separate agent account moves the
+  approval to that account's uid instead of the reservation guest.
+
+Closing it needs server-issued agent sessions (a delegated credential minted for
+a specific guest and agent wallet, revocable, with the guest session kept
+distinct) and a guest-binding check on every delegated action. That is an auth
+change with its own threat model, so it is tracked separately rather than
+approximated here. Until it lands, `submit.handler.ts` keeps forwarding only the
+verified classification and this document is the honest statement of the gap.

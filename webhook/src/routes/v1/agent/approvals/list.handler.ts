@@ -1,12 +1,18 @@
 import { NextFunction, Response } from 'express'
 import { AuthenticatedRequest } from '../../../../middleware/auth.middleware'
 import { listApprovalRequests } from '../../../../services/agent-approval.service'
-import { AuthError } from '../../../../utils/errors'
+import { AuthError, ForbiddenError } from '../../../../utils/errors'
+import { AgentApprovalListQuery } from '../../../../validation'
 
 /**
- * GET /api/v1/agent/approvals - the guest's inbox of agent deposit questions.
+ * GET /api/v1/agent/approvals - the guest's own approvals, for the website's
+ * approvals page. Agents do not list here: an agent already knows the one
+ * request it created and polls it by id.
+ *
+ * Without `status` the list is the live ones (pending first, then approved);
+ * pass `status` to read history.
  */
-export async function listApprovalsHandler(
+export async function listApprovalHandler(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
@@ -16,18 +22,25 @@ export async function listApprovalsHandler(
     if (!ctx) {
       throw new AuthError()
     }
+    if (ctx.actor === 'agent') {
+      throw new ForbiddenError('Only the guest can list their approval requests', {
+        code: 'user_session_required',
+      })
+    }
 
-    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined
-    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined
-
-    const page = await listApprovalRequests({
+    // The route already ran this query through agentApprovalListQuerySchema in
+    // `validate(..., 'query')`, which replaces req.query with the parsed value
+    // (`limit` is a number and already bounded to 1-100 by then). Parsing it a
+    // second time would re-run the string schema against transformed data.
+    const params = req.query as unknown as AgentApprovalListQuery
+    const approvals = await listApprovalRequests({
       userId: ctx.uid,
       tenantId: ctx.tenantId,
-      limit: Number.isFinite(limit) ? limit : undefined,
-      cursor,
+      ...(params.status ? { status: params.status } : {}),
+      ...(params.limit ? { limit: params.limit } : {}),
     })
 
-    res.status(200).json(page)
+    res.status(200).json({ approvals })
   } catch (error) {
     next(error)
   }
