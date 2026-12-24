@@ -5,9 +5,51 @@ import { pathToFileURL } from 'node:url';
 const BIDI_REGEX = /[\u202A-\u202E\u2066-\u2069]/;
 const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/;
 
-const JS_TS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+const JS_TS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs']);
 const STRICT_ZERO_WIDTH_EXTS = new Set(['.sql', '.sh', '.yaml', '.yml']);
 const LONG_LINE_SKIP_EXTS = new Set(['.md', '.svg', '.graphql']);
+
+type FindingRule =
+  | 'bidi-control'
+  | 'zero-width'
+  | 'long-line'
+  | 'dangerous-runtime-api'
+  | 'encoded-payload'
+  | 'pipe-to-shell'
+  | 'unchecked-download'
+  | 'dangerous-migration-sql'
+  | 'hasura-empty-permission';
+
+type Finding = {
+  file: string;
+  line: number;
+  rule: FindingRule;
+  message: string;
+};
+
+type CheckResult = {
+  findings: Finding[];
+  notices: string[];
+};
+
+type ShellCommand = {
+  words: string[];
+  separatorBefore: string;
+};
+
+type LineEntry = {
+  lineNumber: number;
+  text: string;
+};
+
+type DownloadState = {
+  checksumVerified: boolean;
+  reviewed: boolean;
+};
+
+type CheckFilesOptions = {
+  cwd?: string;
+};
 
 const CODE_EXEC_PATTERNS = [
   { name: 'dynamic eval', regex: new RegExp('\\bev' + 'al\\s*\\(') },
@@ -28,7 +70,11 @@ const BASE64_DECODER_REGEX = new RegExp(
 
 const PIPE_TO_SHELL_REGEX = /\b(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b/;
 
-const DANGEROUS_SQL_PATTERNS = [
+const DANGEROUS_SQL_PATTERNS: Array<{
+  name: string;
+  regex: RegExp;
+  allowInCreateExtensions?: boolean;
+}> = [
   { name: 'SECURITY DEFINER', regex: /\bSECURITY\s+DEFINER\b/i },
   { name: 'GRANT', regex: /\bGRANT\b/i },
   { name: 'ALTER ROLE', regex: /\bALTER\s+ROLE\b/i },
@@ -38,19 +84,19 @@ const DANGEROUS_SQL_PATTERNS = [
   { name: 'DROP SCHEMA', regex: /\bDROP\s+SCHEMA\b/i },
 ];
 
-function normalizePath(filePath) {
+function normalizePath(filePath: string): string {
   return filePath.replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
-function isBinaryContent(content) {
+function isBinaryContent(content: string): boolean {
   return content.includes('\u0000');
 }
 
-function stripJsStringLiterals(lines) {
+function stripJsStringLiterals(lines: string[]): string[] {
   let mode = 'code';
-  let quote = null;
+  let quote: string | null = null;
   let escaped = false;
-  const templateExpressions = [];
+  const templateExpressions: number[] = [];
 
   return lines.map((line) => {
     let out = '';
@@ -163,14 +209,14 @@ function stripJsStringLiterals(lines) {
   });
 }
 
-function stripSqlComments(line) {
+function stripSqlComments(line: string): string {
   // Remove -- comments and single-line /* ... */ comments.
   return line.replace(/\/\*.*?\*\//g, ' ').replace(/--.*$/, '');
 }
 
-function findSqlStatementEnd(sqlText, startOffset) {
-  let quote = null;
-  let dollarQuote = null;
+function findSqlStatementEnd(sqlText: string, startOffset: number): number {
+  let quote: string | null = null;
+  let dollarQuote: string | null = null;
 
   for (let i = startOffset; i < sqlText.length; i += 1) {
     const ch = sqlText[i];
@@ -208,7 +254,7 @@ function findSqlStatementEnd(sqlText, startOffset) {
   return sqlText.length;
 }
 
-function isSensitiveNoticePath(normPath) {
+function isSensitiveNoticePath(normPath: string): boolean {
   const base = path.posix.basename(normPath);
   if (normPath === 'webhook/package.json') return true;
   if (base === '.npmrc') return true;
@@ -221,7 +267,7 @@ function isSensitiveNoticePath(normPath) {
   return false;
 }
 
-function isShellOrDockerfileTarget(normPath) {
+function isShellOrDockerfileTarget(normPath: string): boolean {
   return (
     normPath.startsWith('bin/') ||
     /^metadata\/[^/]+\.sh$/.test(normPath) ||
@@ -230,7 +276,7 @@ function isShellOrDockerfileTarget(normPath) {
   );
 }
 
-function isCodeExecTarget(normPath) {
+function isCodeExecTarget(normPath: string): boolean {
   const ext = path.posix.extname(normPath).toLowerCase();
   if (!JS_TS_EXTS.has(ext)) return false;
   return (
@@ -240,20 +286,20 @@ function isCodeExecTarget(normPath) {
   );
 }
 
-function isSecurityReviewedLine(line) {
+function isSecurityReviewedLine(line: string): boolean {
   return /#\s*security-reviewed:\s*\S+/i.test(line);
 }
 
-function isStandaloneSecurityReviewMarker(line) {
+function isStandaloneSecurityReviewMarker(line: string): boolean {
   return /^\s*#\s*security-reviewed:\s*\S+/i.test(line);
 }
 
-function tokenizeShellCommands(line) {
-  const commands = [];
-  let words = [];
+function tokenizeShellCommands(line: string): ShellCommand[] {
+  const commands: ShellCommand[] = [];
+  let words: string[] = [];
   let word = '';
   let wordStarted = false;
-  let quote = null;
+  let quote: string | null = null;
   let escaped = false;
   let separatorBefore = '';
 
@@ -322,7 +368,7 @@ function tokenizeShellCommands(line) {
   }).filter((command) => command.words.length > 0);
 }
 
-function commandName(words) {
+function commandName(words: string[]): string {
   let index = 0;
   while (['command', 'env', 'sudo'].includes(path.posix.basename(words[index] ?? ''))) {
     index += 1;
@@ -330,11 +376,11 @@ function commandName(words) {
   return path.posix.basename(words[index] ?? '').toLowerCase();
 }
 
-function normalizeArtifactPath(value) {
+function normalizeArtifactPath(value: string): string {
   return path.posix.normalize(value.replaceAll('\\', '/').replace(/^['"]|['"]$/g, ''));
 }
 
-function downloadArtifactPath(words) {
+function downloadArtifactPath(words: string[]): string | null {
   for (let i = 1; i < words.length; i += 1) {
     const word = words[i];
     if (['-o', '--output', '-O', '--output-document'].includes(word)) {
@@ -360,21 +406,21 @@ function downloadArtifactPath(words) {
   }
 }
 
-function checksumArtifactPaths(words) {
+function checksumArtifactPaths(words: string[]): string[] {
   return words
     .map((word) => word.match(/(?:^|\s)[A-Za-z0-9+/=]{3,}\s+\*?([^\s]+)\s*$/)?.[1])
-    .filter(Boolean)
+    .filter((artifact): artifact is string => artifact !== undefined)
     .map(normalizeArtifactPath);
 }
 
 function checkDownloadChmodOperations(
-  normPath,
-  entries,
-  findings,
-  notices,
+  normPath: string,
+  entries: LineEntry[],
+  findings: Finding[],
+  notices: string[],
   precedingLine = '',
-) {
-  const downloads = new Map();
+): void {
+  const downloads = new Map<string, DownloadState>();
   let previousLine = precedingLine;
 
   for (const entry of entries) {
@@ -445,14 +491,19 @@ function checkDownloadChmodOperations(
   }
 }
 
-function checkShellAndDockerDownloads(normPath, lines, findings, notices) {
+function checkShellAndDockerDownloads(
+  normPath: string,
+  lines: string[],
+  findings: Finding[],
+  notices: string[],
+): void {
   const isDockerfile = path.posix.basename(normPath).startsWith('Dockerfile');
 
   if (isDockerfile) {
     // Group logical RUN instructions so `RUN chmod +x ./start.sh` is not conflated
     // with an earlier checksum-verified download RUN block.
-    const blocks = [];
-    let currentBlock = null;
+    const blocks: Array<{ startLine: number; lines: LineEntry[] }> = [];
+    let currentBlock: { startLine: number; lines: LineEntry[] } | null = null;
     for (let idx = 0; idx < lines.length; idx += 1) {
       const line = lines[idx];
       const lineNumber = idx + 1;
@@ -526,7 +577,12 @@ function checkShellAndDockerDownloads(normPath, lines, findings, notices) {
   );
 }
 
-function checkHasuraPermissions(normPath, lines, findings, notices) {
+function checkHasuraPermissions(
+  normPath: string,
+  lines: string[],
+  findings: Finding[],
+  notices: string[],
+): void {
   for (let idx = 0; idx < lines.length; idx += 1) {
     const itemStart = lines[idx].match(/^(\s*)-\s+/);
     if (!itemStart) continue;
@@ -539,7 +595,7 @@ function checkHasuraPermissions(normPath, lines, findings, notices) {
         itemEnd += 1;
         continue;
       }
-      const indent = line.match(/^(\s*)/)[1].length;
+      const indent = line.match(/^(\s*)/)?.[1].length ?? 0;
       if (indent < itemIndent || (indent === itemIndent && /^\s*-\s+/.test(line))) {
         break;
       }
@@ -570,7 +626,7 @@ function checkHasuraPermissions(normPath, lines, findings, notices) {
         entryLine += 1;
         while (entryLine < itemEnd) {
           if (!/^\s*(?:#.*)?$/.test(lines[entryLine])) {
-            const indent = lines[entryLine].match(/^(\s*)/)[1].length;
+            const indent = lines[entryLine].match(/^(\s*)/)?.[1].length ?? 0;
             if (indent <= childIndent) break;
           }
           entryLine += 1;
@@ -597,10 +653,10 @@ function checkHasuraPermissions(normPath, lines, findings, notices) {
   }
 }
 
-export function checkFileContent(filePath, content) {
+export function checkFileContent(filePath: string, content: string): CheckResult {
   const normPath = normalizePath(filePath);
-  const findings = [];
-  const notices = [];
+  const findings: Finding[] = [];
+  const notices: string[] = [];
 
   if (isSensitiveNoticePath(normPath)) {
     notices.push(`⚠️ Sensitive file modified (review closely): ${normPath}`);
@@ -643,7 +699,7 @@ export function checkFileContent(filePath, content) {
           message: 'Zero-width Unicode character detected',
         });
       }
-    } else if (isJsTs) {
+    } else if (isJsTs && jsCodeLines !== null) {
       if (ZERO_WIDTH_REGEX.test(jsCodeLines[idx])) {
         findings.push({
           file: normPath,
@@ -708,6 +764,9 @@ export function checkFileContent(filePath, content) {
       const regex = new RegExp(rule.regex.source, `${rule.regex.flags}g`);
       for (const match of sqlText.matchAll(regex)) {
         const startOffset = match.index;
+        if (startOffset === undefined) {
+          throw new Error('SQL pattern match is missing its source index');
+        }
         const lineNumber = sqlText.slice(0, startOffset).split('\n').length;
         const statementEndOffset = findSqlStatementEnd(sqlText, startOffset);
         const endLineNumber = sqlText.slice(0, statementEndOffset).split('\n').length;
@@ -740,21 +799,25 @@ export function checkFileContent(filePath, content) {
   return { findings, notices };
 }
 
-export function checkFiles(filePaths, options = {}) {
+export function checkFiles(
+  filePaths: string[],
+  options: CheckFilesOptions = {},
+): CheckResult {
   const cwd = options.cwd ?? process.cwd();
-  const allFindings = [];
-  const allNotices = [];
+  const allFindings: Finding[] = [];
+  const allNotices: string[] = [];
 
   for (const rawPath of filePaths) {
     const trimmed = rawPath.trim();
     if (!trimmed) continue;
     const fullPath = path.resolve(cwd, trimmed);
 
-    let content;
+    let content: string;
     try {
       content = fs.readFileSync(fullPath, 'utf8');
-    } catch (err) {
-      if (err && (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR')) {
+    } catch (err: unknown) {
+      const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+      if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') {
         continue;
       }
       throw err;
@@ -768,11 +831,11 @@ export function checkFiles(filePaths, options = {}) {
   return { findings: allFindings, notices: allNotices };
 }
 
-function runCli() {
+function runCli(): void {
   const args = process.argv.slice(2);
   let useStdin = false;
   let summaryFile = process.env.GITHUB_STEP_SUMMARY || '';
-  const files = [];
+  const files: string[] = [];
 
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--stdin') {

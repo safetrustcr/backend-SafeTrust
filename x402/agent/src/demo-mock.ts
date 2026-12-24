@@ -20,7 +20,7 @@ function standard402Response(challenge: unknown): Response {
   });
 }
 
-export interface RunTestnetTranscriptOptions {
+export interface RunMockTranscriptOptions {
   /** Optional fixed Stellar secret key (defaults to STELLAR_SECRET_KEY env var or random testnet key) */
   secretKey?: string;
   /** Optional fixed spending config (defaults to loadSpendingConfigFromEnv with testnet) */
@@ -32,8 +32,8 @@ export interface RunTestnetTranscriptOptions {
  * verification/signing with an in-memory mock of the SafeTrust webhook routes and
  * mock x402 scheme client. Does not contact a live SafeTrust backend.
  */
-export async function runTestnetTranscript(
-  options: RunTestnetTranscriptOptions = {}
+export async function runMockTranscript(
+  options: RunMockTranscriptOptions = {}
 ): Promise<string[]> {
   const lines: string[] = [];
   const kp = options.secretKey
@@ -327,10 +327,10 @@ export async function runTestnetTranscript(
 }
 
 if (require.main === module) {
-  runTestnetTranscript()
+  runMockTranscript()
     .then((lines) => {
       console.log(
-        '[Simulated offline testnet transcript — mock SafeTrust API & mock x402 transport]'
+        '[MOCK DEMO — offline. Mock SafeTrust API and mock x402 transport; nothing is sent to a backend or to Stellar. For the real testnet run use: npm run scenario:testnet]'
       );
       for (const line of lines) {
         console.log(line);
