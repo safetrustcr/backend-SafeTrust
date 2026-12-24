@@ -137,6 +137,20 @@ test('detects dangerous runtime APIs and zero-width characters in .mts files', (
   );
 });
 
+test('detects dangerous runtime APIs and zero-width characters in .cts files', () => {
+  const result = checkFileContent(
+    'webhook/src/unsafe.cts',
+    'ev' + 'al("1+1");\nconst value = user\u200Bname;\n',
+  );
+  assert.deepEqual(
+    result.findings.map(({ rule, line }) => ({ rule, line })),
+    [
+      { rule: 'dangerous-runtime-api', line: 1 },
+      { rule: 'zero-width', line: 2 },
+    ],
+  );
+});
+
 test('detects base64 strings > 200 chars near decoder or eval', () => {
   const blob = 'A'.repeat(210);
   const res = checkFileContent(
