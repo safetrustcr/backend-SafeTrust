@@ -20,6 +20,7 @@ import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
 import v1PaymentsRoute from './v1/payments'
 import v1AgentApprovalsRoute from './v1/agent/approvals'
+import v1AgentServicesRoute from './v1/agent-services'
 
 const router = express.Router()
 

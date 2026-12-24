@@ -1,18 +1,12 @@
 import { NextFunction, Response } from 'express'
 import { AuthenticatedRequest } from '../../../../middleware/auth.middleware'
 import { listApprovalRequests } from '../../../../services/agent-approval.service'
-import { AuthError, ForbiddenError } from '../../../../utils/errors'
-import { agentApprovalListQuerySchema } from '../../../../validation'
+import { AuthError } from '../../../../utils/errors'
 
 /**
- * GET /api/v1/agent/approvals - the guest's own approvals, for the website's
- * approvals page. Agents do not list here: an agent already knows the one
- * request it created and polls it by id.
- *
- * Without `status` the list is the live ones (pending first, then approved);
- * pass `status` to read history.
+ * GET /api/v1/agent/approvals - the guest's inbox of agent deposit questions.
  */
-export async function listApprovalHandler(
+export async function listApprovalsHandler(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
@@ -22,21 +16,18 @@ export async function listApprovalHandler(
     if (!ctx) {
       throw new AuthError()
     }
-    if (ctx.actor === 'agent') {
-      throw new ForbiddenError('Only the guest can list their approval requests', {
-        code: 'user_session_required',
-      })
-    }
 
-    const params = agentApprovalListQuerySchema.parse(req.query ?? {})
-    const approvals = await listApprovalRequests({
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined
+
+    const page = await listApprovalRequests({
       userId: ctx.uid,
       tenantId: ctx.tenantId,
-      ...(params.status ? { status: params.status } : {}),
-      ...(params.limit ? { limit: params.limit } : {}),
+      limit: Number.isFinite(limit) ? limit : undefined,
+      cursor,
     })
 
-    res.status(200).json({ approvals })
+    res.status(200).json(page)
   } catch (error) {
     next(error)
   }

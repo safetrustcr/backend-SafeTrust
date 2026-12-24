@@ -22,7 +22,6 @@ export async function getApprovalHandler(
       approvalId: String(req.params.id),
       userId: ctx.uid,
       tenantId: ctx.tenantId,
-      actor: ctx.actor === 'agent' ? 'agent' : 'user',
     })
 
     res.status(200).json(approval)
