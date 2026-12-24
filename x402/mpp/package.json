@@ -28,9 +28,9 @@
   "dependencies": {
     "@stellar/mpp": "0.7.1",
     "@stellar/stellar-sdk": "15.1.0",
-    "express": "5.2.1",
+    "express": "5.3.0",
     "express-rate-limit": "8.5.2",
-    "helmet": "8.2.0",
+    "helmet": "9.0.0",
     "mppx": "0.6.31",
     "viem": "2.53.1"
   },
@@ -42,10 +42,10 @@
   "devDependencies": {
     "@types/express": "5.0.6",
     "@types/node": "26.0.0",
-    "@types/supertest": "6.0.3",
-    "supertest": "7.1.4",
+    "@types/supertest": "7.2.1",
+    "supertest": "7.3.2",
     "tsx": "4.22.4",
     "typescript": "6.0.3",
-    "vitest": "4.1.9"
+    "vitest": "4.1.12"
   }
 }

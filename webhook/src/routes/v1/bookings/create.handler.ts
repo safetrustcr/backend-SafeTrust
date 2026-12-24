@@ -72,6 +72,7 @@ export async function createBookingHandler(
           // Binds the receipt to this hold so the same proof cannot be
           // replayed against a different one.
           holdId: holdId ?? null,
+          userId: ctx.uid,
         })
         return {
           reused: receipt.reused,

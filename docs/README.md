@@ -39,6 +39,7 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 |---|---|
 | [Agent Bookings API](api/agents/bookings.md) | x402 booking-fee settlement, Trustless Work deposit escrows, unsigned XDR signing, and idempotency for agent bookings |
 | [Agent Activity API](api/agents/activity.md) | User-only view of agent wallet, payments, session spending, and pending approvals |
+| [Agent Paid Services API](api/agents/agent-services.md) | Paid x402 property-details verification and booking-conditions endpoints (`0.005 USDC` each) |
 
 ### 📊 Analytics
 | Document | Description |
@@ -50,7 +51,8 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | Document | Description |
 |---|---|
 | [Backups](infra/backups.md) | PostgreSQL backup scope, retention, encryption, and restore guidance |
-| [bin/start Guide](infra/bin-start.md) | Container startup orchestration, database health checks, and tenant initialization |
+| [bin/start Guide](infra/bin-start.md) | Container startup orchestration, database health checks, tenant initialization, and global allowlist deployment |
+| [Hasura GraphQL Request Protection](infra/hasura-graphql-protection.md) | Community Edition limit support, allowlist, Nginx request limits, and local verification steps |
 | [Backup and Restore Guide](infra/backups.md) | Encrypted database backups, retention, restore verification, and recovery procedures |
 
 ### 🕰️ History

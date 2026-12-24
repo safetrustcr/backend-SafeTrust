@@ -117,6 +117,7 @@ const routes: RouteCase[] = [
   { method: 'POST', path: '/api/v1/bookings/hold', roles: ['guest'] },
   { method: 'DELETE', path: '/api/v1/bookings/hold/hold-id', roles: ['guest'] },
   { method: 'GET', path: '/api/v1/agent/activity' },
+  { method: 'GET', path: '/api/v1/payments/settlements/' + 'a'.repeat(64), roles: ['guest'] },
 ]
 
 const app = express().use(express.json()).use(router)
@@ -339,6 +340,7 @@ describe('public and internal route boundary', () => {
     expect(preAuthMounts).toEqual([
       'mppInternalRoute',
       'v1PropertiesRoute',
+      'v1AgentServicesRoute',
       'publicRateLimit',
     ])
     expect(routesIndex.indexOf('router.use(confirmTransactionRoute)')).toBeGreaterThan(authBoundary)

@@ -21,7 +21,9 @@ Feature: GET /api/apartments/:id
     Then status 404
     And match response.error == 'Apartment not found'
 
-  Scenario: No token → 401
+  Scenario: Anonymous read requires payment when x402 is enabled
     Given path '/api/apartments/00000000-0000-0000-0000-000000000001'
     When method GET
-    Then status 401
+    Then status 402
+    And match header payment-required == '#notnull'
+    And match response == { error: 'Payment required' }

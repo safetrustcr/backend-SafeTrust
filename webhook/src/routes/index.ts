@@ -19,6 +19,8 @@ import escrowClaimsRoute from './escrow-claims'
 import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
 import v1AgentRoute from './v1/agent'
+import v1PaymentsRoute from './v1/payments'
+import v1AgentServicesRoute from './v1/agent-services'
 
 const router = express.Router()
 
@@ -31,8 +33,9 @@ router.use('/internal/mpp', mppInternalRoute)
 // ── 2. Escrows / x402 booking entrypoint ──────────────────────────────────────
 router.use(initializeRoute)
 
-// ── 3. Optional-session agent discovery routes ────────────────────────────────
+// ── 3. Optional-session & paid agent service routes ───────────────────────────
 router.use('/api/v1/properties', v1PropertiesRoute)
+router.use('/api/v1/agent-services', v1AgentServicesRoute)
 
 // Apartment reads are optionally x402-paid; writes enforce auth in their router.
 router.use('/api/apartments', publicRateLimit, apartmentRoutes)
@@ -46,6 +49,7 @@ router.use('/api/reservations', reservationsRoute)
 router.use('/api/escrow-claims', escrowClaimsRoute)
 router.use('/api/v1/bookings', v1BookingsRoute)
 router.use('/api/v1/agent', v1AgentRoute)
+router.use('/api/v1/payments', v1PaymentsRoute)
 router.use(confirmTransactionRoute)
 
 export default router
