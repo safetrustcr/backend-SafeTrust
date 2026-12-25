@@ -560,7 +560,7 @@ export async function claimApprovalForSubmit(params: {
         AND tenant_id = $2
         AND status = 'approved'
         AND expires_at > NOW()
-      RETURNING id, amount::text AS amount`,
+      RETURNING id, deposit_amount::text AS amount`,
     [params.reservationId, params.tenantId]
   )
   const row = claimed.rows[0]
