@@ -20,6 +20,7 @@ import v1BookingsRoute from './v1/bookings'
 import v1PropertiesRoute from './v1/properties'
 import v1AgentRoute from './v1/agent'
 import v1PaymentsRoute from './v1/payments'
+import v1AgentApprovalsRoute from './v1/agent/approvals'
 import v1AgentServicesRoute from './v1/agent-services'
 
 const router = express.Router()
@@ -50,6 +51,8 @@ router.use('/api/escrow-claims', escrowClaimsRoute)
 router.use('/api/v1/bookings', v1BookingsRoute)
 router.use('/api/v1/agent', v1AgentRoute)
 router.use('/api/v1/payments', v1PaymentsRoute)
+// Agent deposit approvals (issue #943): the guest answers what an agent asked.
+router.use('/api/v1/agent/approvals', v1AgentApprovalsRoute)
 router.use(confirmTransactionRoute)
 
 export default router
