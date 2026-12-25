@@ -30,6 +30,10 @@ export async function submitBookingHandler(
       userId: ctx.uid,
       tenantId: ctx.tenantId,
       signedXdr,
+      // An agent session must hold the guest's approval for this deposit
+      // (issue #943); a user session submits its own deposit as before.
+      actor: ctx.actor === 'agent' ? 'agent' : 'user',
+      agentWallet: ctx.agentWallet ?? null,
     })
 
     if (!result.success) {

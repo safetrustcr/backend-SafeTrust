@@ -39,6 +39,8 @@ export interface UpsertRetryRecordParams {
   status?: RetryStatus
   lastError?: string | null
   attemptCount?: number
+  /** Deposit approval claimed for this submission, linked for later release. */
+  approvalId?: string | null
   metadata?: Record<string, unknown>
 }
 
@@ -67,18 +69,20 @@ export async function upsertRetryRecord(
       max_attempts,
       next_retry_at,
       last_error,
+      approval_id,
       metadata,
       tenant_id,
       updated_at
     ) VALUES (
       $1, $2, $3, $4, $5, $6, $7, $8,
       NOW() + ($9 * INTERVAL '1 millisecond'),
-      $10, $11, $12, NOW()
+      $10, $13, $11, $12, NOW()
     )
     ON CONFLICT (tenant_id, tx_hash, escrow_action)
     DO UPDATE SET
       status = EXCLUDED.status,
       last_error = EXCLUDED.last_error,
+      approval_id = COALESCE(EXCLUDED.approval_id, safetrust.escrow_confirmation_retries.approval_id),
       attempt_count = EXCLUDED.attempt_count,
       next_retry_at = EXCLUDED.next_retry_at,
       updated_at = NOW()
@@ -94,6 +98,7 @@ export async function upsertRetryRecord(
       max_attempts AS "maxAttempts",
       next_retry_at AS "nextRetryAt",
       last_error AS "lastError",
+      approval_id AS "approvalId",
       metadata,
       created_at AS "createdAt",
       updated_at AS "updatedAt"
@@ -111,6 +116,7 @@ export async function upsertRetryRecord(
       params.lastError ?? null,
       JSON.stringify(params.metadata ?? {}),
       tenantId,
+      params.approvalId ?? null,
     ]
   )
 
@@ -170,7 +176,8 @@ export async function fetchPendingRetries(
       status,
       attempt_count AS "attemptCount",
       max_attempts AS "maxAttempts",
-      last_error AS "lastError"
+      last_error AS "lastError",
+      approval_id AS "approvalId"
     FROM safetrust.escrow_confirmation_retries
     WHERE status = 'retrying'
       AND next_retry_at <= NOW()
