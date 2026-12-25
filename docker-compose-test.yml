@@ -21,6 +21,8 @@ services:
       POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:-postgrespassword}
       HASURA_DB_PASSWORD: ${TEST_HASURA_DB_PASSWORD:-hasura-test-password}
       HASURA_METADATA_DB_PASSWORD: ${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}
+      HASURA_METADATA_DATABASE_URL: &metadata_database_url >-
+        postgres://hasura_metadata:${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}@postgres_test:5432/hasura_metadata?sslmode=disable
       WEBHOOK_DB_PASSWORD: ${TEST_WEBHOOK_DB_PASSWORD:-webhook-test-password}
     ports:
       # Loopback only: tests on the host can reach it, nothing else can.
@@ -29,8 +31,7 @@ services:
       test:
         - CMD-SHELL
         - >-
-          PGPASSWORD="$$HASURA_METADATA_DB_PASSWORD"
-          psql -X -q -h 127.0.0.1 -U hasura_metadata -d hasura_metadata -tAc 'SELECT 1' >/dev/null
+          psql -X -q -tAc 'SELECT 1' "$$HASURA_METADATA_DATABASE_URL" >/dev/null
       interval: 5s
       timeout: 5s
       retries: 5
@@ -60,7 +61,7 @@ services:
     restart: always
     environment:
       # NOTE: the generated passwords must be URI-safe (no @, /, :, ?) — see .env.test.example
-      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgres://hasura_metadata:${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}@postgres_test:5432/hasura_metadata?sslmode=disable
+      HASURA_GRAPHQL_METADATA_DATABASE_URL: *metadata_database_url
       PG_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/postgres?sslmode=disable
       SAFETRUST_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/safetrust?sslmode=disable
       HOTEL_INDUSTRY_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/hotel_industry?sslmode=disable
