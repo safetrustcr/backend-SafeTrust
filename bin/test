@@ -22,10 +22,6 @@ fi
 # the key service logs so the real hasura/migration error is visible in CI.
 dump_logs_and_exit() {
   local status=$1
-  echo "::group::postgres_test healthcheck" >&2
-  docker inspect --format '{{range .State.Health.Log}}{{.Start}} [exit={{.ExitCode}}] {{.Output}}{{end}}' safetrust-test-postgres_test-1 >&2 || true
-  docker compose -p safetrust-test -f docker-compose-test.yml "${ENV_FILE_FLAGS[@]}" logs postgres_test >&2 || true
-  echo "::endgroup::" >&2
   echo "::group::migrate-test logs" >&2
   docker compose -p safetrust-test -f docker-compose-test.yml "${ENV_FILE_FLAGS[@]}" logs migrate-test >&2 || true
   echo "::endgroup::" >&2

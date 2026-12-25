@@ -181,8 +181,8 @@ BEGIN
 END
 $$;
 
-# Existing migrations may alter objects created by the former postgres source.
-# Transfer application objects (but not extension-owned objects) to hasura.
+-- Existing migrations may alter objects created by the former postgres source.
+-- Transfer application objects (but not extension-owned objects) to hasura.
 SELECT format(
     'ALTER %s %s OWNER TO hasura',
     CASE c.relkind

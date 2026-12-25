@@ -55,15 +55,11 @@ services:
     # the network. Use `docker compose exec postgres psql -U postgres`, or the
     # loopback-only override in docker-compose.override.example.yml.
     healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          PGPASSWORD="$$HASURA_METADATA_DB_PASSWORD"
-          psql -X -q -h 127.0.0.1 -U hasura_metadata -d hasura_metadata -tAc 'SELECT 1' >/dev/null
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
       interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 60s
+      start_period: 10s
     security_opt:
       - "no-new-privileges:true"
     cap_drop:
