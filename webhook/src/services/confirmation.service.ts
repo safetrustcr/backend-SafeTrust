@@ -605,7 +605,7 @@ export function extractContractAmounts(val: any, depth = 0): bigint[] {
   }
 }
 
-export const AUTHORIZED_ESCROW_FUNCTIONS=new Set([
+export const AUTHORIZED_ESCROW_FUNCTIONS = new Set([
   'initialize',
   'fund',
   // Trustless Work escrow funding entrypoint; the unsigned XDR the booking
