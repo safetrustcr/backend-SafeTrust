@@ -5,7 +5,9 @@ An MCP (Model Context Protocol) server that lets any AI assistant search, hold, 
 ## How It Works
 
 ### 1. Session (`SAFETRUST_API_TOKEN`)
-Every SafeTrust `/api` route requires a session: the agent sends the Firebase ID token of the SafeTrust account it books for (`SAFETRUST_API_TOKEN`) as `Authorization: Bearer <token>`. With a session, discovery calls (`search_properties`, `check_availability`) are **free** (`0.00 USDC`). The agent refuses to call the API without a token instead of inventing one.
+Every SafeTrust `/api` route requires a session: the agent sends a Firebase ID token (`SAFETRUST_API_TOKEN`) as `Authorization: Bearer <token>`. With a session, discovery calls (`search_properties`, `check_availability`) are **free** (`0.00 USDC`). The agent refuses to call the API without a token instead of inventing one.
+
+The token has to be an **agent session**, not the guest's ordinary login: SafeTrust reads `actor` from the verified token claims only (`webhook/src/middleware/auth.middleware.ts`) and a token without `actor: "agent"` is treated as a user session, which pays its own deposit and therefore never sees an approval prompt. Session provisioning is not shipped yet (see `docs/architecture/agent-deposit-approvals.md`, "Agent sessions are not provisioned yet"): `webhook/src/services/claims.ts` writes role claims only, so an agent session is currently minted by an operator with the Firebase Admin SDK, e.g. `admin.auth().setCustomUserClaims(guestUid, { ...customClaims, actor: 'agent', wallet })`, and the client then refreshes its ID token. Set the claim on a dedicated agent account, never on the guest account: on the guest account refreshed guest sessions become agents and the guest can no longer answer its own approvals, and a separate account still binds the approval to the guest on the reservation, so the guest keeps read and decide access. A plain guest token keeps working for everything a user session does; it simply is not an agent session.
 
 ### Backend routes used
 
