@@ -212,6 +212,97 @@ function toAmount(value: string): number {
   return Number(value);
 }
 
+/**
+ * The 403 body from /submit carries the pending approval (`approval_id`), so the
+ * agent can poll instead of asking again. Only an approval refusal is mapped:
+ * any other 403 (ownership, role, tenant, expired session) returns null and is
+ * reported as itself, because requesting an approval cannot resolve it. A body
+ * that is not JSON returns null for the same reason.
+ */
+function parseApprovalBlock(errText: string): { message: string; approvalId?: string } | null {
+  let body: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(errText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const isApprovalRefusal =
+    body.code === 'approval_required' || typeof body.approval_status === 'string';
+  if (!isApprovalRefusal) return null;
+
+  const approvalId = typeof body.approval_id === 'string' ? body.approval_id : undefined;
+  const approvalStatus =
+    typeof body.approval_status === 'string' ? body.approval_status : undefined;
+  const base = typeof body.error === 'string' ? body.error : 'The deposit needs the guest\'s approval';
+  if (approvalId) {
+    return {
+      message:
+        `${base} (approval ${approvalId}, ${approvalStatus ?? 'unknown'}). ` +
+        'Call get_deposit_approval with that id and submit only after the guest approves.',
+      approvalId,
+    };
+  }
+  return {
+    message: `${base}. Call request_deposit_approval for this booking and submit only after the guest approves.`,
+  };
+}
+
+/**
+ * Map the API's approval body onto the agent's record. A `pending` answer is
+ * not approval: only `approved` unlocks the deposit, and the agent is told so
+ * in plain words rather than left to interpret a status string.
+ */
+function toDepositApprovalRecord(
+  approval: DepositApprovalPayload,
+  created: boolean
+): DepositApprovalRecord {
+  const approved = approval.status === 'approved';
+  const expiry = new Date(approval.expires_at).getTime();
+  const expired = Number.isFinite(expiry) && expiry <= Date.now();
+  const status: DepositApprovalStatus = expired && (approval.status === 'pending' || approval.status === 'approved')
+    ? 'expired'
+    : approval.status;
+
+  const nextStep =
+    status === 'approved'
+      ? 'The guest approved this deposit. Call fund_deposit (or confirm_deposit) now; the approval can be used once and expires at ' +
+        approval.expires_at +
+        '.'
+      : status === 'pending'
+        ? (approval.approval_url
+            ? 'Waiting for the guest to approve at ' +
+              approval.approval_url +
+              '. Poll get_deposit_approval; do not sign or submit the deposit yourself.'
+            : 'Waiting for the guest to approve on the SafeTrust website. Poll get_deposit_approval; do not sign or submit the deposit yourself.')
+        : status === 'declined'
+          ? 'The guest declined this deposit. Do not submit it; ask the guest before requesting again.'
+          : status === 'expired'
+            ? 'This approval request expired without an answer. Ask the guest again with request_deposit_approval before submitting.'
+            : 'This approval was already used for a submission.';
+
+  return {
+    approvalId: approval.id,
+    status,
+    bookingId: approval.reservation_id,
+    approved: status === 'approved',
+    propertyName: approval.apartment.name,
+    checkIn: approval.check_in,
+    checkOut: approval.check_out,
+    depositUsdc: Number(approval.deposit),
+    remainingUsdc: Number(approval.remaining),
+    totalUsdc: Number(approval.total),
+    currency: approval.currency,
+    expiresAt: approval.expires_at,
+    ...(approval.decided_at ? { decidedAt: approval.decided_at } : {}),
+    ...(approval.approval_url ? { approvalUrl: approval.approval_url } : {}),
+    next_step: created
+      ? 'Approval requested. ' + nextStep
+      : nextStep,
+  };
+}
+
 // ── Public types ─────────────────────────────────────────────────────────────
 
 /** Any JSON value, as a JSONB column can store it. */
@@ -342,6 +433,39 @@ export interface BookingRecord {
   feePaidUsdc: number;
 }
 
+/** The guest's answer is what lets an agent session submit a deposit (#943). */
+export type DepositApprovalStatus =
+  | 'pending'
+  | 'approved'
+  | 'declined'
+  | 'expired'
+  | 'used';
+
+export interface RequestDepositApprovalParams {
+  bookingId: string;
+}
+
+export interface DepositApprovalRecord {
+  approvalId: string;
+  status: DepositApprovalStatus;
+  bookingId: string;
+  /** True only for a fresh `approved` answer: this is what unlocks /submit. */
+  approved: boolean;
+  propertyName: string | null;
+  checkIn: string;
+  checkOut: string;
+  depositUsdc: number;
+  remainingUsdc: number;
+  totalUsdc: number;
+  currency: string;
+  expiresAt: string;
+  decidedAt?: string;
+  /** Link to the page where the guest answers, when the server is configured with one. */
+  approvalUrl?: string;
+  /** Plain-words guidance for the model, derived from `status`. */
+  next_step: string;
+}
+
 export interface SubmitDepositParams {
   bookingId: string;
   contractId: string;
@@ -415,6 +539,35 @@ export interface BookingConditionsReport {
   checkedAt: string;
   feePaidUsdc: number;
 }
+
+/** One guest deposit approval (`/api/v1/agent/approvals`, issue #943). */
+export const depositApprovalSchema = z.object({
+  id: z.string().min(1),
+  status: z.enum(['pending', 'approved', 'declined', 'expired', 'used']),
+  reservation_id: z.string().min(1),
+  apartment: z.object({
+    id: z.string().min(1),
+    name: z.string().nullable(),
+    location: z.string().nullable(),
+    image_url: z.string().nullable(),
+  }),
+  check_in: z.string().min(1),
+  check_out: z.string().min(1),
+  deposit: z.string().min(1),
+  remaining: z.string().min(1),
+  total: z.string().min(1),
+  currency: z.string().min(1),
+  expires_at: z.string().min(1),
+  created_at: z.string().min(1),
+  decided_at: z.string().optional(),
+  approval_url: z.string().min(1).optional(),
+});
+export type DepositApprovalPayload = z.infer<typeof depositApprovalSchema>;
+
+export const depositApprovalListSchema = z.object({
+  approvals: z.array(depositApprovalSchema),
+});
+export type DepositApprovalListPayload = z.infer<typeof depositApprovalListSchema>;
 
 export interface SafeTrustApiClientOptions {
   /** Base URL of the SafeTrust API (default: http://localhost:3000) */
@@ -1118,6 +1271,61 @@ export class SafeTrustApiClient {
   }
 
   /**
+   * Ask the guest to approve this deposit (`POST /api/v1/agent/approvals`).
+   *
+   * The agent never signs a deposit on its own authority: this creates (or
+   * returns the still-live) request, and the guest approves it on the SafeTrust
+   * website. The call is safe to retry; it returns the same request instead of
+   * a duplicate.
+   */
+  public async requestDepositApproval(
+    params: RequestDepositApprovalParams
+  ): Promise<DepositApprovalRecord> {
+    const operation = 'request_deposit_approval';
+    const response = await this.baseFetch(`${this.baseUrl}/api/v1/agent/approvals`, {
+      method: 'POST',
+      headers: this.getSessionHeaders(),
+      body: JSON.stringify({ reservation_id: params.bookingId }),
+    });
+
+    if (!response.ok) {
+      const errText = await failureText(response);
+      throw new ApiContractError(
+        operation,
+        `request failed (${response.status}): ${errText}`
+      );
+    }
+
+    const body = await readJson(response, operation);
+    const approval = parseContract(depositApprovalSchema, body, operation);
+    return toDepositApprovalRecord(approval, response.status === 201);
+  }
+
+  /**
+   * Read one approval request (`GET /api/v1/agent/approvals/:id`). Poll this
+   * after asking, then submit only when `approved` is true.
+   */
+  public async getDepositApproval(approvalId: string): Promise<DepositApprovalRecord> {
+    const operation = 'get_deposit_approval';
+    const response = await this.baseFetch(
+      `${this.baseUrl}/api/v1/agent/approvals/${encodeURIComponent(approvalId)}`,
+      { method: 'GET', headers: this.getSessionHeaders() }
+    );
+
+    if (!response.ok) {
+      const errText = await failureText(response);
+      throw new ApiContractError(
+        operation,
+        `read failed (${response.status}): ${errText}`
+      );
+    }
+
+    const body = await readJson(response, operation);
+    const approval = parseContract(depositApprovalSchema, body, operation);
+    return toDepositApprovalRecord(approval, false);
+  }
+
+  /**
    * Submit the signed escrow deposit XDR (`POST /api/v1/bookings/:id/submit`).
    * A success means SafeTrust accepted the deposit (`submitted`); the
    * reservation stays `escrow_created` until the on-chain poller marks it funded.
@@ -1139,6 +1347,18 @@ export class SafeTrustApiClient {
     if (!response.ok) {
       const errText = await failureText(response);
       const definitive = response.status >= 400 && response.status < 500;
+      if (response.status === 403) {
+        // Issue #943: an agent session cannot move the deposit without the
+        // guest's approval. Say which request is waiting instead of leaving a
+        // bare 403 for the model to guess at.
+        const blocked = parseApprovalBlock(errText);
+        if (blocked) {
+          throw new DepositSubmissionError(
+            `${operation} refused (403): ${blocked.message}`,
+            { definitive: true, statusCode: response.status }
+          );
+        }
+      }
       throw new DepositSubmissionError(
         `${operation} submission failed (${response.status}): ${errText}`,
         { definitive, statusCode: response.status }
