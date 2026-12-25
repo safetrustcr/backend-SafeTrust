@@ -94,26 +94,10 @@ CREATE INDEX IF NOT EXISTS idx_mpp_settlements_payer
 -- ---------------------------------------------------------------------------
 -- Least-privilege role
 --
--- The MPP service is deliberately not the webhook role: it may only touch the
--- two tables above, and it must not be reachable through Hasura. No metadata
--- tracking is added for these tables, and no grant is given to the `hasura`
--- role, so they stay invisible to GraphQL consumers.
+-- The `mpp` role is provisioned by the PostgreSQL admin initializer, not by
+-- this Hasura-applied migration. It may touch only the two tables above and is
+-- not tracked in Hasura metadata.
 -- ---------------------------------------------------------------------------
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mpp') THEN
-    CREATE ROLE mpp LOGIN; -- security-reviewed: dedicated least-privilege role for the MPP service
-    -- Ownership marker: the down migration only drops the role when this
-    -- comment is present, so an externally provisioned `mpp` role survives a
-    -- rollback.
-    EXECUTE 'COMMENT ON ROLE mpp IS ''created by migration 1796700000000_mpp_postgres_store''';
-  END IF;
-END
-$$;
-
-ALTER ROLE mpp SET statement_timeout = '30s'; -- security-reviewed: bound server-side query time
-ALTER ROLE mpp SET idle_in_transaction_session_timeout = '60s'; -- security-reviewed: abort idle-in-transaction sessions
-
 GRANT USAGE ON SCHEMA safetrust TO mpp; -- security-reviewed: resolve SafeTrust tables, cannot create
 
 -- Explicit table list: the MPP role gets nothing else in the schema, and has no

@@ -1,7 +1,7 @@
 # Test stack — every published port binds 127.0.0.1, so running the Karate suite
 # never exposes the database, Hasura (or its console) or the webhook to the
 # network. Roles come from docker/postgres/init/01-init-roles.sh; runtime
-# services use the non-superuser hasura/webhook roles.
+# services use non-superuser hasura/webhook roles and the MPP store role.
 
 x-logging: &default-logging
   driver: json-file

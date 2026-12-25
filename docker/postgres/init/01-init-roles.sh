@@ -11,6 +11,7 @@
 #   hasura           Hasura data source — tenant schemas (safetrust,
 #                    hotel_industry) only; never superuser
 #   hasura_metadata  owns the separate hasura_metadata database (Hasura catalog)
+#   mpp              MPP PostgreSQL store — only the MPP tables in safetrust
 #   webhook          webhook — SELECT/INSERT/UPDATE/DELETE on safetrust; only
 #                    booking-related access on hotel_industry;
 #                    no CREATE, no superuser, no COPY … PROGRAM
@@ -41,6 +42,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hasura_metadata') THEN
         CREATE ROLE hasura_metadata LOGIN;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mpp') THEN
+        CREATE ROLE mpp LOGIN;
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'webhook') THEN
         CREATE ROLE webhook LOGIN;
     END IF;
@@ -51,10 +55,14 @@ ALTER ROLE hasura
     WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE hasura_metadata
     WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE mpp
+    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE webhook
     WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE hasura SET statement_timeout = '30s';
 ALTER ROLE hasura SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE mpp SET statement_timeout = '30s';
+ALTER ROLE mpp SET idle_in_transaction_session_timeout = '60s';
 ALTER ROLE webhook SET statement_timeout = '30s';
 ALTER ROLE webhook SET idle_in_transaction_session_timeout = '60s';
 
@@ -65,7 +73,7 @@ GRANT CONNECT ON DATABASE :"app_db" TO hasura, webhook;
 -- Tenant databases are isolated from PUBLIC; only the service roles connect.
 REVOKE CONNECT, TEMPORARY ON DATABASE safetrust FROM PUBLIC;
 REVOKE CONNECT, TEMPORARY ON DATABASE hotel_industry FROM PUBLIC;
-GRANT CONNECT ON DATABASE safetrust TO hasura, webhook;
+GRANT CONNECT ON DATABASE safetrust TO hasura, mpp, webhook;
 GRANT CONNECT ON DATABASE hotel_industry TO hasura, webhook;
 
 -- ── Hasura metadata lives in its own database, owned by hasura_metadata ──────
@@ -278,4 +286,4 @@ ALTER ROLE hasura_metadata PASSWORD :'metadata_password';
 ALTER ROLE webhook PASSWORD :'webhook_password';
 SQL
 
-echo "[init-roles] created roles hasura, hasura_metadata, webhook (non-superuser)"
+echo "[init-roles] ensured roles hasura, hasura_metadata, mpp, webhook (non-superuser)"

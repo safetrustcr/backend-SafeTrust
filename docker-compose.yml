@@ -13,6 +13,7 @@
 #   hasura           Hasura data source — tenant schemas (safetrust,
 #                    hotel_industry) only; never superuser
 #   hasura_metadata  owns the separate hasura_metadata database (Hasura catalog)
+#   mpp              MPP store — only the MPP tables in safetrust
 #   webhook          webhook — SELECT/INSERT/UPDATE/DELETE on safetrust only;
 #                    no CREATE, no superuser, no COPY … PROGRAM
 #

@@ -303,7 +303,7 @@ start_containers() {
 
   # Idempotent (IF NOT EXISTS / ALTER ROLE / GRANT), so this also serves as the
   # repair step for an existing volume. Passwords stay in sync with .env.
-  echo "🔐 Ensuring database roles (hasura, hasura_metadata, webhook)..."
+  echo "🔐 Ensuring database roles (hasura, hasura_metadata, mpp, webhook)..."
   docker compose exec -T postgres bash /docker-entrypoint-initdb.d/01-init-roles.sh
 
   echo "📦 Starting containers..."

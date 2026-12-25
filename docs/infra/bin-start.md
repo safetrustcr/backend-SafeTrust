@@ -192,6 +192,7 @@ manual step or a volume reset.
 | `postgres` | migrations only (`bin/start`, `migrate-test`) | superuser, never used by a running service |
 | `hasura` | Hasura data source | `USAGE` + table privileges on the `safetrust` and `hotel_industry` schemas; `CREATE` only inside the migration run; no superuser, no access to the catalog database |
 | `hasura_metadata` | Hasura metadata | owns the separate `hasura_metadata` database |
+| `mpp` | MPP PostgreSQL store | `CONNECT` to `safetrust`; `USAGE` on its schema and DML only on the MPP store and settlement tables |
 | `webhook` | webhook | `SELECT/INSERT/UPDATE/DELETE` on `safetrust`; on `hotel_industry` only reads escrows and reads/writes conversations and messages; no `CREATE`, no `TRUNCATE`, no `COPY … PROGRAM` |
 
 Migrations run through the Hasura data source, so they are the only step that
