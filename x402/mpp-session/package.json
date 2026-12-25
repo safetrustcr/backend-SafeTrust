@@ -25,7 +25,7 @@
     "@stellar/stellar-sdk": "^15.1.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
-    "mppx": "0.8.2",
+    "mppx": "0.6.31",
     "pg": "^8.23.1",
     "viem": "2.57.0"
   },
