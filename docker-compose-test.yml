@@ -26,7 +26,11 @@ services:
       # Loopback only: tests on the host can reach it, nothing else can.
       - "127.0.0.1:${TEST_POSTGRES_PORT:-5434}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$HASURA_METADATA_DB_PASSWORD"
+          psql -X -q -h 127.0.0.1 -U hasura_metadata -d hasura_metadata -tAc 'SELECT 1' >/dev/null
       interval: 5s
       timeout: 5s
       retries: 5
