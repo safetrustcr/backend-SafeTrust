@@ -154,7 +154,7 @@ async function main(): Promise<void> {
   const admin = new Pool({ connectionString: databaseUrl })
   await admin.query('CREATE SCHEMA IF NOT EXISTS safetrust')
   await admin.query(
-    readFileSync(join(__dirname, '../../../migrations/safetrust/1796700000000_mpp_session_channels/up.sql'), 'utf8')
+    readFileSync(join(__dirname, '../../../migrations/safetrust/1796700000001_mpp_session_channels/up.sql'), 'utf8')
   )
   await admin.end()
 
