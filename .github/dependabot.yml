@@ -1,9 +1,19 @@
 version: 2
+# Give new releases time for problems to surface; security updates bypass cooldown.
 updates:
+  - package-ecosystem: "npm"
+    directory: "/x402/agent"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+
   - package-ecosystem: "npm"
     directory: "/webhook"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 10
     ignore:
       # ts-jest 29 supports TypeScript >=4.3 <7; TypeScript 7 makes `npm ci`
@@ -11,20 +21,43 @@ updates:
       - dependency-name: "typescript"
         versions: [">= 7"]
 
+  - package-ecosystem: "npm"
+    directory: "/x402/mpp"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "viem"
+        versions: [">= 2.57.0"]
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 10
 
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 5
+    ignore:
+      # Karate 1.4.1 (Dockerfile.test) hangs on Java 22+ because its bundled
+      # GraalJS is not compatible with newer JDKs (karatelabs/karate#2542).
+      - dependency-name: "eclipse-temurin"
+        versions: [">= 22"]
 
   - package-ecosystem: "docker"
     directory: "/webhook"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
     open-pull-requests-limit: 5

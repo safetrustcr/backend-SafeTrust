@@ -1,8 +1,13 @@
-import { RequestHandler, Router } from 'express'
+import { Router, type Request, type RequestHandler } from 'express'
 import { rateLimit } from 'express-rate-limit'
+import { authMiddleware } from '../../middleware/auth.middleware'
 import { requireRole } from '../../middleware/require-role'
+import { requireX402Enabled } from '../../middleware/x402-payment.middleware'
+import { x402UnlessAuthenticated } from '../../middleware/x402-unless-authenticated'
+import { APARTMENT_DETAIL_ROUTE, APARTMENT_LIST_ROUTE } from '../../config/x402-discovery'
 import { validate } from '../../middleware/validate'
 import {
+  apartmentParamsSchema,
   apartmentListQuerySchema,
   createApartmentSchema,
   createListingReportSchema,
@@ -19,17 +24,58 @@ const reportRateLimit = rateLimit({
   message: { error: 'TOO_MANY_REQUESTS' },
 })
 
-router.get('/', validate(apartmentListQuerySchema, 'query'), listApartments)
+function hasX402PaymentHeader(req: Request): boolean {
+  return [
+    'payment-signature',
+    'x-payment',
+    'x-payment-protocol',
+    'x-payment-required',
+  ].some((name) => req.headers[name] !== undefined)
+}
+
+// routeKey must be the full public path: x402 matches it against the original
+// URL, and an unmatched route is served without payment.
+function x402OrAuth(routeKey: string): RequestHandler {
+  const paymentMiddleware = x402UnlessAuthenticated(0.005, routeKey)
+
+  return (req, res, next) => {
+    if (process.env.X402_ENABLED === 'true') {
+      paymentMiddleware(req, res, next)
+      return
+    }
+
+    if (hasX402PaymentHeader(req)) {
+      requireX402Enabled(req, res, next)
+      return
+    }
+
+    void authMiddleware(req, res, next)
+  }
+}
+
+router.get(
+  '/',
+  validate(apartmentListQuerySchema, 'query'),
+  x402OrAuth(APARTMENT_LIST_ROUTE),
+  listApartments
+)
 router.post(
   '/',
+  authMiddleware,
   requireRole(['host', 'admin']),
   validate(createApartmentSchema),
   createApartment as RequestHandler
 )
-router.get('/:id', getApartmentById)
+router.get(
+  '/:id',
+  validate(apartmentParamsSchema, 'params'),
+  x402OrAuth(APARTMENT_DETAIL_ROUTE),
+  getApartmentById
+)
 router.post(
   '/:id/reports',
   reportRateLimit,
+  authMiddleware,
   requireRole(['guest', 'host']),
   validate(createListingReportSchema),
   createReportHandler as unknown as RequestHandler

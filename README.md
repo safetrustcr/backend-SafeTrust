@@ -40,7 +40,7 @@ and escrow events.
 - Bash 4.3+, `curl`, `jq`, `yq`
 - Node.js 24+ (only for webhook development)
 
-> 💡 On Windows, run `bin/start` in WSL (Ubuntu) or Git Bash.
+> 💡 On Windows, run the plain `bin/` scripts in WSL (Ubuntu) or Git Bash.
 
 ### 2. Configure `.env`
 
@@ -68,24 +68,28 @@ HASURA_EVENT_SECRET=
 ### 3. Start
 
 ```bash
-bin/start safetrust hotel_industry   # both tenants
-bin/start safetrust                  # one tenant
-bin/start --reset safetrust          # wipe volumes and start fresh
-bin/start --restart safetrust        # recreate containers, keep data
-bin/start --verbose safetrust        # print full metadata logs
+bin/start safetrust hotel_industry                         # both tenants
+bin/start safetrust                                        # one tenant
+bin/start --reset safetrust                                # wipe volumes and start fresh
+bin/start --restart safetrust                              # recreate containers, keep data
+bin/start --verbose safetrust                              # print full metadata logs
 ```
 
 `bin/start` starts the containers and waits for Hasura. For each tenant, it then
-applies migrations, deploys metadata and loads seeds. It finishes with health
-checks and a `DEPLOYMENT SUMMARY`. It's safe to rerun.
+applies migrations and deploys table/function metadata; once all tenants are
+tracked, it applies the global GraphQL query collection and allowlist before
+loading seeds. It finishes with health checks and a `DEPLOYMENT SUMMARY`. It's
+safe to rerun.
 Logs are written to `tests/results/bin-start/<run-id>/`.
 
 | Service | URL |
 | --- | --- |
-| Hasura GraphQL | http://localhost:8080 |
+| Hasura GraphQL proxy | http://localhost:8080 |
 | Webhook | http://localhost:3000 (`/health/live`, `/health/ready`) |
 
-Troubleshooting: [bin/start guide](docs/infra/bin-start.md).
+Troubleshooting: [bin/start guide](docs/infra/bin-start.md). For Hasura API
+limits and the enforced Community Edition controls, see
+[Hasura GraphQL request protection](docs/infra/hasura-graphql-protection.md).
 
 ---
 
@@ -176,6 +180,9 @@ hasura migrate apply --database-name safetrust --down all \
 
 In-depth guides, covering architecture, escrow lifecycle, APIs, analytics and backups, are in
 [`docs/`](docs/README.md).
+
+The x402 payment packages and how they connect are documented in
+[`x402/README.md`](x402/README.md).
 
 ---
 

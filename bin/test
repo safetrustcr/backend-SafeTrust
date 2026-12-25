@@ -34,6 +34,12 @@ dump_logs_and_exit() {
   exit "$status"
 }
 
+# Karate writes reports into ./tests/results, a bind mount owned by the host
+# checkout. The karate container drops all capabilities (including root's DAC
+# override), so make the mount writable for the container's user.
+mkdir -p tests/results
+chmod 0777 tests/results
+
 # Ensure test stack starts from an empty database every run
 docker compose -p safetrust-test -f docker-compose-test.yml "${ENV_FILE_FLAGS[@]}" down -v --remove-orphans
 

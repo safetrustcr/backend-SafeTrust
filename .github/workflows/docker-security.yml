@@ -1,4 +1,4 @@
-# Builds the webhook image and scans it, plus the Dockerfile/Compose
+# Builds and scans the webhook and Hasura CLI images, plus the Dockerfile/Compose
 # configuration, for fixable HIGH/CRITICAL vulnerabilities, and renders both
 # Compose files so a broken anchor, service or required variable fails on the PR.
 #
@@ -6,17 +6,29 @@
 # Compose files current; this job is what catches a vulnerable OS package.
 name: docker security
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
+  schedule:
+    - cron: '0 9 * * 1'
   pull_request:
     paths:
+      - 'Dockerfile'
       - '**/Dockerfile*'
+      - 'bin/**'
+      - 'start.sh'
       - 'docker-compose*.yml'
       - 'docker/**'
       - '.github/workflows/docker-security.yml'
   push:
     branches: [main]
     paths:
+      - 'Dockerfile'
       - '**/Dockerfile*'
+      - 'bin/**'
+      - 'start.sh'
       - 'docker-compose*.yml'
       - 'docker/**'
       - '.github/workflows/docker-security.yml'
@@ -27,6 +39,7 @@ permissions:
 jobs:
   trivy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +59,34 @@ jobs:
           vuln-type: os,library
           exit-code: '1'
 
+  trivy-hasura-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Hasura CLI image
+        run: docker build -t safetrust-hasura-cli:scan -f Dockerfile .
+
+      # aquasecurity/trivy-action v0.36.0 — pinned by commit SHA.
+      - name: Scan Hasura CLI image (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: safetrust-hasura-cli:scan
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: os,library
+          exit-code: '1'
+
+  trivy-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # aquasecurity/trivy-action v0.36.0 — pinned by commit SHA.
       # .trivyignore.yaml holds one rule/path exception (AVD-DS-0002 on
       # Dockerfile.test); everything else in the repository is still scanned.
@@ -63,6 +104,7 @@ jobs:
   # instead of on a developer's machine.
   compose-config:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       # The stack refuses to start without these (`:?` interpolation in both
       # Compose files); rendering needs placeholder values only, and nothing
@@ -86,3 +128,88 @@ jobs:
 
       - name: Render docker-compose-test.yml
         run: docker compose -f docker-compose-test.yml config --quiet
+
+      - name: Start GraphQL proxy with production capabilities
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml config --format json |
+            jq -e '.services["hasura-proxy"] | .cap_drop == ["ALL"] and (.cap_add | sort == ["CHOWN", "SETGID", "SETUID"])' >/dev/null
+          container=graphql-proxy-smoke
+          upstream=graphql-upstream-smoke
+          network=graphql-proxy-smoke
+          image=nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+          upstream_conf="$(mktemp)"
+          cleanup() {
+            docker rm -f "$container" "$upstream" >/dev/null 2>&1 || true
+            docker network rm "$network" >/dev/null 2>&1 || true
+            rm -f "$upstream_conf"
+          }
+          trap cleanup EXIT
+          printf '%s\n' 'server {' '  listen 8080;' '  location / { return 200 "ok"; }' '}' > "$upstream_conf"
+          docker network create "$network" >/dev/null
+          docker run -d --name "$upstream" --network "$network" --network-alias graphql-engine \
+            --mount "type=bind,src=$upstream_conf,dst=/etc/nginx/conf.d/default.conf,readonly" \
+            "$image"
+          sleep 1
+          if [[ "$(docker inspect -f '{{.State.Running}}' "$upstream")" != "true" ]]; then
+            docker logs "$upstream"
+            exit 1
+          fi
+          docker run -d --name "$container" \
+            --network "$network" \
+            --publish 127.0.0.1::8080 \
+            --cap-drop=ALL --cap-add=CHOWN --cap-add=SETGID --cap-add=SETUID \
+            --security-opt=no-new-privileges:true \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/docker/nginx/graphql.conf,dst=/etc/nginx/conf.d/default.conf,readonly" \
+            "$image"
+          sleep 1
+          if [[ "$(docker inspect -f '{{.State.Running}}' "$container")" != "true" ]]; then
+            docker logs "$container"
+            exit 1
+          fi
+          docker exec "$container" nginx -t
+          host_port="$(docker inspect -f '{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}' "$container")"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$host_port/healthz" || true)"
+          if [[ "$status" != "200" ]]; then
+            echo "Expected the live proxy to forward /healthz to the smoke upstream; got $status"
+            docker logs "$container"
+            exit 1
+          fi
+          for path in /v1/graphql /v1/graphql/ /v1alpha1/graphql /v1alpha1/graphql/ /v1beta1/relay /v1beta1/relay/; do
+            status="$(curl -sS -o /dev/null -w '%{http_code}' \
+              -H 'Content-Type: application/json' --data-binary '{"query":"{ __typename }"}' \
+              "http://127.0.0.1:$host_port$path" || true)"
+            if [[ "$status" != "200" ]]; then
+              echo "Expected the live proxy to forward a GraphQL POST on $path; got $status"
+              docker logs "$container"
+              exit 1
+            fi
+          done
+          for path in /v1/graphql /v1/graphql/ /v1alpha1/graphql /v1alpha1/graphql/ /v1beta1/relay /v1beta1/relay/; do
+            status="$(head -c 1048577 /dev/zero | curl -sS -o /dev/null -w '%{http_code}' \
+              -H 'Content-Type: application/json' --data-binary @- \
+              "http://127.0.0.1:$host_port$path" || true)"
+            if [[ "$status" != "413" ]]; then
+              echo "Expected a request-body limit on $path; got $status"
+              docker logs "$container"
+              exit 1
+            fi
+          done
+          for path in /v1/graphql /v1/graphql/ /v1alpha1/graphql /v1alpha1/graphql/ /v1beta1/relay /v1beta1/relay/; do
+            urls=()
+            for _ in {1..50}; do
+              urls+=("http://127.0.0.1:$host_port$path")
+            done
+            statuses="$(curl --parallel --parallel-immediate -sS -o /dev/null -w '%{http_code}\n' \
+              -H 'Content-Type: application/json' --data-binary '{}' "${urls[@]}" || true)"
+            if ! grep -qx '429' <<<"$statuses"; then
+              echo "Expected rate limiting on $path"
+              docker logs "$container"
+              exit 1
+            fi
+          done
+          sleep 1
+          if [[ "$(docker inspect -f '{{.State.Running}}' "$container")" != "true" ]]; then
+            docker logs "$container"
+            exit 1
+          fi

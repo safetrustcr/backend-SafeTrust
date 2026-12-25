@@ -4,6 +4,7 @@ import router, { setPaymentMiddleware } from '../initialize.route'
 import { setX402ResourceServer, buildX402ResourceServer } from '../../../config/x402'
 import { errorHandler } from '../../../middleware/error-handler'
 import { FacilitatorClient } from '@x402/core/server'
+import { validateDiscoveryExtension } from '@x402/extensions/bazaar'
 
 jest.mock('../../../middleware/auth.middleware', () => ({
   authMiddleware: jest.fn((req, res, next) => {
@@ -175,6 +176,88 @@ describe('initialize.route with official x402 payment gate', () => {
       expect(paymentRequired.accepts[0].asset).toBe(
         'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA' // Testnet USDC contract ID
       )
+      expect(paymentRequired.resource.url).toContain('/api/escrows/initialize')
+
+      const bazaar = paymentRequired.extensions?.bazaar
+      expect(bazaar?.info?.input).toMatchObject({
+        type: 'http',
+        method: 'POST',
+        bodyType: 'json',
+      })
+      expect(bazaar?.info?.input?.body?.contract_id).toBe(
+        'CAATN5DTEST000000000000000000000000000000000000000000001'
+      )
+      expect(bazaar?.info?.output?.example).toEqual({ success: true })
+      expect(validateDiscoveryExtension(bazaar)).toEqual({ valid: true })
+    })
+
+    it('advertises the public HTTPS resource URL through X402_PUBLIC_BASE_URL', async () => {
+      process.env.X402_PUBLIC_BASE_URL = 'https://api.safetrust.example'
+      const res = await request(app)
+        .post('/api/escrows/initialize')
+        .send(validEscrowBody)
+
+      expect(res.status).toBe(402)
+      const paymentRequired = JSON.parse(
+        Buffer.from(res.headers['payment-required'], 'base64').toString('utf8')
+      )
+      expect(paymentRequired.resource.url).toBe(
+        'https://api.safetrust.example/api/escrows/initialize'
+      )
+    })
+
+    it('still returns the paid response when the facilitator rejects cataloging', async () => {
+      const catalogRejectingClient = createMockFacilitatorClient({
+        settle: jest.fn().mockResolvedValue({
+          success: true,
+          transaction: '0xsettleddespitecatalogreject',
+          network: 'stellar:testnet',
+          extensionResponses: {
+            bazaar: {
+              status: 'rejected',
+              code: 'bazaar_resource_unsafe',
+              rejectedReason: 'Resource host is not public',
+            },
+          },
+        }),
+      })
+      const server = buildX402ResourceServer(catalogRejectingClient, 'stellar:testnet')
+      await server.initialize()
+      setX402ResourceServer(server)
+
+      const unpaidRes = await request(app).post('/api/escrows/initialize').send(validEscrowBody)
+      const paymentRequired = JSON.parse(
+        Buffer.from(unpaidRes.headers['payment-required'], 'base64').toString('utf8')
+      )
+      const accepted = paymentRequired.accepts[0]
+      const paymentPayload = Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted,
+          payload: { transaction: 'AAAA...signed-soroban-auth' },
+          resource: paymentRequired.resource,
+          extensions: paymentRequired.extensions,
+        })
+      ).toString('base64')
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const res = await request(app)
+          .post('/api/escrows/initialize')
+          .set('Authorization', 'Bearer test-token')
+          .set('payment-signature', paymentPayload)
+          .send(validEscrowBody)
+
+        expect(res.status).toBe(200)
+        expect(res.headers['payment-response']).toBeDefined()
+        expect(
+          warnSpy.mock.calls.some(([line]) =>
+            String(line).includes('"event":"x402.bazaar_catalog_rejected"')
+          )
+        ).toBe(true)
+      } finally {
+        warnSpy.mockRestore()
+      }
     })
 
     it.each([

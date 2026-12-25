@@ -9,10 +9,10 @@ flowchart TD
     C0 --> C[Wait for Hasura /healthz\n0.5s poll interval\n120s timeout]
     C --> D[Register database sources\npg_add_source for each tenant]
     D --> E[Apply migrations\nhasura migrate apply × N tenants]
-    E --> E1[Re-run 01-init-roles.sh\nrepair tenant role grants]
-    E1 --> F[Deploy metadata\nsetup-tenant.sh × N tenants, in parallel]
-    F --> G[Reload metadata\nhasura metadata reload]
-    G --> H[Register cron triggers\ncreate_cron_trigger\ncreate, replace if exists]
+    E --> F[Deploy metadata\nsetup-tenant.sh × N tenants, in parallel]
+    F --> G[Apply global GraphQL allowlist\nquery collections + allow list]
+    G --> MR[Reload metadata\nhasura metadata reload]
+    MR --> H[Register cron triggers\ncreate_cron_trigger\ncreate, replace if exists]
     H --> I[Apply seeds\nhasura seed apply × N tenants]
     I --> J[Health checks\nHasura · Postgres · webhook]
     J --> K([DEPLOYMENT SUMMARY\nlogs + JSON report])
@@ -162,13 +162,21 @@ Nothing in `docker-compose.yml` is published on all host interfaces.
 | Service | Binding | Notes |
 | --- | --- | --- |
 | Postgres | not published | `docker compose exec postgres psql -U postgres` |
-| Hasura | `127.0.0.1:${HASURA_PORT:-8080}` | reverse proxy / platform exposes it |
+| Hasura API proxy | `127.0.0.1:${HASURA_PORT:-8080}` | Nginx rate- and body-size-limits requests before forwarding to Hasura |
 | Webhook | `127.0.0.1:${WEBHOOK_PORT:-3000}` | reverse proxy / platform exposes it |
 
 Local tools that need Postgres can copy `docker-compose.override.example.yml`
 to `docker-compose.override.yml` (git-ignored); it publishes
 `127.0.0.1:${POSTGRES_PORT:-5433}` only. `docker-compose-test.yml` binds every
 port — including the Hasura console on 9696 — to `127.0.0.1`.
+
+`bin/start` applies the base query collection and global allowlist after all
+tenant metadata has been tracked, then reloads Hasura metadata. The main Compose
+stack enables the allowlist and routes Hasura traffic through the Nginx proxy.
+The Community Edition does not enforce the API depth, node, time, or rate
+values in `metadata/base/api_limits.yaml`. See
+[Hasura GraphQL request protection](hasura-graphql-protection.md) for the
+enforced controls and local verification steps.
 
 ## Database roles
 `docker/postgres/init/01-init-roles.sh` runs as the postgres superuser when the
