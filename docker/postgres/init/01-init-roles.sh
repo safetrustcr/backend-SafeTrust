@@ -106,12 +106,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA safetrust
 ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA safetrust
     GRANT USAGE, SELECT ON SEQUENCES TO webhook;
 
--- No CREATE for the hasura role: migrations are the only step that needs DDL,
--- so bin/start and bin/prepare-test-db grant CREATE on the tenant schemas — and
--- on `public`, where migration 1779300000001 stages legacy tables — immediately
--- before applying migrations and revoke it immediately after. A stack that is
--- merely `docker compose up`-ed therefore never has a role that can create or
--- drop objects. tests/db/assert-webhook-role.sh checks the window is closed.
+-- CREATE on the tenant schemas and `public` is granted only while applying
+-- migrations. Hasura owns application objects so migrations can alter them;
+-- ownership also permits DDL on those objects outside that window.
+-- tests/db/assert-webhook-role.sh checks that webhook remains DDL-restricted.
 GRANT USAGE ON SCHEMA public TO hasura;
 
 -- Legacy migrations create some objects unqualified in public before the
@@ -182,6 +180,51 @@ BEGIN
     END LOOP;
 END
 $$;
+
+# Existing migrations may alter objects created by the former postgres source.
+# Transfer application objects (but not extension-owned objects) to hasura.
+SELECT format(
+    'ALTER %s %s OWNER TO hasura',
+    CASE c.relkind
+        WHEN 'S' THEN 'SEQUENCE'
+        WHEN 'v' THEN 'VIEW'
+        WHEN 'm' THEN 'MATERIALIZED VIEW'
+        WHEN 'f' THEN 'FOREIGN TABLE'
+        ELSE 'TABLE'
+    END,
+    c.oid::regclass
+)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname IN (:'tenant_schema', 'public')
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM pg_depend d
+      WHERE d.classid = 'pg_class'::regclass
+        AND d.objid = c.oid
+        AND d.deptype = 'e'
+  )
+ORDER BY CASE WHEN c.relkind = 'S' THEN 1 ELSE 0 END, c.oid
+\gexec
+
+SELECT format(
+    'ALTER %s %s OWNER TO hasura',
+    CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+    p.oid::regprocedure
+)
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname IN (:'tenant_schema', 'public')
+  AND p.prokind IN ('f', 'p')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM pg_depend d
+      WHERE d.classid = 'pg_proc'::regclass
+        AND d.objid = p.oid
+        AND d.deptype = 'e'
+  )
+\gexec
 
 ALTER DEFAULT PRIVILEGES FOR ROLE hasura IN SCHEMA :"tenant_schema"
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO hasura;

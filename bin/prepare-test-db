@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Migrations for the test stack (docker-compose-test.yml: migrate-test).
 #
-# Migrations run through the Hasura data source, whose role has DML only. This
-# script grants CREATE on the tenant schemas — and on `public`, where the legacy
-# migration stages tables before moving them — immediately before
-# `hasura migrate apply` and revokes it immediately after, so the hasura role
-# never holds DDL outside the migration run (even when a migration fails).
+# Migrations run through the Hasura data source. The role initializer transfers
+# existing application-object ownership to hasura; this script grants temporary
+# database/schema CREATE for migrations and revokes it afterward, including on
+# failure.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -49,7 +48,7 @@ POSTGRES_USER="$PGUSER" POSTGRES_DB="$PGDATABASE" \
   bash docker/postgres/init/01-init-roles.sh
 
 set_migration_ddl() {
-  local action="$1" preposition
+  local action="$1" preposition failed=0 db
   case "$action" in
     GRANT) preposition="TO" ;;
     REVOKE) preposition="FROM" ;;
@@ -59,11 +58,31 @@ set_migration_ddl() {
       ;;
   esac
   for db in safetrust hotel_industry; do
-    psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
-      -c "${action} CREATE ON DATABASE ${db} ${preposition} hasura"
-    psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
-      -c "${action} CREATE ON SCHEMA ${db}, public ${preposition} hasura"
+    if ! psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
+        -c "${action} CREATE ON DATABASE ${db} ${preposition} hasura"; then
+      echo "[migrate-test] could not set database privileges (${action}) on ${db}" >&2
+      if [[ "$action" == "GRANT" ]]; then
+        exit 1
+      fi
+      failed=1
+    fi
+    if ! psql -X -q -v ON_ERROR_STOP=1 -d "$db" \
+        -c "${action} CREATE ON SCHEMA ${db}, public ${preposition} hasura"; then
+      echo "[migrate-test] could not set schema privileges (${action}) on ${db}" >&2
+      if [[ "$action" == "GRANT" ]]; then
+        exit 1
+      fi
+      failed=1
+    fi
   done
+  return "$failed"
+}
+
+cleanup_migration_ddl() {
+  if ! set_migration_ddl REVOKE; then
+    echo "[migrate-test] could not revoke all temporary migration DDL privileges" >&2
+    return 1
+  fi
 }
 
 for ((attempt=0; ; attempt++)); do
@@ -85,7 +104,7 @@ for tenant in safetrust hotel_industry; do
     -H 'Content-Type: application/json' -d "$payload" >/dev/null
 done
 
-trap 'set_migration_ddl REVOKE >/dev/null 2>&1 || true' EXIT
+trap cleanup_migration_ddl EXIT
 set_migration_ddl GRANT
 for tenant in safetrust hotel_industry; do
   echo "[migrate-test] Migrating tenant: $tenant"
