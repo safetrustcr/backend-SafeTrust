@@ -20,7 +20,7 @@ import { CHANNEL, fakeChain, memoryLogger, onChain, testConfig } from './helpers
 const url = process.env.MPP_SESSION_TEST_DATABASE_URL
 const describeDb = url ? describe : describe.skip
 const migration = (file: string) =>
-  readFileSync(join(__dirname, '../../../../migrations/safetrust/1796700000000_mpp_session_channels', file), 'utf8')
+  readFileSync(join(__dirname, '../../../../migrations/safetrust/1796700000001_mpp_session_channels', file), 'utf8')
 
 const config = testConfig()
 const PRICE = 50_000n
