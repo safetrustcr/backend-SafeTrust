@@ -16,9 +16,11 @@ describe('property.repository', () => {
     const result = await searchProperties({
       location: 'San Juan',
       minBedrooms: 2,
+      minPrice: '20.00',
       maxPrice: '100.00',
       maxTotalPrice: '500.00',
       propertyType: ['house', 'cottage'],
+      petFriendly: true,
       guests: 4,
       checkIn: '2099-12-15',
       checkOut: '2099-12-20',
@@ -36,6 +38,8 @@ describe('property.repository', () => {
     expect(sql).toContain('property_type')
     expect(sql).toContain('$9::text[]')
     expect(sql).toContain('$10::numeric')
+    expect(sql).toContain('$13::numeric')
+    expect(sql).toContain('$14::boolean')
     expect(sql).toContain('($7::date - $6::date)::integer')
     expect(sql).toContain("r.status <> 'cancelled'")
     expect(sql).toContain("h.status IN ('pending_payment', 'active')")
@@ -52,6 +56,8 @@ describe('property.repository', () => {
       '500.00',
       2,
       1,
+      '20.00',
+      true,
     ])
   })
 

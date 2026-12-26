@@ -21,9 +21,11 @@ export interface PropertySearchFilters {
   guests: number
   location?: string
   minBedrooms?: number
+  minPrice?: string
   maxPrice?: string
   maxTotalPrice?: string
   propertyType?: PropertyType[]
+  petFriendly?: boolean
   limit: number
   offset: number
 }
@@ -48,11 +50,11 @@ export async function searchProperties(filters: PropertySearchFilters): Promise<
        CROSS JOIN LATERAL safetrust.search_apartments(
          $1::text,
          $2::text,
-         NULL::numeric,
+         $13::numeric,
          $3::numeric,
          b.bedroom_filter,
          $4::integer,
-         NULL::boolean,
+         $14::boolean,
          NULL::boolean,
          $8::integer,
          0,
@@ -110,6 +112,8 @@ export async function searchProperties(filters: PropertySearchFilters): Promise<
       filters.maxTotalPrice ?? null,
       filters.limit + 1,
       filters.offset,
+      filters.minPrice ?? null,
+      filters.petFriendly ?? null,
     ]
   )
 

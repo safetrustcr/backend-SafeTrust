@@ -15,9 +15,11 @@ export async function searchProperties(
     guests,
     location,
     min_bedrooms,
+    min_price,
     max_price,
     max_total_price,
     property_type,
+    pet_friendly,
     page,
     limit,
   } = propertySearchQuerySchema.parse(req.query)
@@ -29,9 +31,11 @@ export async function searchProperties(
       guests,
       location,
       minBedrooms: min_bedrooms,
+      minPrice: min_price,
       maxPrice: max_price,
       maxTotalPrice: max_total_price,
       propertyType: property_type,
+      petFriendly: pet_friendly,
       limit,
       offset: (page - 1) * limit,
     })

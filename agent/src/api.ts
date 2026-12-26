@@ -51,9 +51,11 @@ export interface SearchPropertiesParams {
   checkOut: string;
   guests: number;
   minBedrooms?: number;
+  minPrice?: string;
   maxPrice?: number;
   maxTotalPrice?: string;
   propertyType?: PropertyType[];
+  petFriendly?: boolean;
   page?: number;
   limit?: number;
 }
@@ -369,12 +371,16 @@ export class SafeTrustApiClient {
       qs.set('bedrooms', String(params.minBedrooms));
       qs.set('min_bedrooms', String(params.minBedrooms));
     }
+    if (params.minPrice !== undefined) qs.set('min_price', params.minPrice);
     if (params.maxPrice !== undefined) qs.set('max_price', String(params.maxPrice));
     if (params.maxTotalPrice !== undefined) {
       qs.set('max_total_price', params.maxTotalPrice);
     }
     if (params.propertyType !== undefined) {
       qs.set('property_type', params.propertyType.join(','));
+    }
+    if (params.petFriendly !== undefined) {
+      qs.set('pet_friendly', String(params.petFriendly));
     }
     if (params.page !== undefined) qs.set('page', String(params.page));
     if (params.limit !== undefined) qs.set('limit', String(params.limit));

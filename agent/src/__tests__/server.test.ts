@@ -139,11 +139,16 @@ describe('MCP Booking Agent Server', () => {
     const searchOut = await client.callTool({
       name: 'search_properties',
       arguments: {
+        check_in: '2099-12-15',
+        check_out: '2099-12-20',
         guests: 4,
         min_bedrooms: 2,
+        min_price: '20.00',
         max_price: 100,
         property_type: ['house', 'cottage'],
         max_total_price: '200.00',
+        pet_friendly: true,
+        page: 2,
       },
     });
     const searchText = getToolText(searchOut);
@@ -164,6 +169,9 @@ describe('MCP Booking Agent Server', () => {
     expect(searchUrl?.searchParams.get('property_type')).toBe('house,cottage');
     expect(searchUrl?.searchParams.get('max_price')).toBe('100');
     expect(searchUrl?.searchParams.get('max_total_price')).toBe('200.00');
+    expect(searchUrl?.searchParams.get('min_price')).toBe('20.00');
+    expect(searchUrl?.searchParams.get('pet_friendly')).toBe('true');
+    expect(searchUrl?.searchParams.get('page')).toBe('2');
 
     // Calling fund_deposit without elicitation returns confirmation_id and does NOT sign
     const prepOut = await client.callTool({
@@ -1013,7 +1021,7 @@ describe('MCP Booking Agent Server', () => {
         expectedAssetContract: customUsdc,
       },
     });
-    expect(lines[0]).toContain('search_properties   FREE (session)  2 found');
+    expect(lines[0]).toContain('search_properties   FREE (session)  2 returned');
     expect(lines[1]).toContain('Villa Arenal Vista: 150.00 total, 45.00 deposit');
     expect(lines[2]).toContain('hold_dates          0.01 USDC x402  held until 14:32');
     expect(lines[3]).toContain('user: yes');

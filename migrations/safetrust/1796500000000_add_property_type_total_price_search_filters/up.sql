@@ -1,7 +1,3 @@
-UPDATE safetrust.apartments
-SET category = COALESCE(NULLIF(LOWER(BTRIM(category)), ''), 'apartment')
-WHERE category IS DISTINCT FROM COALESCE(NULLIF(LOWER(BTRIM(category)), ''), 'apartment');
-
 ALTER TABLE safetrust.apartments
   ALTER COLUMN category SET DEFAULT 'apartment';
 

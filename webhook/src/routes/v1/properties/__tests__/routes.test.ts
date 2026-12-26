@@ -104,7 +104,7 @@ describe('agent property routes', () => {
 
     const response = await request(createApp())
       .get(
-        `/api/v1/properties/search?${query}&min_bedrooms=2&max_price=100.00&max_total_price=200.00&property_type=APARTMENT`
+        `/api/v1/properties/search?${query}&min_bedrooms=2&min_price=20.00&max_price=100.00&max_total_price=200.00&property_type=APARTMENT&pet_friendly=true`
       )
       .set('Authorization', 'Bearer valid-token')
 
@@ -130,9 +130,11 @@ describe('agent property routes', () => {
       has_more: false,
     })
     expect(searchProperties).toHaveBeenCalledWith(expect.objectContaining({
+      minPrice: '20.00',
       maxPrice: '100.00',
       maxTotalPrice: '200.00',
       propertyType: ['apartment'],
+      petFriendly: true,
     }))
   })
 
