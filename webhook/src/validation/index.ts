@@ -407,6 +407,16 @@ export const createAgentApprovalSchema = z.object({
 }).passthrough()
 export type CreateAgentApprovalBody = z.infer<typeof createAgentApprovalSchema>
 
+/**
+ * `:id` on the approvals router. Checking it before the handler turns a
+ * malformed id into a 400 instead of a driver error from comparing it to a
+ * uuid column.
+ */
+export const agentApprovalParamsSchema = z.object({
+  id: databaseUuid,
+})
+export type AgentApprovalParams = z.infer<typeof agentApprovalParamsSchema>
+
 export const agentApprovalDecisionSchema = z.object({
   note: z.string().trim().max(500).optional(),
 }).passthrough().default({})
