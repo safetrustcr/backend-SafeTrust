@@ -13,7 +13,7 @@ npm run build && npm start     # service + close job (needs MPP_SESSION_ENABLED=
 npm run close-job              # one close-job pass, for cron
 ```
 
-Apply `migrations/safetrust/1796700000000_mpp_session_channels/up.sql` before starting.
+Apply `migrations/safetrust/1796700000001_mpp_session_channels/up.sql` before starting.
 
 ## Dependency notes
 

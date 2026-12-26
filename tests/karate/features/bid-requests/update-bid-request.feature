@@ -18,7 +18,7 @@ Feature: PATCH /api/bid-requests/:id
     Then status 200
     And match response.bid.current_status == 'APPROVED'
     
-    * def bidState = db.query("SELECT current_status FROM bid_requests WHERE id = '11111111-1111-1111-1111-111111111111'")
+    * def bidState = db.query("SELECT current_status FROM safetrust.bid_requests WHERE id = '11111111-1111-1111-1111-111111111111'")
     And match bidState[0].current_status == 'APPROVED'
 
   Scenario: Owner cancels PENDING bid → 200, status = CANCELLED
@@ -30,7 +30,7 @@ Feature: PATCH /api/bid-requests/:id
     Then status 200
     And match response.bid.current_status == 'CANCELLED'
     
-    * def bidState = db.query("SELECT current_status FROM bid_requests WHERE id = '11111111-1111-1111-1111-111111111111'")
+    * def bidState = db.query("SELECT current_status FROM safetrust.bid_requests WHERE id = '11111111-1111-1111-1111-111111111111'")
     And match bidState[0].current_status == 'CANCELLED'
 
   Scenario: Non-owner tries to update → 403
@@ -44,7 +44,7 @@ Feature: PATCH /api/bid-requests/:id
 
   Scenario: Invalid transition (CANCELLED → APPROVED) → 400
     # First cancel it
-    * db.execute("UPDATE bid_requests SET current_status = 'CANCELLED' WHERE id = '11111111-1111-1111-1111-111111111111'")
+    * db.execute("UPDATE safetrust.bid_requests SET current_status = 'CANCELLED' WHERE id = '11111111-1111-1111-1111-111111111111'")
     
     Given path '/api/bid-requests/11111111-1111-1111-1111-111111111111'
     And header Authorization = 'Bearer ' + validToken

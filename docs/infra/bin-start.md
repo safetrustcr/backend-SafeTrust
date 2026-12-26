@@ -192,6 +192,7 @@ manual step or a volume reset.
 | `postgres` | migrations only (`bin/start`, `migrate-test`) | superuser, never used by a running service |
 | `hasura` | Hasura data source | `USAGE` + table privileges on the `safetrust` and `hotel_industry` schemas; `CREATE` only inside the migration run; no superuser, no access to the catalog database |
 | `hasura_metadata` | Hasura metadata | owns the separate `hasura_metadata` database |
+| `mpp` | MPP PostgreSQL store | `CONNECT` to `safetrust`; `USAGE` on its schema and DML only on the MPP store and settlement tables |
 | `webhook` | webhook | `SELECT/INSERT/UPDATE/DELETE` on `safetrust`; on `hotel_industry` only reads escrows and reads/writes conversations and messages; no `CREATE`, no `TRUNCATE`, no `COPY … PROGRAM` |
 
 Migrations run through the Hasura data source, so they are the only step that
@@ -202,17 +203,23 @@ before moving them) immediately before `hasura migrate apply` and revokes it
 immediately after. `bin/start` closes that window from its exit trap too, so a
 failed or interrupted migration run still revokes it, and a stack that is only
 `docker compose up`-ed has no role that can create or drop objects.
+After migrations, `bin/start` and `bin/prepare-test-db` rerun the initializer so
+the admin role can repair the webhook's narrowly-scoped hotel-table grants on
+both fresh and existing databases.
 New tables inherit the webhook grants through `ALTER DEFAULT PRIVILEGES`; the
 tables moved out of `public` are covered by migration
 `1779400000002_grant_webhook_role`. Migration
 `1796000000004_grant_webhook_schema_usage` grants the webhook role schema
 `USAGE` in the SafeTrust tenant database; schema privileges are database-local.
+Migration `1796300000000_fix_hotel_access` grants only the hotel escrow,
+conversation, and message access used by booking notifications.
 
 `bin/test` runs `tests/db/assert-webhook-role.sh` (compose service
 `db-privileges`) after migrations; it fails the suite if the webhook role can
 `CREATE TABLE`, create a schema, drop/truncate a table, or run
-`COPY … PROGRAM`, and if the hasura role still holds `CREATE` on `safetrust`,
-`hotel_industry` or `public` once the migration run is over.
+`COPY … PROGRAM`, verifies required hotel escrow/message reads, and checks that
+the hasura role no longer holds `CREATE` on `safetrust`, `hotel_industry` or
+`public` once the migration run is over.
 
 ## Secrets
 Required variables (no defaults, so a missing value fails fast):

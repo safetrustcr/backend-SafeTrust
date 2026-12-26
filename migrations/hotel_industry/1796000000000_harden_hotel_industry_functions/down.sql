@@ -1,10 +1,5 @@
--- Revert the hotel_industry function hardening. The roles are kept (dropping
--- them would break existing connections).
-
-ALTER ROLE hasura RESET statement_timeout; -- security-reviewed: revert role timeout
-ALTER ROLE hasura RESET idle_in_transaction_session_timeout; -- security-reviewed: revert role timeout
-ALTER ROLE webhook RESET statement_timeout; -- security-reviewed: revert role timeout
-ALTER ROLE webhook RESET idle_in_transaction_session_timeout; -- security-reviewed: revert role timeout
+-- Revert the hotel_industry function hardening. Role timeouts remain managed
+-- by the administrative Docker initialization path.
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA hotel_industry GRANT EXECUTE ON FUNCTIONS TO PUBLIC; -- security-reviewed: revert the default-privilege change
 
