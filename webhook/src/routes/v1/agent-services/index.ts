@@ -1,9 +1,13 @@
 import { NextFunction, Request, RequestHandler, Response, Router } from 'express'
 import { paymentMiddleware } from '@x402/express'
 import { getActiveX402ResourceServer, getX402Config } from '../../../config/x402'
+import { optionalAuthMiddleware } from '../../../middleware/auth.middleware'
 import { publicRateLimit } from '../../../middleware/rate-limit'
 import { validate } from '../../../middleware/validate'
-import { requireX402Enabled } from '../../../middleware/x402-payment.middleware'
+import {
+  requireAgentPerCallLimit,
+  requireX402Enabled,
+} from '../../../middleware/x402-payment.middleware'
 import { findPropertyExists } from '../../../repositories/property.repository'
 import { NotFoundError } from '../../../utils/errors'
 import {
@@ -107,6 +111,8 @@ router.get(
   validate(propertyAvailabilityParamsSchema, 'params'),
   requireX402Enabled,
   ensurePropertyExists,
+  optionalAuthMiddleware,
+  requireAgentPerCallLimit(AGENT_SERVICE_PRICE_USDC),
   x402AgentServiceGate(
     AGENT_SERVICE_PRICE_USDC,
     'GET /properties/:id/verification',
@@ -121,6 +127,8 @@ router.get(
   validate(propertyAvailabilityQuerySchema, 'query'),
   requireX402Enabled,
   ensurePropertyExists,
+  optionalAuthMiddleware,
+  requireAgentPerCallLimit(AGENT_SERVICE_PRICE_USDC),
   x402AgentServiceGate(
     AGENT_SERVICE_PRICE_USDC,
     'GET /properties/:id/booking-conditions',

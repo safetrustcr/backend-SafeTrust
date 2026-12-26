@@ -388,6 +388,66 @@ export type ResolveDisputeBody = z.infer<typeof resolveDisputeSchema>
 
 export const reconciliationSyncSchema = z.object({}).passthrough().optional()
 
+/**
+ * The limits columns are NUMERIC(20,7): at most 13 integer digits and 7
+ * fractional digits. Amounts above this would fail the insert with a generic
+ * 500, so validate the bound here and report the offending field as a 400.
+ */
+const MAX_SPENDING_LIMIT_INTEGER_DIGITS = 13
+
+const SPENDING_LIMIT_DECIMAL_PATTERN = /^\d+(\.\d{1,7})?$/
+
+/**
+ * Decimal string (at most 7 fractional digits) -> exact scaled integer, or
+ * null when the value is malformed. The format check must run first: BigInt("x")
+ * throws, and Zod refinements still execute after an earlier regex failure.
+ */
+function spendingLimitToAtomic(value: string): bigint | null {
+  if (!SPENDING_LIMIT_DECIMAL_PATTERN.test(value)) return null
+  const [intPart, fracPart = ''] = value.split('.')
+  return BigInt(`${intPart}${`${fracPart}0000000`.slice(0, 7)}`)
+}
+
+/** A spending limit: a decimal string with at most 7 decimals, greater than 0. */
+const spendingLimitAmount = z
+  .string()
+  .regex(SPENDING_LIMIT_DECIMAL_PATTERN, 'Must be a decimal string with at most 7 decimals')
+  .refine(
+    (value) =>
+      value.split('.')[0].replace(/^0+/, '').length <= MAX_SPENDING_LIMIT_INTEGER_DIGITS,
+    'Must be at most 9999999999999.9999999'
+  )
+  .refine((value) => {
+    const atomic = spendingLimitToAtomic(value)
+    return atomic !== null && atomic > 0n
+  }, 'Must be greater than 0')
+
+export const updateAgentSpendingLimitsSchema = z
+  .object({
+    max_per_call: spendingLimitAmount,
+    session_budget: spendingLimitAmount,
+    max_deposit: spendingLimitAmount,
+  })
+  .superRefine((value, context) => {
+    // Compare exact scaled integers: Number() rounds large decimal strings so
+    // two different amounts could pass or fail the check incorrectly. Skip the
+    // comparison when either side is malformed; its field refinement reports it.
+    const maxPerCallAtomic = spendingLimitToAtomic(value.max_per_call)
+    const sessionBudgetAtomic = spendingLimitToAtomic(value.session_budget)
+    if (
+      maxPerCallAtomic !== null &&
+      sessionBudgetAtomic !== null &&
+      maxPerCallAtomic > sessionBudgetAtomic
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['max_per_call'],
+        message: 'Must be less than or equal to session_budget',
+      })
+    }
+  })
+export type UpdateAgentSpendingLimitsBody = z.infer<typeof updateAgentSpendingLimitsSchema>
+
 // ── Agent deposit approvals (issue #943) ──────────────────────────────────────
 export const agentApprovalStatusSchema = z.enum([
   'pending',

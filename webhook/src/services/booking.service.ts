@@ -11,6 +11,7 @@ import { getQuoteForProperty, QuoteResult } from './quote'
 import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.service'
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
 import { postAgentBookingCreatedMessage } from './agent-event-message.service'
+import { assertDepositWithinLimit } from './agent-spending-limits.service'
 import {
   claimApprovalForSubmit,
   releaseApprovalClaim,
@@ -130,6 +131,8 @@ interface ReservationAttemptRow {
   check_in_date: Date | string
   check_out_date: Date | string
   contract_id: string | null
+  /** Amount deployed in the reservation's escrow, when one exists. */
+  escrow_amount: string | null
   unsigned_xdr: string | null
   created_via: 'web' | 'agent'
 }
@@ -322,6 +325,7 @@ async function loadReservationAttempt(
     SELECT r.id, r.apartment_id, r.guest_id, r.check_in_date, r.check_out_date,
            r.created_via,
            e.contract_id AS contract_id,
+           e.amount AS escrow_amount,
            tx.unsigned_xdr AS unsigned_xdr
     FROM safetrust.reservations r
     LEFT JOIN safetrust.trustless_work_escrows e
@@ -466,9 +470,20 @@ async function resumeBookingAttempt(params: {
   userId: string
   tenantId: string
   payerWallet?: string | null
+  /** Caller's session type; agent sessions are limited by max_deposit. */
+  createdVia?: 'web' | 'agent'
 }): Promise<CreateBookingResult> {
-  const { reservationId, propertyId, checkIn, checkOut, guests, userId, tenantId, payerWallet } =
-    params
+  const {
+    reservationId,
+    propertyId,
+    checkIn,
+    checkOut,
+    guests,
+    userId,
+    tenantId,
+    payerWallet,
+    createdVia = 'web',
+  } = params
 
   const attempt = await loadReservationAttempt(reservationId, tenantId)
   if (!attempt) {
@@ -476,8 +491,27 @@ async function resumeBookingAttempt(params: {
   }
 
   const quote = await getQuoteForProperty(propertyId, checkIn, checkOut, guests)
+
+  // When an escrow is already deployed, its amount is the deposit that was
+  // booked. The host can change warranty_deposit later, so the limit check and
+  // any funding XDR must use the deployed amount, not a fresh quote.
+  let depositAmount: string | number = quote.deposit
+  if (attempt.contract_id) {
+    if (!attempt.escrow_amount) {
+      throw new ServiceUnavailableError('Reservation escrow amount is missing')
+    }
+    depositAmount = attempt.escrow_amount
+  }
+
+  // Resuming can deploy an escrow and issue new funding XDR. An agent session
+  // must not do that for a deposit above its current max_deposit; user
+  // sessions are never limited. The fee was already settled, so nothing is
+  // charged again.
+  if (createdVia === 'agent') {
+    await assertDepositWithinLimit(userId, depositAmount)
+  }
+
   const wallets = await resolveBookingWallets({ userId, payerWallet, ownerId: quote.ownerId })
-  const depositAmount = quote.deposit
 
   let contractId = attempt.contract_id
   let unsignedXdr = attempt.unsigned_xdr
@@ -544,6 +578,8 @@ async function resumeSettledBooking(params: {
   payerWallet?: string | null
   deposit: string | number
   asset: string
+  /** Caller's session type; agent sessions are limited by max_deposit. */
+  createdVia?: 'web' | 'agent'
 }): Promise<CreateBookingResult> {
   const {
     reservationId,
@@ -556,6 +592,7 @@ async function resumeSettledBooking(params: {
     payerWallet,
     deposit,
     asset,
+    createdVia = 'web',
   } = params
 
   const attempt = await loadReservationAttempt(reservationId, tenantId)
@@ -603,6 +640,7 @@ async function resumeSettledBooking(params: {
     userId,
     tenantId,
     payerWallet,
+    createdVia,
   })
 }
 
@@ -716,6 +754,7 @@ export async function createAgentBooking(
         userId,
         tenantId,
         payerWallet,
+        createdVia,
       })
     }
 
@@ -738,6 +777,12 @@ export async function createAgentBooking(
 
     // Recompute quote strictly on the server (never trusting client amounts)
     const quote = await getQuoteForProperty(propertyId, checkIn, checkOut, guests)
+
+    // Agent sessions must not settle a fee or receive funding XDR for a
+    // deposit above their stored max_deposit. User sessions are never limited.
+    if (createdVia === 'agent') {
+      await assertDepositWithinLimit(userId, quote.deposit)
+    }
 
     // The hold is active and unexpired: re-check that the dates are still
     // bookable, then settle the fee. The converted-hold path above returned
@@ -854,13 +899,13 @@ export async function createAgentBooking(
       wallets,
     })
 
-    const createdVia = hold.created_via ?? 'web'
-    if (createdVia === 'agent') {
+    const holdCreatedVia = hold.created_via ?? 'web'
+    if (holdCreatedVia === 'agent') {
       await postAgentBookingCreatedMessage({
         tenantId,
         apartmentId: propertyId,
         guestId: userId,
-        createdVia,
+        createdVia: holdCreatedVia,
         checkIn,
         checkOut,
         dedupeKey: reservationId,
@@ -902,7 +947,14 @@ export async function createAgentBooking(
       payerWallet,
       deposit: quote.deposit,
       asset: quote.asset,
+      createdVia,
     })
+  }
+
+  // Agent sessions must not settle a fee or receive funding XDR for a deposit
+  // above their stored max_deposit. User sessions are never limited.
+  if (createdVia === 'agent') {
+    await assertDepositWithinLimit(userId, quote.deposit)
   }
 
   // Reject unavailable properties and overlapping dates before charging, so
@@ -933,6 +985,7 @@ export async function createAgentBooking(
       payerWallet,
       deposit: quote.deposit,
       asset: quote.asset,
+      createdVia,
     })
   }
 
