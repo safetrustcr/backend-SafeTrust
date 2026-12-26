@@ -321,7 +321,7 @@ export async function findStaleEscrows(
        FROM safetrust.trustless_work_escrows
       WHERE tenant_id = $2
         AND status NOT IN ('completed', 'resolved', 'cancelled')
-        AND updated_at < NOW() - ($2 * INTERVAL '1 day')
+        AND updated_at < NOW() - ($1 * INTERVAL '1 day')
       ORDER BY updated_at ASC`,
     [staleDays, tenantId]
   )

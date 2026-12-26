@@ -49,6 +49,8 @@ export async function createBookingHandler(
       checkOut,
       guests,
       payerWallet: x402?.payer ?? null,
+      createdVia: ctx.actor === 'agent' ? 'agent' : 'web',
+      agentWallet: ctx.actor === 'agent' ? ctx.agentWallet ?? null : null,
       // A proof that already settled is resolved before the eligibility gate,
       // so retrying this booking resumes its own reservation instead of
       // failing on the dates that reservation itself holds.
@@ -70,6 +72,7 @@ export async function createBookingHandler(
           // Binds the receipt to this hold so the same proof cannot be
           // replayed against a different one.
           holdId: holdId ?? null,
+          userId: ctx.uid,
         })
         return {
           reused: receipt.reused,

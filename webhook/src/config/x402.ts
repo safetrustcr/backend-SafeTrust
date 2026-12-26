@@ -6,9 +6,21 @@ import {
 } from '@x402/core/server'
 import { ExactStellarScheme } from '@x402/stellar/exact/server'
 import { Network } from '@x402/core/types'
+import { bazaarResourceServerExtension } from '@x402/extensions/bazaar'
+import {
+  isBazaarDiscoveryEnabled,
+  logX402ExtensionOutcome,
+  parseX402PublicBaseUrl,
+} from './x402-discovery'
 
 export const X402_PRICE = '$0.10'
-export const DEFAULT_TESTNET_FACILITATOR_URL = 'https://x402.org/facilitator'
+/**
+ * Testnet default is Vellar's hosted testnet facilitator, which supports the
+ * Bazaar discovery extension. It is community-run and not independently
+ * audited; discovery is kept on testnet only.
+ */
+export const DEFAULT_TESTNET_FACILITATOR_URL =
+  'https://vellar-facilitator-testnet-production.up.railway.app'
 
 export type StellarPaymentNetwork = 'stellar:testnet' | 'stellar:pubnet'
 
@@ -62,6 +74,8 @@ export interface X402Config {
   facilitatorApiKey?: string
   price: string
   payTo: string
+  /** Public origin advertised in 402 resource URLs when set (X402_PUBLIC_BASE_URL). */
+  publicBaseUrl?: string
 }
 
 /**
@@ -103,6 +117,10 @@ export function getX402Config(): X402Config {
   const facilitatorUrl = rawFacilitatorUrl || (network === 'stellar:testnet' ? DEFAULT_TESTNET_FACILITATOR_URL : '')
 
   const payTo = process.env.SAFETRUST_PLATFORM_WALLET?.trim() || ''
+  // Validated only when enabled: a bad value must not break routes while x402 is off.
+  const publicBaseUrl = enabled
+    ? parseX402PublicBaseUrl(process.env.X402_PUBLIC_BASE_URL)?.origin
+    : undefined
 
   if (enabled) {
     if (!payTo || !validateStellarAddress(payTo)) {
@@ -132,6 +150,7 @@ export function getX402Config(): X402Config {
     facilitatorApiKey,
     price: X402_PRICE,
     payTo,
+    ...(publicBaseUrl ? { publicBaseUrl } : {}),
   }
 }
 
@@ -179,6 +198,12 @@ export function buildX402ResourceServer(
 ): x402ResourceServer {
   const server = new x402ResourceServer(facilitatorClient)
   server.register(network, new ExactStellarScheme())
+  if (isBazaarDiscoveryEnabled(network)) {
+    server.registerExtension(bazaarResourceServerExtension)
+  }
+  server.onAfterSettle(async (ctx) => {
+    logX402ExtensionOutcome(ctx.result)
+  })
   server.onAfterVerify(async (ctx) => {
     if (!ctx.result.isValid) return
     const key = JSON.stringify(ctx.paymentPayload.payload ?? null)

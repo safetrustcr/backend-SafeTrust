@@ -76,6 +76,17 @@ export async function confirmTransactionHandler(
     throw new ValidationError('network must be either "testnet" or "mainnet"')
   }
 
+  // 2b. An agent session may not fund a deposit here. `/api/v1/bookings/:id/submit`
+  //     is the one fund path that claims the guest's approval and binds the XDR
+  //     to the amount the guest approved (issue #943); this endpoint would fund
+  //     the same escrow with neither. A user session pays its own deposit, so it
+  //     keeps this path unchanged.
+  if (action === 'fund' && req.context?.actor === 'agent') {
+    throw new ForbiddenError(
+      'Agent sessions must fund a deposit through /api/v1/bookings/:id/submit so the guest approval is claimed'
+    )
+  }
+
   const uid = req.context?.uid || req.user?.uid
   const tenantId = req.context?.tenantId
   if (!uid || !tenantId) {

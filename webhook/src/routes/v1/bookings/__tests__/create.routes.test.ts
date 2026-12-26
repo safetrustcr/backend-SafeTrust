@@ -60,7 +60,7 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     mockBindSettlementToReservation.mockResolvedValue(undefined)
     mockFindSettledBookingFee.mockResolvedValue(undefined)
     process.env.X402_ENABLED = 'true'
-    process.env.SAFETRUST_PLATFORM_WALLET = 'GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM'
+    process.env.SAFETRUST_PLATFORM_WALLET = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
     setX402Engine({
       validateX402Payment: () =>
         JSON.stringify({
@@ -69,8 +69,6 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
           amount_usdc: 0.10,
           network: 'stellar:testnet',
         }),
-      buildPaymentRequirement: (amount: number) =>
-        JSON.stringify({ maxAmountRequired: amount, network: 'stellar:testnet' }),
     })
   })
 
@@ -86,7 +84,14 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
       .send({ hold_id: HOLD_ID })
 
     expect(res.status).toBe(402)
-    expect(res.body.accepts[0].maxAmountRequired).toBe(0.10)
+    expect(res.body.x402Version).toBe(2)
+    expect(res.body.accepts[0].amount).toBe('1000000')
+    expect(res.body.accepts[0].payTo).toBe(
+      'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
+    )
+    expect(res.body.accepts[0].asset).toBe(
+      'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'
+    )
     // The v2 challenge travels in PAYMENT-REQUIRED alongside the body.
     expect(res.headers['payment-required']).toEqual(expect.any(String))
   })
@@ -188,6 +193,72 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     expect(mockWithTransaction).not.toHaveBeenCalled()
     // A retry of an already-converted hold must not settle the fee again
     expect(mockSettleBookingFee).not.toHaveBeenCalled()
+  })
+
+  describe('stay terms sent with hold_id', () => {
+    const OTHER_APT_ID = '99999999-9999-4999-8999-999999999999'
+    const holdRow = (status: string) => ({
+      id: HOLD_ID,
+      tenant_id: 'safetrust',
+      apartment_id: APT_ID,
+      user_id: 'agent-1',
+      check_in: new Date('2099-03-10T00:00:00.000Z'),
+      check_out: new Date('2099-03-13T00:00:00.000Z'),
+      guests: 2,
+      status,
+      expires_at: new Date(Date.now() + 600000),
+      is_expired: false,
+      reservation_id: status === 'converted' ? 'res-existing-123' : null,
+      contract_id: status === 'converted' ? 'CAATN5DEXISTING000000000000000000000000000000000000000001' : null,
+      unsigned_xdr: status === 'converted' ? 'AAAA_EXISTING_UNSIGNED_XDR_123' : null,
+      quote_deposit: '50.00',
+      asset_code: 'USDC',
+    })
+    const stay = { check_in: '2099-03-10', check_out: '2099-03-13', guests: 2 }
+
+    it.each([
+      ['property_id', { property_id: OTHER_APT_ID }],
+      ['check_in', { check_in: '2099-03-11' }],
+      ['check_out', { check_out: '2099-03-14' }],
+      ['guests', { guests: 3 }],
+    ])('rejects a hold whose %s differs from the request before settling', async (field, change) => {
+      mockQuery.mockResolvedValueOnce({ rows: [holdRow('active')] })
+
+      const res = await request(app('agent-1'))
+        .post('/api/v1/bookings')
+        .set('x-payment', 'valid-x402-proof')
+        .send({ hold_id: HOLD_ID, property_id: APT_ID, ...stay, ...change })
+
+      expect(res.status).toBe(409)
+      expect(res.body.code).toBe('hold_terms_mismatch')
+      expect(res.body.error).toContain(field)
+      expect(mockSettleBookingFee).not.toHaveBeenCalled()
+      expect(mockWithTransaction).not.toHaveBeenCalled()
+    })
+
+    it('does not return a converted hold’s booking for a different property', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [holdRow('converted')] })
+
+      const res = await request(app('agent-1'))
+        .post('/api/v1/bookings')
+        .set('x-payment', 'valid-x402-proof')
+        .send({ hold_id: HOLD_ID, property_id: OTHER_APT_ID, ...stay })
+
+      expect(res.status).toBe(409)
+      expect(res.body.code).toBe('hold_terms_mismatch')
+    })
+
+    it('keeps a hold with matching terms convertible', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [holdRow('converted')] })
+
+      const res = await request(app('agent-1'))
+        .post('/api/v1/bookings')
+        .set('x-payment', 'valid-x402-proof')
+        .send({ hold_id: HOLD_ID, property_id: APT_ID.toUpperCase(), ...stay })
+
+      expect(res.status).toBe(200)
+      expect(res.body.reservation_id).toBe('res-existing-123')
+    })
   })
 
   it('returns 409 when the reservation behind a converted hold was cancelled', async () => {

@@ -1,5 +1,9 @@
 name: Docs Check
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   pull_request:
     branches:
@@ -7,7 +11,7 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
-      - 'scripts/check-docs.mjs'
+      - 'scripts/check-docs*.mts'
       - '.github/workflows/docs-check.yml'
   push:
     branches:
@@ -15,7 +19,7 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
-      - 'scripts/check-docs.mjs'
+      - 'scripts/check-docs*.mts'
       - '.github/workflows/docs-check.yml'
 
 permissions:
@@ -25,6 +29,7 @@ jobs:
   docs-check:
     name: Verify Docs Index & Links
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -38,5 +43,8 @@ jobs:
         with:
           node-version: 24
 
+      - name: Test the docs checker
+        run: node --test scripts/check-docs.test.mts
+
       - name: Check docs index and relative links
-        run: node scripts/check-docs.mjs
+        run: node scripts/check-docs.mts
