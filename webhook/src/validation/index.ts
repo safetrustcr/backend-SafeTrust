@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { amountToStroops } from '../lib/stellar-amounts'
+import { PROPERTY_TYPES } from '../lib/property-types'
 
 const nonEmptyString = z.string().trim().min(1)
 const positiveNumber = z.union([z.number(), z.string()]).refine((value) => {
@@ -10,6 +11,7 @@ const uuid = z.string().uuid()
 const databaseUuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
 const MAX_SAFE_OFFSET = Number.MAX_SAFE_INTEGER
 const MAX_RESERVATION_LIMIT = 100
+const nonNegativeAmountQuery = z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/)
 
 function isValidCalendarDate(value: string): boolean {
   const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)
@@ -137,7 +139,21 @@ export const propertySearchQuerySchema = z.object({
     z.string().regex(/^[1-9]\d*$/).transform(Number),
     z.number().int().positive(),
   ]).refine(isDatabaseInteger, 'Must be a 32-bit integer').optional(),
-  max_price: z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/).optional(),
+  min_price: nonNegativeAmountQuery.optional(),
+  max_price: nonNegativeAmountQuery.optional(),
+  max_total_price: nonNegativeAmountQuery.optional(),
+  pet_friendly: z.preprocess(
+    (value) => typeof value === 'string' ? value.toLowerCase() : value,
+    z.enum(['true', 'false', '1', '0'])
+  ).transform((value) => value === 'true' || value === '1').optional(),
+  property_type: z.union([z.string(), z.array(z.string())])
+    .transform((value) =>
+      (Array.isArray(value) ? value : [value])
+        .flatMap((type) => type.split(','))
+        .map((type) => type.trim().toLowerCase())
+    )
+    .pipe(z.array(z.enum(PROPERTY_TYPES)).min(1))
+    .optional(),
   page: positiveIntegerQuery.default(1),
   limit: positiveIntegerQuery.refine((value) => value <= 50, 'Must be 50 or less').default(20),
   check_in: futureDateQuery,

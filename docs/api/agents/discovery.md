@@ -6,7 +6,7 @@ The read-only property discovery API is mounted at `/api/v1/properties` before t
 
 | Method | Path | Query parameters |
 |---|---|---|
-| `GET` | `/api/v1/properties/search` | `check_in`, `check_out`, `guests`, `location`, `min_bedrooms`, `max_price`, `page`, `limit` |
+| `GET` | `/api/v1/properties/search` | `check_in`, `check_out`, `guests`, `location`, `min_bedrooms`, `min_price`, `max_price`, `max_total_price`, `property_type`, `pet_friendly`, `page`, `limit` |
 | `GET` | `/api/v1/properties/:id/availability` | `check_in`, `check_out`, `guests` |
 
 Dates use `YYYY-MM-DD` and must be future dates with check-out after check-in. `guests` must be a positive 32-bit integer; search `min_bedrooms` must also fit the positive 32-bit integer range, and `limit` is capped at 50. Invalid query parameters or property IDs return `400` before authentication or payment is attempted.
@@ -29,9 +29,9 @@ See [x402 Bazaar discovery](../../stellar/x402-protocol.md#bazaar-discovery-meta
 
 ## Availability and quote
 
-Search reuses `safetrust.search_apartments` for location, maximum nightly price, and guest-capacity filtering, then applies `min_bedrooms` as a minimum and checks dates. A property is unavailable if it is not an active listing, a reservation with any status other than `cancelled` overlaps `[check_in, check_out)`, or an unexpired `pending_payment` or `active` booking hold overlaps those dates.
+Search reuses `safetrust.search_apartments` for location, maximum nightly price, guest-capacity, property-type, and total-stay-price filtering before pagination. `max_price` is a nightly-price ceiling; `max_total_price` is the quote total for the full stay, calculated as nightly price times the number of nights. `property_type` accepts a comma-separated list of `apartment`, `house`, and `cottage` values (case-insensitive). Each result includes its normalized `property_type`. The quote uses integer-cent arithmetic. A property is unavailable if it is not an active listing, a reservation with any status other than `cancelled` overlaps `[check_in, check_out)`, or an unexpired `pending_payment` or `active` booking hold overlaps those dates.
 
-The quote uses integer-cent arithmetic. `nightly_price` comes from the apartment's `price`; `total` is `nightly_price × nights`; `deposit` is the apartment's fixed `warranty_deposit`; and `asset` is `USDC`. All monetary values are decimal strings, never floating-point numbers. Booking/escrow creation (Issue 21) must use the same `calculatePropertyQuote` function so the displayed quote and escrow amount cannot diverge.
+`nightly_price` comes from the apartment's `price`; `total` is `nightly_price × nights`; `deposit` is the apartment's fixed `warranty_deposit`; and `asset` is `USDC`. All monetary values are decimal strings, never floating-point numbers. Booking/escrow creation (Issue 21) must use the same `calculatePropertyQuote` function so the displayed quote and escrow amount cannot diverge.
 
 Example availability response:
 

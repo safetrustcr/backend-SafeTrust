@@ -40,6 +40,7 @@ const property: PropertyAvailabilityRow = {
   name: 'Bay View',
   description: 'Quiet apartment',
   address: { city: 'San Juan' },
+  property_type: 'apartment',
   nightly_price: '30.00',
   warranty_deposit: '45.00',
   bedrooms: 2,
@@ -122,7 +123,9 @@ describe('agent property routes', () => {
     })
 
     const response = await request(createApp())
-      .get(`/api/v1/properties/search?${query}&min_bedrooms=2&max_price=100.00`)
+      .get(
+        `/api/v1/properties/search?${query}&min_bedrooms=2&min_price=20.00&max_price=100.00&max_total_price=200.00&property_type=APARTMENT&pet_friendly=true`
+      )
       .set('Authorization', 'Bearer valid-token')
 
     expect(response.status).toBe(200)
@@ -132,6 +135,7 @@ describe('agent property routes', () => {
         name: 'Bay View',
         description: 'Quiet apartment',
         address: { city: 'San Juan' },
+        property_type: 'apartment',
         bedrooms: 2,
         max_guests: 4,
         available: true,
@@ -145,6 +149,13 @@ describe('agent property routes', () => {
       limit: 20,
       has_more: false,
     })
+    expect(searchProperties).toHaveBeenCalledWith(expect.objectContaining({
+      minPrice: '20.00',
+      maxPrice: '100.00',
+      maxTotalPrice: '200.00',
+      propertyType: ['apartment'],
+      petFriendly: true,
+    }))
   })
 
   it('returns 401 for an invalid token instead of attempting payment', async () => {
@@ -163,6 +174,19 @@ describe('agent property routes', () => {
 
     expect(response.status).toBe(400)
     expect(response.body.error).toBe('validation_failed')
+  })
+
+  it.each([
+    ['malformed total price', 'max_total_price=1.234'],
+    ['unknown property type', 'property_type=castle'],
+    ['empty property type', 'property_type=house,,cottage'],
+  ])('rejects %s before requesting payment', async (_case, filter) => {
+    const response = await request(createApp())
+      .get(`/api/v1/properties/search?${query}&${filter}`)
+
+    expect(response.status).toBe(400)
+    expect(response.body.error).toBe('validation_failed')
+    expect(searchProperties).not.toHaveBeenCalled()
   })
 
   it('rejects pages that exceed the database function limit before payment', async () => {

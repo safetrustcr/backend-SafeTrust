@@ -38,10 +38,12 @@ describe('MCP Booking Agent Server', () => {
       amountUsdc: 45,
       network: 'testnet',
     });
+    let searchUrl: URL | undefined;
 
     const baseFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
       if (url.includes('/api/v1/properties/search?')) {
+        searchUrl = new URL(url);
         return jsonResponse(searchBody([{ id: 'p1', name: 'Villa Arenal Vista' }]));
       }
       if (url.endsWith('/api/v1/bookings/b1/submit')) {
@@ -115,15 +117,39 @@ describe('MCP Booking Agent Server', () => {
     const searchOut = await client.callTool({
       name: 'search_properties',
       arguments: {
-        check_in: '2026-12-15',
-        check_out: '2026-12-18',
+        check_in: '2099-12-15',
+        check_out: '2099-12-20',
         guests: 4,
         min_bedrooms: 2,
+        min_price: '20.00',
+        max_price: 100,
+        property_type: ['house', 'cottage'],
+        max_total_price: '200.00',
+        pet_friendly: true,
+        page: 2,
       },
     });
     const searchText = getToolText(searchOut);
-    expect(searchText).toContain('Villa Arenal Vista');
-    expect(searchText).not.toContain(secretKey);
+    const searchResult = JSON.parse(searchText);
+    expect(searchResult.properties[0]).toMatchObject({
+      name: 'Villa Arenal Vista',
+      propertyType: 'house',
+      price: 50,
+      isAvailable: true,
+    });
+    expect(searchResult.results_returned).toBe(1);
+    expect(searchResult.has_more).toBe(true);
+    expect(JSON.stringify(searchResult)).not.toContain(secretKey);
+    expect(searchUrl?.pathname).toBe('/api/v1/properties/search');
+    expect(searchUrl?.searchParams.get('check_in')).toBe('2099-12-15');
+    expect(searchUrl?.searchParams.get('check_out')).toBe('2099-12-20');
+    expect(searchUrl?.searchParams.get('guests')).toBe('4');
+    expect(searchUrl?.searchParams.get('property_type')).toBe('house,cottage');
+    expect(searchUrl?.searchParams.get('max_price')).toBe('100');
+    expect(searchUrl?.searchParams.get('max_total_price')).toBe('200.00');
+    expect(searchUrl?.searchParams.get('min_price')).toBe('20.00');
+    expect(searchUrl?.searchParams.get('pet_friendly')).toBe('true');
+    expect(searchUrl?.searchParams.get('page')).toBe('2');
 
     // Calling fund_deposit without elicitation returns confirmation_id and does NOT sign
     const prepOut = await client.callTool({
@@ -460,7 +486,11 @@ describe('MCP Booking Agent Server', () => {
 
     const searchOut = await client.callTool({
       name: 'search_properties',
-      arguments: { check_in: '2026-12-15', check_out: '2026-12-18', guests: 2 },
+      arguments: {
+        check_in: '2099-12-15',
+        check_out: '2099-12-20',
+        guests: 1,
+      },
     });
     expect(searchOut.isError).toBeFalsy();
     const text = getToolText(searchOut);

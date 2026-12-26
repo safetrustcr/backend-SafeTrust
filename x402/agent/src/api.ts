@@ -69,6 +69,7 @@ const propertySearchItemSchema = z.object({
   bedrooms: z.number().int().nullable(),
   max_guests: z.number().int().nullable(),
   available: z.boolean(),
+  property_type: z.string().optional(),
   nights: z.number().int().positive(),
   nightly_price: decimalString,
   total: decimalString,
@@ -317,6 +318,7 @@ export interface PropertyListing {
   bedrooms: number | null;
   maxGuests: number | null;
   available: boolean;
+  propertyType?: string;
   nights: number;
   nightlyPriceUsdc: number;
   totalUsdc: number;
@@ -332,9 +334,17 @@ export interface SearchPropertiesParams {
   minBedrooms?: number;
   /** Maximum nightly price in USDC, at most two decimals. */
   maxPrice?: number;
+  /** Minimum nightly price in USDC. */
+  minPrice?: string;
+  maxTotalPrice?: string;
+  propertyType?: PropertyType[];
+  petFriendly?: boolean;
   page?: number;
   limit?: number;
 }
+
+export const PROPERTY_TYPES = ['apartment', 'house', 'cottage'] as const;
+export type PropertyType = (typeof PROPERTY_TYPES)[number];
 
 export interface SearchPropertiesResponse {
   properties: PropertyListing[];
@@ -750,8 +760,18 @@ export class SafeTrustApiClient {
     if (params.minBedrooms !== undefined) {
       qs.set('min_bedrooms', String(params.minBedrooms));
     }
+    if (params.minPrice !== undefined) qs.set('min_price', params.minPrice);
     if (params.maxPrice !== undefined) {
       qs.set('max_price', formatMaxPrice(params.maxPrice));
+    }
+    if (params.maxTotalPrice !== undefined) {
+      qs.set('max_total_price', params.maxTotalPrice);
+    }
+    if (params.propertyType !== undefined) {
+      qs.set('property_type', params.propertyType.join(','));
+    }
+    if (params.petFriendly !== undefined) {
+      qs.set('pet_friendly', String(params.petFriendly));
     }
     if (params.page !== undefined) qs.set('page', String(params.page));
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
@@ -781,6 +801,7 @@ export class SafeTrustApiClient {
       bedrooms: item.bedrooms,
       maxGuests: item.max_guests,
       available: item.available,
+      propertyType: item.property_type,
       nights: item.nights,
       nightlyPriceUsdc: toAmount(item.nightly_price),
       totalUsdc: toAmount(item.total),

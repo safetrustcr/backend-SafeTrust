@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   DepositSubmissionError,
+  PROPERTY_TYPES,
   SafeTrustApiClient,
   type BookingRecord,
 } from './api';
@@ -248,18 +249,18 @@ export function createBookingAgentServer(
     {
       title: 'Search SafeTrust Properties',
       description:
-        'Search SafeTrust properties for a stay (dates and guests required), optionally by location, bedrooms, or maximum nightly price. Each result says whether it is available for those dates. Free with a session.',
+        'Search SafeTrust properties for a stay. Dates and guests are required; filters include location, bedrooms, pet-friendly status, nightly and total-stay price, and property type.',
       inputSchema: {
         check_in: z.string().min(1).describe('Check-in date (YYYY-MM-DD)'),
         check_out: z.string().min(1).describe('Check-out date (YYYY-MM-DD)'),
         guests: z.number().int().positive().describe('Number of guests'),
         location: z.string().min(1).optional().describe('City, region, or property name filter'),
         min_bedrooms: z.number().int().positive().optional().describe('Minimum bedrooms'),
-        max_price: z
-          .number()
-          .nonnegative()
-          .optional()
-          .describe('Maximum nightly price in USDC (at most two decimals)'),
+        min_price: z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/).optional().describe('Minimum nightly price in USDC'),
+        max_price: z.number().nonnegative().optional().describe('Maximum nightly price in USDC'),
+        max_total_price: z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/).optional().describe('Maximum total price for the full stay'),
+        property_type: z.array(z.enum(PROPERTY_TYPES)).min(1).optional().describe('Property types: apartment, house, or cottage'),
+        pet_friendly: z.boolean().optional().describe('Filter for pet-friendly properties'),
         page: z.number().int().positive().optional().describe('Result page (default 1)'),
         limit: z.number().int().positive().max(50).optional().describe('Max results to return'),
       },
@@ -272,13 +273,18 @@ export function createBookingAgentServer(
           guests: args.guests,
           location: args.location,
           minBedrooms: args.min_bedrooms,
+          minPrice: args.min_price,
           maxPrice: args.max_price,
+          maxTotalPrice: args.max_total_price,
+          propertyType: args.property_type,
+          petFriendly: args.pet_friendly,
           page: args.page,
           limit: args.limit,
         });
         return toolOk({
           fee_usdc: 0,
           billing: 'FREE (session)',
+          results_returned: result.properties.length,
           page: result.page,
           has_more: result.hasMore,
           properties: result.properties,
