@@ -82,8 +82,14 @@ function defaultsView(): AgentSpendingLimits {
  * must be read and written under the canonical id (the column is an FK to
  * `users.id`). Accounts whose id already equals the uid resolve to themselves.
  */
-async function resolveCanonicalUserId(uid: string): Promise<string> {
-  const user = await findUserByUid(uid)
+async function resolveCanonicalUserId(
+  uid: string,
+  client?: Queryable
+): Promise<string> {
+  const user = await findUserByUid(
+    uid,
+    client as Parameters<typeof findUserByUid>[1]
+  )
   return user?.id ?? uid
 }
 
@@ -94,7 +100,7 @@ export async function getAgentSpendingLimits(
   userId: string,
   client: Queryable = db
 ): Promise<AgentSpendingLimits> {
-  const canonicalUserId = await resolveCanonicalUserId(userId)
+  const canonicalUserId = await resolveCanonicalUserId(userId, client)
   const result = await client.query<AgentSpendingLimitsRow>(
     `SELECT ${LIMITS_COLUMNS}
        FROM safetrust.agent_spending_limits
@@ -172,11 +178,11 @@ export function exceedsUsdcLimit(amount: number | string, limit: string): boolea
 }
 
 /**
- * Enforce `max_deposit` for an agent session. Booking creation calls this
- * before charging the fee or issuing funding XDR; the deposit-approval route
- * (#943) must also call it before inserting an approval request. Refuses with
- * `403 { code: "limit_exceeded", limit: "max_deposit" }` when the deposit
- * exceeds the caller's stored limit; user sessions are never limited.
+ * Enforce `max_deposit` for an agent session. Booking creation and resume
+ * call this before charging the fee or issuing funding XDR, and the
+ * deposit-approval route (#943) calls it before storing an approval request.
+ * Refuses with `403 { code: "limit_exceeded", limit: "max_deposit" }` when the
+ * deposit exceeds the caller's stored limit; user sessions are never limited.
  */
 export async function assertDepositWithinLimit(
   userId: string,

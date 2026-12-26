@@ -12,6 +12,11 @@ import { deployBookingEscrow, generateFundEscrowXdr } from './escrow-deployment.
 import { processHelperSubmission, StellarNetwork } from './confirmation.service'
 import { postAgentBookingCreatedMessage } from './agent-event-message.service'
 import { assertDepositWithinLimit } from './agent-spending-limits.service'
+import {
+  claimApprovalForSubmit,
+  releaseApprovalClaim,
+  shouldReleaseApprovalClaim,
+} from './agent-approval.service'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -75,6 +80,10 @@ export interface SubmitBookingParams {
   userId: string
   tenantId: string
   signedXdr: string
+  /** Session kind. An agent session must hold the guest's approval (issue #943). */
+  actor?: 'user' | 'agent'
+  /** Wallet claim from an agent session, recorded on the approval request. */
+  agentWallet?: string | null
 }
 
 export interface SubmitBookingResult {
@@ -458,9 +467,20 @@ async function resumeBookingAttempt(params: {
   userId: string
   tenantId: string
   payerWallet?: string | null
+  /** Caller's session type; agent sessions are limited by max_deposit. */
+  createdVia?: 'web' | 'agent'
 }): Promise<CreateBookingResult> {
-  const { reservationId, propertyId, checkIn, checkOut, guests, userId, tenantId, payerWallet } =
-    params
+  const {
+    reservationId,
+    propertyId,
+    checkIn,
+    checkOut,
+    guests,
+    userId,
+    tenantId,
+    payerWallet,
+    createdVia = 'web',
+  } = params
 
   const attempt = await loadReservationAttempt(reservationId, tenantId)
   if (!attempt) {
@@ -468,6 +488,15 @@ async function resumeBookingAttempt(params: {
   }
 
   const quote = await getQuoteForProperty(propertyId, checkIn, checkOut, guests)
+
+  // Resuming can deploy an escrow and issue new funding XDR. An agent session
+  // must not do that for a deposit above its current max_deposit; user
+  // sessions are never limited. The fee was already settled, so nothing is
+  // charged again.
+  if (createdVia === 'agent') {
+    await assertDepositWithinLimit(userId, quote.deposit)
+  }
+
   const wallets = await resolveBookingWallets({ userId, payerWallet, ownerId: quote.ownerId })
   const depositAmount = quote.deposit
 
@@ -536,6 +565,8 @@ async function resumeSettledBooking(params: {
   payerWallet?: string | null
   deposit: string | number
   asset: string
+  /** Caller's session type; agent sessions are limited by max_deposit. */
+  createdVia?: 'web' | 'agent'
 }): Promise<CreateBookingResult> {
   const {
     reservationId,
@@ -548,6 +579,7 @@ async function resumeSettledBooking(params: {
     payerWallet,
     deposit,
     asset,
+    createdVia = 'web',
   } = params
 
   const attempt = await loadReservationAttempt(reservationId, tenantId)
@@ -595,6 +627,7 @@ async function resumeSettledBooking(params: {
     userId,
     tenantId,
     payerWallet,
+    createdVia,
   })
 }
 
@@ -708,6 +741,7 @@ export async function createAgentBooking(
         userId,
         tenantId,
         payerWallet,
+        createdVia,
       })
     }
 
@@ -900,6 +934,7 @@ export async function createAgentBooking(
       payerWallet,
       deposit: quote.deposit,
       asset: quote.asset,
+      createdVia,
     })
   }
 
@@ -937,6 +972,7 @@ export async function createAgentBooking(
       payerWallet,
       deposit: quote.deposit,
       asset: quote.asset,
+      createdVia,
     })
   }
 
@@ -1151,7 +1187,19 @@ export async function submitAgentBooking(
     throw new ValidationError('Reservation does not have an associated escrow contract')
   }
 
-  // 2. Delegate directly to existing confirmation.service.ts
+  // 2. An agent session may not move the guest's money on its own (issue #943).
+  //    The claim is one conditional UPDATE, so an approval is used at most once
+  //    and a lapsed one never works. A user session pays its own deposit and
+  //    needs no approval.
+  let claimedApprovalId: string | undefined
+  let approvedAmount: string | undefined
+  if (params.actor === 'agent') {
+    const claim = await claimApprovalForSubmit({ reservationId, tenantId })
+    claimedApprovalId = claim.approvalId
+    approvedAmount = claim.amount
+  }
+
+  // 3. Delegate directly to existing confirmation.service.ts
   const network = (process.env.STELLAR_NETWORK as StellarNetwork) || 'testnet'
   const confirmationResult = await processHelperSubmission({
     signedXdr,
@@ -1159,9 +1207,29 @@ export async function submitAgentBooking(
     action: 'fund',
     network,
     isTWGenerated: true,
+    // The signed transfer must move exactly the deposit the guest approved.
+    expectedAmount: approvedAmount,
+    approvalId: claimedApprovalId,
   })
 
   if (!confirmationResult.success) {
+    // The claim is only given back when the submission definitively never
+    // reached the network (`xdr_issued` means it was rejected before the hash
+    // was persisted; `dead_letter` means it failed on-ledger and is terminal).
+    // `pending_confirmation` is still in flight and `ledger_confirmed` is queued
+    // for retry: releasing either would let a second /submit fund the deposit
+    // twice from one approval.
+    const definitive = shouldReleaseApprovalClaim(confirmationResult.stage)
+    if (claimedApprovalId && definitive) {
+      await releaseApprovalClaim(claimedApprovalId)
+    }
+    if (claimedApprovalId && !definitive) {
+      logger.warn('agent.approval.claim_retained', {
+        approvalId: claimedApprovalId,
+        reservationId,
+        stage: confirmationResult.stage,
+      })
+    }
     return {
       success: false,
       reservation_id: reservationId,

@@ -447,3 +447,46 @@ export const updateAgentSpendingLimitsSchema = z
     }
   })
 export type UpdateAgentSpendingLimitsBody = z.infer<typeof updateAgentSpendingLimitsSchema>
+
+// ── Agent deposit approvals (issue #943) ──────────────────────────────────────
+export const agentApprovalStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'declined',
+  'expired',
+  'used',
+])
+
+/**
+ * The agent supplies only the reservation. The deposit, the reservation total
+ * and the remainder are read from the database, so a compromised or confused
+ * agent cannot ask the guest to approve a smaller amount than is charged.
+ */
+export const createAgentApprovalSchema = z.object({
+  reservation_id: databaseUuid,
+}).passthrough()
+export type CreateAgentApprovalBody = z.infer<typeof createAgentApprovalSchema>
+
+/**
+ * `:id` on the approvals router. Checking it before the handler turns a
+ * malformed id into a 400 instead of a driver error from comparing it to a
+ * uuid column.
+ */
+export const agentApprovalParamsSchema = z.object({
+  id: databaseUuid,
+})
+export type AgentApprovalParams = z.infer<typeof agentApprovalParamsSchema>
+
+export const agentApprovalDecisionSchema = z.object({
+  note: z.string().trim().max(500).optional(),
+}).passthrough().default({})
+export type AgentApprovalDecisionBody = z.infer<typeof agentApprovalDecisionSchema>
+
+export const agentApprovalListQuerySchema = z.object({
+  status: agentApprovalStatusSchema.optional(),
+  limit: z.string().regex(/^[1-9]\d*$/)
+    .transform(Number)
+    .refine((value) => value <= 100, 'Must be 100 or less')
+    .optional(),
+}).passthrough()
+export type AgentApprovalListQuery = z.infer<typeof agentApprovalListQuerySchema>

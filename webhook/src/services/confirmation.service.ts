@@ -27,6 +27,7 @@ import {
   fetchPendingRetries,
   type UpsertRetryRecordParams,
 } from '../repositories/confirmation-retry.repository'
+import { releaseApprovalClaim } from './agent-approval.service'
 
 export {
   upsertRetryRecord,
@@ -78,6 +79,8 @@ export interface ConfirmationRetryRecord {
   maxAttempts: number
   nextRetryAt: string
   lastError: string | null
+  /** Deposit approval claimed for the submission this record follows, if any. */
+  approvalId?: string | null
   metadata?: Record<string, unknown>
   createdAt: string
   updatedAt: string
@@ -459,6 +462,147 @@ export interface XdrValidationResult {
   sourceAccount?: string
   targetContractId?: string
   functionName?: string
+  /** Contract amount argument, rendered as 7-decimal string, when one was decoded. */
+  contractAmount?: string
+}
+
+/**
+ * Extra bindings a caller can demand from an otherwise well-formed XDR.
+ * `expectedAmount` is a decimal string in the same `NUMERIC(20,7)` units the
+ * escrow row uses (e.g. `45.0000000`), compared exactly.
+ */
+export interface XdrValidationOptions {
+  expectedAmount?: string | null
+}
+
+/** NUMERIC(20,7) / Stellar 7-decimal units. */
+const XDR_AMOUNT_DECIMALS = 7
+const XDR_AMOUNT_FACTOR = 10n ** BigInt(XDR_AMOUNT_DECIMALS)
+const UINT64_MASK = (1n << 64n) - 1n
+
+/** Parse a 7-decimal amount string into exact integer units; null when unparseable. */
+export function parseXdrAmountUnits(value: string | number | null | undefined): bigint | null {
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  if (!/^-?\d+(\.\d+)?$/.test(text)) return null
+  const negative = text.startsWith('-')
+  const unsigned = negative ? text.slice(1) : text
+  const [whole, fraction = ''] = unsigned.split('.')
+  if (fraction.length > XDR_AMOUNT_DECIMALS) return null
+  const units =
+    BigInt(whole || '0') * XDR_AMOUNT_FACTOR +
+    BigInt(fraction.padEnd(XDR_AMOUNT_DECIMALS, '0') || '0')
+  return negative ? -units : units
+}
+
+/** Render 7-decimal integer units back to a decimal string. */
+export function formatXdrAmountUnits(units: bigint): string {
+  const negative = units < 0n
+  const abs = negative ? -units : units
+  return `${negative ? '-' : ''}${abs / XDR_AMOUNT_FACTOR}.${(abs % XDR_AMOUNT_FACTOR)
+    .toString()
+    .padStart(XDR_AMOUNT_DECIMALS, '0')}`
+}
+
+/** Read a js-stellar-base integer wrapper as a bigint, whatever its shape. */
+function scalarToBigInt(value: any, unsigned = false): bigint | null {
+  if (value === null || value === undefined) return null
+  try {
+    const raw =
+      typeof value.toBigInt === 'function'
+        ? value.toBigInt()
+        : typeof value.value === 'function'
+          ? value.value()
+          : value
+    let parsed: bigint
+    if (typeof raw === 'bigint') parsed = raw
+    else if (typeof raw === 'number') parsed = BigInt(Math.trunc(raw))
+    else if (typeof raw === 'object' && raw !== null && 'toString' in raw) {
+      parsed = BigInt(raw.toString())
+    } else parsed = BigInt(String(raw))
+    return unsigned ? parsed & UINT64_MASK : parsed
+  } catch {
+    return null
+  }
+}
+
+function scValTypeName(val: any): string {
+  try {
+    if (typeof val?.switch === 'function') {
+      const sw = val.switch()
+      return sw?.name ?? sw?.value?.name ?? ''
+    }
+    if (typeof val?.type === 'string') return val.type
+    return val?.type?.name ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Decode the integer amounts a contract invocation carries, in 10^-7 units.
+ * Handles the scalar integer arms (`i128`, `i64`, `u64`) and walks vectors and
+ * maps, because a wrapper contract may pass the amount inside one. Amounts are
+ * the only thing a deposit approval can be bound to, so anything we cannot
+ * decode is reported as unverifiable rather than assumed equal.
+ */
+export function extractContractAmounts(val: any, depth = 0): bigint[] {
+  if (!val || depth > 6) return []
+  const typeName = scValTypeName(val)
+  const call = (method: string): any => {
+    try {
+      return typeof val[method] === 'function' ? val[method]() : val[method]
+    } catch {
+      return null
+    }
+  }
+
+  switch (typeName) {
+    case 'scvI128':
+    case 'scvI64':
+    case 'scvU64':
+    case 'scvI32':
+    case 'scvU32': {
+      // i128/u64 parts are split hi/lo; the smaller arms are already scalar.
+      // i128 carries a signed hi half and an unsigned lo half.
+      const parts = typeName === 'scvI128' ? call('i128') : null
+      if (parts) {
+        const hiRaw = typeof parts.hi === 'function' ? parts.hi() : parts.hi
+        const loRaw = typeof parts.lo === 'function' ? parts.lo() : parts.lo
+        const hi = scalarToBigInt(hiRaw, false)
+        const lo = scalarToBigInt(loRaw, true)
+        if (hi === null || lo === null) return []
+        return [(hi << 64n) + lo]
+      }
+      const directName = typeName === 'scvI64' ? 'i64' : typeName === 'scvU64' ? 'u64' : null
+      if (directName) {
+        const parsed = scalarToBigInt(call(directName), typeName === 'scvU64')
+        return parsed === null ? [] : [parsed]
+      }
+      const arm = typeName === 'scvI32' ? 'i32' : 'u32'
+      const parsed = scalarToBigInt(call(arm), true)
+      return parsed === null ? [] : [parsed]
+    }
+    case 'scvVec': {
+      const vec = call('vec')
+      const items = typeof vec === 'function' ? vec() : vec
+      const list = items?.value?.() ?? items
+      if (!Array.isArray(list)) return []
+      return list.flatMap((item: any) => extractContractAmounts(item, depth + 1))
+    }
+    case 'scvMap': {
+      const map = call('map')
+      const entries = typeof map === 'function' ? map() : map
+      const list = entries?.value?.() ?? entries
+      if (!Array.isArray(list)) return []
+      return list.flatMap((entry: any) => [
+        ...extractContractAmounts(entry?.key?.() ?? entry?.key, depth + 1),
+        ...extractContractAmounts(entry?.val?.() ?? entry?.val, depth + 1),
+      ])
+    }
+    default:
+      return []
+  }
 }
 
 export const AUTHORIZED_ESCROW_FUNCTIONS = new Set([
@@ -488,7 +632,8 @@ export function validateSignedXdr(
   network: StellarNetwork,
   expectedContractId?: string,
   action?: EscrowAction,
-  expectedSourceAccounts?: string[]
+  expectedSourceAccounts?: string[],
+  options?: XdrValidationOptions
 ): XdrValidationResult {
   if (!signedXdr || typeof signedXdr !== 'string') {
     return { valid: false, error: 'Signed XDR is required and must be a string' }
@@ -541,6 +686,10 @@ export function validateSignedXdr(
       resolve: ['invokeHostFunction'],
     }
     const permittedOps = PERMITTED_OPS_BY_ACTION[effectiveAction] ?? ['invokeHostFunction', 'payment']
+
+    // Every integer amount the signed transaction moves, in 10^-7 units.
+    // Compared against the approved deposit when the caller supplies one.
+    const observedAmounts: bigint[] = []
 
     for (const op of tx.operations) {
       if (!permittedOps.includes(op.type)) {
@@ -648,6 +797,17 @@ export function validateSignedXdr(
               }
             }
           }
+
+          // Record the contract-level amounts so an approval for one deposit
+          // cannot be spent by a signed invocation moving a different amount.
+          const rawInvokeArgs =
+            typeof invokeArgs.args === 'function' ? invokeArgs.args() : invokeArgs.args
+          const invokeArgList = rawInvokeArgs?.value?.() ?? rawInvokeArgs
+          if (Array.isArray(invokeArgList)) {
+            for (const arg of invokeArgList) {
+              observedAmounts.push(...extractContractAmounts(arg))
+            }
+          }
         } else {
           return {
             valid: false,
@@ -676,6 +836,11 @@ export function validateSignedXdr(
             valid: false,
             error: `Payment destination mismatch: expected ${expectedContractId}, observed ${op.destination}`,
           }
+        }
+
+        const paymentUnits = parseXdrAmountUnits(op.amount)
+        if (paymentUnits !== null) {
+          observedAmounts.push(paymentUnits)
         }
       }
     }
@@ -714,6 +879,42 @@ export function validateSignedXdr(
       }
     }
 
+    // The signed transaction has to move exactly the amount the deposit
+    // approval covers. An undecodable amount is rejected rather than assumed
+    // equal: an unverifiable transfer must not consume an approval.
+    const expectedAmount = options?.expectedAmount
+    if (expectedAmount !== undefined && expectedAmount !== null && expectedAmount !== '') {
+      const expectedUnits = parseXdrAmountUnits(expectedAmount)
+      if (expectedUnits === null) {
+        return {
+          valid: false,
+          error: `Approved amount "${expectedAmount}" is not a valid 7-decimal amount`,
+        }
+      }
+
+      if (observedAmounts.length === 0) {
+        return {
+          valid: false,
+          error: 'Cannot verify the deposit amount: the signed transaction carries no readable integer amount',
+        }
+      }
+
+      const mismatched = observedAmounts.find((units) => units !== expectedUnits)
+      if (mismatched !== undefined) {
+        return {
+          valid: false,
+          error: `Amount mismatch: the approved deposit is ${formatXdrAmountUnits(expectedUnits)}, the signed transaction moves ${formatXdrAmountUnits(mismatched)}`,
+          contractAmount: formatXdrAmountUnits(mismatched),
+        }
+      }
+
+      return {
+        valid: true,
+        sourceAccount,
+        contractAmount: formatXdrAmountUnits(expectedUnits),
+      }
+    }
+
     return { valid: true, sourceAccount }
   } catch (err) {
     return {
@@ -735,9 +936,20 @@ export async function processHelperSubmission(params: {
   network: StellarNetwork
   isTWGenerated?: boolean
   expectedSourceAccounts?: string[]
+  /** Approved deposit; when set the signed transfer must move exactly this. */
+  expectedAmount?: string | null
+  /** Deposit approval claimed for this submission, recorded on the retry row. */
+  approvalId?: string | null
   tenantId?: string
 }): Promise<ConfirmationResult> {
-  const { signedXdr, escrowId, action, network, tenantId = getPlatformTenantId() } = params
+  const {
+    signedXdr,
+    escrowId,
+    action,
+    network,
+    approvalId,
+    tenantId = getPlatformTenantId(),
+  } = params
 
   if (!signedXdr || typeof signedXdr !== 'string') {
     return {
@@ -773,7 +985,8 @@ export async function processHelperSubmission(params: {
     network,
     escrowId,
     action,
-    params.expectedSourceAccounts
+    params.expectedSourceAccounts,
+    { expectedAmount: params.expectedAmount }
   )
   if (!xdrValidation.valid) {
     return {
@@ -800,6 +1013,7 @@ export async function processHelperSubmission(params: {
       submissionPath: 'helper',
       status: 'retrying',
       attemptCount: 1,
+      approvalId: approvalId ?? null,
       lastError: errorMsg,
       tenantId,
     })
@@ -839,6 +1053,7 @@ export async function processHelperSubmission(params: {
     submissionPath: 'helper',
     status: 'retrying',
     attemptCount: 1,
+    approvalId: approvalId ?? null,
     tenantId,
   })
 
@@ -851,7 +1066,19 @@ export async function processHelperSubmission(params: {
     // instead of promising a retry that cannot succeed. Pending/unknown
     // transactions (404, network errors) stay retryable and keep 202.
     if (ledgerRes.successful === false) {
-      await updateRetryRecordStatus(retryRecord.id, 'dead_letter', 1, errorMsg, tenantId)
+      // The ledger already proved this transaction failed, so the terminal
+      // outcome stands even if recording it throws. Swallowing the write keeps
+      // the caller able to hand the approval claim back instead of leaving it
+      // spent until expiry (review 5054408812).
+      try {
+        await updateRetryRecordStatus(retryRecord.id, 'dead_letter', 1, errorMsg, tenantId)
+      } catch (persistErr) {
+        logger.warn('confirmation.dead_letter_persist_failed', {
+          retryRecordId: retryRecord.id,
+          txHash,
+          error: (persistErr as Error).message,
+        })
+      }
       return {
         success: false,
         stage: 'dead_letter',
@@ -1068,6 +1295,18 @@ export async function processPendingConfirmationRetries(
       )
       if (!ledgerRes.verified) {
         if (ledgerRes.successful === false || nextAttempt >= record.maxAttempts) {
+          // Only a proven on-ledger failure frees the deposit approval. An
+          // exhausted retry window is an unknown outcome: releasing there would
+          // let a second approval fund the same deposit twice.
+          if (ledgerRes.successful === false && record.approvalId) {
+            try {
+              await releaseApprovalClaim(record.approvalId)
+            } catch (releaseErr) {
+              summary.errors.push(
+                `Retry id ${record.id}: approval release failed: ${(releaseErr as Error).message}`
+              )
+            }
+          }
           await updateRetryRecordStatus(
             record.id,
             'dead_letter',

@@ -21,6 +21,7 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | [SafeTrust Schema Normalization](architecture/safetrust-normalization.md) | Canonical ownership for users, apartments, pricing overrides, and bid request facts |
 | [Escrow Claims API](architecture/escrow-claims-api.md) | Request and response contract, error codes, idempotency and rate limit for claims on released escrows |
 | [Reservations API](architecture/reservations-api.md) | Lifecycle, allowed actions computation, read endpoints, and safe cancellation protocol |
+| [Agent Deposit Approvals](architecture/agent-deposit-approvals.md) | Guest approval before an agent submits a deposit, one-shot claims, expiry, and the signing-key limitation |
 | [Wallet Registry API](architecture/wallets-api.md) | Verified wallet management lifecycle (list, unlink, and atomic set-primary endpoints) |
 | [Agent Property Discovery API](api/agents/discovery.md) | Session-or-x402 property search, date availability, and exact-string booking quotes |
 | [Hotel Conversation Notifications](architecture/hotel-conversation-notifications.md) | In-process lifecycle notifications, time budget, and idempotent conversation creation |
@@ -33,11 +34,14 @@ For setup and day-to-day commands, start with the [root README](../README.md).
 | [Escrow Lifecycle](stellar/escrow-lifecycle.md) | Full TrustlessWork Stellar smart contract state machine, retry mechanics, and fund, approve, release, and dispute/resolve flows |
 | [Escrow State Source & Reconciliation](stellar/reconciliation.md) | Polling architecture, Trustless Work V1 indexer endpoint, status derivation, field mapping, and the boundary for a future on-chain check |
 | [x402 Protocol](stellar/x402-protocol.md) | Agentic payments on Stellar using Soroban authorization entries and USDC SEP-41 |
+| [MPP Session](stellar/mpp-session.md) | Testnet one-way payment channels: channel registration, off-chain vouchers, and retry-safe closing |
+| [Live Testnet Booking Scenario](stellar/testnet-scenario.md) | Wallet setup, Circle testnet USDC, the La Fortuna seed, and the agent's end-to-end booking run on Stellar testnet |
 
 ### 🤖 Agents & API Clients
 | Document | Description |
 |---|---|
 | [Agent Bookings API](api/agents/bookings.md) | x402 booking-fee settlement, Trustless Work deposit escrows, unsigned XDR signing, and idempotency for agent bookings |
+| [Agent Activity API](api/agents/activity.md) | User-only view of agent wallet, payments, session spending, and pending approvals |
 | [Agent Paid Services API](api/agents/agent-services.md) | Paid x402 property-details verification and booking-conditions endpoints (`0.005 USDC` each) |
 
 ### 📊 Analytics

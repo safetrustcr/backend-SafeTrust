@@ -32,7 +32,7 @@
     "express-rate-limit": "8.5.2",
     "helmet": "9.0.0",
     "mppx": "0.6.31",
-    "viem": "2.56.9"
+    "viem": "2.53.1"
   },
   "overrides": {
     "axios": "^1.22.0",

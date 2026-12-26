@@ -684,6 +684,140 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     expect(mockWithTransaction).not.toHaveBeenCalled()
   })
 
+  it('refuses an agent resume of a converted hold above max_deposit', async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: HOLD_ID,
+          tenant_id: 'safetrust',
+          apartment_id: APT_ID,
+          user_id: 'agent-1',
+          check_in: '2026-12-15',
+          check_out: '2026-12-20',
+          guests: 2,
+          status: 'converted',
+          reservation_id: 'res-hold-1',
+          reservation_status: 'escrow_created',
+          contract_id: null,
+          unsigned_xdr: null,
+          quote_deposit: '200.00',
+          asset_code: 'USDC',
+          created_via: 'agent',
+          agent_wallet: null,
+        },
+      ],
+    })
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'res-hold-1',
+          apartment_id: APT_ID,
+          guest_id: 'agent-1',
+          check_in_date: '2026-12-15',
+          check_out_date: '2026-12-20',
+          created_via: 'agent',
+          contract_id: null,
+          unsigned_xdr: null,
+        },
+      ],
+    })
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: APT_ID,
+          name: 'Modern Apartment',
+          price: '100.00',
+          warranty_deposit: '200.00',
+          owner_id: 'host-1',
+          is_available: true,
+          bedrooms: 1,
+        },
+      ],
+    })
+    mockAssertDepositWithinLimit.mockRejectedValueOnce(
+      new ForbiddenError('Deposit 200 exceeds the configured max_deposit 25.0000000', {
+        code: 'limit_exceeded',
+        details: { limit: 'max_deposit' },
+      })
+    )
+
+    const res = await request(app('agent-1', 'agent'))
+      .post('/api/v1/bookings')
+      .set('x-payment', 'valid-x402-proof')
+      .send({ hold_id: HOLD_ID })
+
+    expect(res.status).toBe(403)
+    expect(res.body.code).toBe('limit_exceeded')
+    expect(res.body.limit).toBe('max_deposit')
+    expect(mockAssertDepositWithinLimit).toHaveBeenCalledWith('agent-1', '200.00')
+    expect(mockSettleBookingFee).not.toHaveBeenCalled()
+  })
+
+  it('refuses an agent settled-direct resume above max_deposit before new funding work', async () => {
+    const settledAttempt = {
+      id: 'res-settled-1',
+      apartment_id: APT_ID,
+      guest_id: 'agent-1',
+      check_in_date: '2026-12-15',
+      check_out_date: '2026-12-20',
+      created_via: 'agent',
+      contract_id: null,
+      unsigned_xdr: null,
+    }
+    mockQuery.mockReset()
+    // Quote before the settled binding is resolved.
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: APT_ID,
+          name: 'Modern Apartment',
+          price: '100.00',
+          warranty_deposit: '200.00',
+          owner_id: 'host-1',
+          is_available: true,
+          bedrooms: 1,
+        },
+      ],
+    })
+    // resolveBookingFeeBinding then resumeSettledBooking + resumeBookingAttempt.
+    mockFindSettledBookingFee.mockResolvedValueOnce({
+      idempotencyKey: 'payment-key',
+      reservationId: 'res-settled-1',
+    })
+    mockQuery.mockResolvedValueOnce({ rows: [settledAttempt] })
+    mockQuery.mockResolvedValueOnce({ rows: [settledAttempt] })
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: APT_ID,
+          name: 'Modern Apartment',
+          price: '100.00',
+          warranty_deposit: '200.00',
+          owner_id: 'host-1',
+          is_available: true,
+          bedrooms: 1,
+        },
+      ],
+    })
+    mockAssertDepositWithinLimit.mockRejectedValueOnce(
+      new ForbiddenError('Deposit 200 exceeds the configured max_deposit 25.0000000', {
+        code: 'limit_exceeded',
+        details: { limit: 'max_deposit' },
+      })
+    )
+
+    const res = await request(app('agent-1', 'agent'))
+      .post('/api/v1/bookings')
+      .set('x-payment', 'valid-x402-proof')
+      .send({ property_id: APT_ID, check_in: '2026-12-15', check_out: '2026-12-20', guests: 2 })
+
+    expect(res.status).toBe(403)
+    expect(res.body.code).toBe('limit_exceeded')
+    expect(res.body.limit).toBe('max_deposit')
+    expect(mockAssertDepositWithinLimit).toHaveBeenCalledWith('agent-1', '200.00')
+    expect(mockSettleBookingFee).not.toHaveBeenCalled()
+  })
+
   it('returns the reservation a settled direct-booking proof already paid for', async () => {
     mockDirectFlow({
       settledAttempt: {
