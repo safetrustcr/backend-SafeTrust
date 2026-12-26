@@ -57,7 +57,9 @@ function createFakeDb() {
   } = { approvals: [], reservations: [], apartments: {} }
 
   let sequence = 0
-  const nextId = (prefix: string) => `${prefix}-${++sequence}`
+  // The routes validate `:id` as a UUID, so the fake hands out UUID-shaped ids.
+  const nextId = (_prefix: string) =>
+    `33333333-0000-4000-8000-${String(++sequence).padStart(12, '0')}`
 
   const isLive = (row: ApprovalRow) =>
     (row.status === 'pending' || row.status === 'approved') && row.expires_at.getTime() > Date.now()
@@ -124,6 +126,11 @@ function createFakeDb() {
 
     // claimApprovalForSubmit: approved + unexpired + right reservation.
     if (sql.includes("set status = 'used'")) {
+      // /submit binds the XDR to the amount the guest approved, so the claim
+      // has to hand the amount back, not just the id.
+      if (!sql.includes('deposit_amount::text as amount')) {
+        throw new Error('claim query must project deposit_amount::text AS amount')
+      }
       const row = state.approvals.find(
         (a) =>
           a.reservation_id === params[0] &&
@@ -134,7 +141,7 @@ function createFakeDb() {
       if (!row) return { rows: [], rowCount: 0 }
       row.status = 'used'
       row.updated_at = new Date()
-      return { rows: [{ id: row.id }], rowCount: 1 }
+      return { rows: [{ id: row.id, amount: row.deposit_amount }], rowCount: 1 }
     }
 
     // releaseApprovalClaim: used -> approved, still inside the window.
@@ -263,6 +270,8 @@ const TENANT = 'safetrust'
 const GUEST = 'guest-alice'
 const OTHER_GUEST = 'guest-bob'
 const RESERVATION = '11111111-1111-4111-8111-111111111111'
+const LAPSED_APPROVAL = '44444444-4444-4444-8444-444444444444'
+const UNKNOWN_APPROVAL = '55555555-5555-4555-8555-555555555555'
 const OTHER_RESERVATION = '22222222-2222-4222-8222-222222222222'
 
 interface Session {
@@ -473,13 +482,21 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
     })
 
     it('answers 404 for an unknown id', async () => {
-      const res = await request(app(agent)).get('/api/v1/agent/approvals/does-not-exist')
+      const res = await request(app(agent)).get(`/api/v1/agent/approvals/${UNKNOWN_APPROVAL}`)
       expect(res.status).toBe(404)
+    })
+
+    it('rejects a malformed id before it reaches the database', async () => {
+      const res = await request(app(agent)).get('/api/v1/agent/approvals/not-a-uuid')
+
+      expect(res.status).toBe(400)
+      expect(res.body.error).toBe('validation_failed')
+      expect(db.query).not.toHaveBeenCalled()
     })
 
     it('reports a lapsed request as expired instead of pending', async () => {
       db.state.approvals.push({
-        id: 'approval-lapsed',
+        id: LAPSED_APPROVAL,
         tenant_id: TENANT,
         user_id: GUEST,
         reservation_id: RESERVATION,
@@ -495,7 +512,7 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
         updated_at: new Date(Date.now() - 16 * 60 * 1000),
       })
 
-      const res = await request(app(agent)).get('/api/v1/agent/approvals/approval-lapsed')
+      const res = await request(app(agent)).get(`/api/v1/agent/approvals/${LAPSED_APPROVAL}`)
 
       expect(res.status).toBe(200)
       expect(res.body.status).toBe('expired')
@@ -552,6 +569,18 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
   })
 
   describe('POST /:id/approve and /decline - the guest decides', () => {
+    it('rejects a malformed id on both decisions', async () => {
+      for (const action of ['approve', 'decline']) {
+        const res = await request(app(guest))
+          .post(`/api/v1/agent/approvals/not-a-uuid/${action}`)
+          .send({})
+
+        expect(res.status).toBe(400)
+        expect(res.body.error).toBe('validation_failed')
+      }
+      expect(db.query).not.toHaveBeenCalled()
+    })
+
     it('moves pending to approved', async () => {
       const created = await createRequest()
 
@@ -605,7 +634,7 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
 
     it('answers 409 for a lapsed request', async () => {
       db.state.approvals.push({
-        id: 'approval-lapsed',
+        id: LAPSED_APPROVAL,
         tenant_id: TENANT,
         user_id: GUEST,
         reservation_id: RESERVATION,
@@ -622,7 +651,7 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
       })
 
       const res = await request(app(guest))
-        .post('/api/v1/agent/approvals/approval-lapsed/approve')
+        .post(`/api/v1/agent/approvals/${LAPSED_APPROVAL}/approve`)
         .send({})
 
       expect(res.status).toBe(409)
@@ -673,7 +702,7 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
         reservationId: RESERVATION,
         tenantId: TENANT,
       })
-      expect(claim).toEqual({ approvalId: created.body.id })
+      expect(claim).toEqual({ approvalId: created.body.id, amount: '45.0000000' })
 
       // 5. The approval is spent: a second submit is refused.
       const refusedAgain = await claimApprovalForSubmit({
@@ -704,7 +733,7 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
 
     it('an expired approval blocks submit', async () => {
       db.state.approvals.push({
-        id: 'approval-lapsed',
+        id: LAPSED_APPROVAL,
         tenant_id: TENANT,
         user_id: GUEST,
         reservation_id: RESERVATION,
