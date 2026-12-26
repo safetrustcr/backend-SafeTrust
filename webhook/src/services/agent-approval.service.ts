@@ -162,6 +162,11 @@ export function formatApprovalLocation(address: unknown): string | null {
   }
   if (!address || typeof address !== 'object') return null
   const record = address as Record<string, unknown>
+  // A preformatted label wins: either the whole location or nothing.
+  const label = record.location
+  if (typeof label === 'string' && label.trim().length > 0) {
+    return label.trim()
+  }
   const parts: string[] = []
   for (const key of ['city', 'neighborhood', 'region', 'country']) {
     const raw = record[key]
@@ -590,6 +595,11 @@ async function approvalRequiredDetails(
   reservationId: string,
   tenantId: string
 ): Promise<Record<string, unknown>> {
+  // A lapsed row still reads 'pending' or 'approved' in the column until
+  // something expires it, so answer from the lifecycle state the guest would
+  // see, not the raw status.
+  await expireApprovalRequests({ tenantId })
+
   const latest = await query<{ id: string; status: ApprovalStatus }>(
     `SELECT id, status
        FROM safetrust.agent_approval_requests
