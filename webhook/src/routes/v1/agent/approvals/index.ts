@@ -4,6 +4,7 @@ import { validate } from '../../../../middleware/validate'
 import {
   agentApprovalDecisionSchema,
   agentApprovalListQuerySchema,
+  agentApprovalParamsSchema,
   createAgentApprovalSchema,
 } from '../../../../validation'
 import { createApprovalHandler } from './create.handler'
@@ -23,16 +24,18 @@ const asHandler = (handler: unknown): RequestHandler => handler as unknown as Re
 // alone cannot tell an agent apart from the guest it speaks for.
 router.post('/', requireRole(['guest']), validate(createAgentApprovalSchema), asHandler(createApprovalHandler))
 router.get('/', requireRole(['guest']), validate(agentApprovalListQuerySchema, 'query'), asHandler(listApprovalHandler))
-router.get('/:id', requireRole(['guest']), asHandler(getApprovalHandler))
+router.get('/:id', requireRole(['guest']), validate(agentApprovalParamsSchema, 'params'), asHandler(getApprovalHandler))
 router.post(
   '/:id/approve',
   requireRole(['guest']),
+  validate(agentApprovalParamsSchema, 'params'),
   validate(agentApprovalDecisionSchema),
   asHandler(decideApprovalHandler('approve'))
 )
 router.post(
   '/:id/decline',
   requireRole(['guest']),
+  validate(agentApprovalParamsSchema, 'params'),
   validate(agentApprovalDecisionSchema),
   asHandler(decideApprovalHandler('decline'))
 )
