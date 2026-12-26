@@ -191,6 +191,28 @@ describe('agent server spending limits (#944)', () => {
       expect(warn).toHaveLength(1);
     });
 
+    it('cancels the unread response body when the HTTP call fails', async () => {
+      const { logger } = captureLogger();
+      const cancel = jest.fn(async () => undefined);
+      const fetchMock = jest.fn(async () => ({
+        ok: false,
+        status: 503,
+        body: { cancel },
+        json: jest.fn(),
+      }));
+
+      const effective = await loadEffectiveSpendingConfig({
+        baseUrl: 'https://api.safetrust.test',
+        sessionToken: 'agent-session-token',
+        fetch: fetchMock as unknown as typeof globalThis.fetch,
+        env: {},
+        logger,
+      });
+
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(effective.maxFeePerCallUsdc).toBe(0.1);
+    });
+
     it('keeps the env limits and warns when there is no session token', async () => {
       const { logger, warn } = captureLogger();
       const fetchMock = jest.fn();

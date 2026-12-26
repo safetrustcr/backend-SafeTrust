@@ -119,6 +119,11 @@ function createFakeDb() {
 
     // assertDepositWithinLimit: the caller's stored spending limits.
     if (sql.includes('from safetrust.agent_spending_limits')) {
+      // Return the seeded row only for the caller; a lookup with any other id
+      // must fall back to the platform defaults.
+      if (String(params[0]) !== GUEST) {
+        return { rows: [], rowCount: 0 }
+      }
       return { rows: [{ ...state.limits }], rowCount: 1 }
     }
 

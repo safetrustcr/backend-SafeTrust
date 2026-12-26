@@ -194,6 +194,9 @@ async function fetchAgentSpendingLimits(
       signal: controller.signal,
     });
     if (!response.ok) {
+      // Cancel the unread body so a stalled error response cannot hold its
+      // connection open past the deadline. Keep the HTTP error either way.
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(`GET /api/v1/agent/limits failed (${response.status})`);
     }
 

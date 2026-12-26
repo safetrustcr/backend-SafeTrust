@@ -131,6 +131,8 @@ interface ReservationAttemptRow {
   check_in_date: Date | string
   check_out_date: Date | string
   contract_id: string | null
+  /** Amount deployed in the reservation's escrow, when one exists. */
+  escrow_amount: string | null
   unsigned_xdr: string | null
   created_via: 'web' | 'agent'
 }
@@ -323,6 +325,7 @@ async function loadReservationAttempt(
     SELECT r.id, r.apartment_id, r.guest_id, r.check_in_date, r.check_out_date,
            r.created_via,
            e.contract_id AS contract_id,
+           e.amount AS escrow_amount,
            tx.unsigned_xdr AS unsigned_xdr
     FROM safetrust.reservations r
     LEFT JOIN safetrust.trustless_work_escrows e
@@ -489,16 +492,26 @@ async function resumeBookingAttempt(params: {
 
   const quote = await getQuoteForProperty(propertyId, checkIn, checkOut, guests)
 
+  // When an escrow is already deployed, its amount is the deposit that was
+  // booked. The host can change warranty_deposit later, so the limit check and
+  // any funding XDR must use the deployed amount, not a fresh quote.
+  let depositAmount: string | number = quote.deposit
+  if (attempt.contract_id) {
+    if (!attempt.escrow_amount) {
+      throw new ServiceUnavailableError('Reservation escrow amount is missing')
+    }
+    depositAmount = attempt.escrow_amount
+  }
+
   // Resuming can deploy an escrow and issue new funding XDR. An agent session
   // must not do that for a deposit above its current max_deposit; user
   // sessions are never limited. The fee was already settled, so nothing is
   // charged again.
   if (createdVia === 'agent') {
-    await assertDepositWithinLimit(userId, quote.deposit)
+    await assertDepositWithinLimit(userId, depositAmount)
   }
 
   const wallets = await resolveBookingWallets({ userId, payerWallet, ownerId: quote.ownerId })
-  const depositAmount = quote.deposit
 
   let contractId = attempt.contract_id
   let unsignedXdr = attempt.unsigned_xdr
