@@ -91,6 +91,17 @@ describe('formatApprovalLocation', () => {
       'La Fortuna, CR'
     )
   })
+
+  it('prefers a preformatted location, and falls back when it is empty', () => {
+    expect(
+      formatApprovalLocation({
+        location: 'La Fortuna, Alajuela',
+        city: 'La Fortuna',
+        region: 'Alajuela',
+      })
+    ).toBe('La Fortuna, Alajuela')
+    expect(formatApprovalLocation({ location: '   ', city: 'La Fortuna' })).toBe('La Fortuna')
+  })
 })
 
 describe('toApprovalView', () => {
@@ -141,23 +152,30 @@ describe('approvalUrl', () => {
 
 describe('claimApprovalForSubmit', () => {
   it('claims an approved, unexpired request with a single conditional update', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [{ id: 'approval-1' }], rowCount: 1 })
+    // The claim hands the approved amount back so /submit can bind the XDR to
+    // it, so the projection has to carry `deposit_amount::text AS amount`.
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ id: 'approval-1', amount: '45.0000000' }],
+      rowCount: 1,
+    })
 
     const result = await claimApprovalForSubmit({
       reservationId: 'reservation-1',
       tenantId: 'safetrust',
     })
 
-    expect(result).toEqual({ approvalId: 'approval-1' })
+    expect(result).toEqual({ approvalId: 'approval-1', amount: '45.0000000' })
     const [sql] = mockQuery.mock.calls[0]
     expect(sql).toMatch(/SET status = 'used'/)
     expect(sql).toMatch(/status = 'approved'/)
     expect(sql).toMatch(/expires_at > NOW\(\)/)
+    expect(sql).toMatch(/RETURNING id, deposit_amount::text AS amount/)
     expect(mockQuery.mock.calls[0][1]).toEqual(['reservation-1', 'safetrust'])
   })
 
   it('refuses with 403 approval_required when nothing is approved', async () => {
     mockQuery
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [{ id: 'approval-9', status: 'pending' }], rowCount: 1 })
 
@@ -173,8 +191,30 @@ describe('claimApprovalForSubmit', () => {
     expect(error.message).toMatch(/approval/i)
   })
 
+  it('expires a lapsed request before it reports the refusal status', async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [{ id: 'approval-1', status: 'expired' }], rowCount: 1 })
+
+    const error = await claimApprovalForSubmit({
+      reservationId: 'reservation-1',
+      tenantId: 'safetrust',
+    }).catch((e) => e)
+
+    // The spending block is unchanged: no claim, still a 403.
+    expect(error.statusCode).toBe(403)
+    expect(error.code).toBe('approval_required')
+    // A lapsed row would otherwise be reported as still pending.
+    const [expireSql, expireParams] = mockQuery.mock.calls[1]
+    expect(expireSql).toMatch(/SET status = 'expired'/)
+    expect(expireParams).toEqual(['safetrust'])
+    expect(error.details).toEqual({ approval_id: 'approval-1', approval_status: 'expired' })
+  })
+
   it('says nothing about a request that does not exist', async () => {
     mockQuery
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 })
 
@@ -189,6 +229,7 @@ describe('claimApprovalForSubmit', () => {
 
   it('reports a used request as used, so the agent does not retry the same one', async () => {
     mockQuery
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [{ id: 'approval-1', status: 'used' }], rowCount: 1 })
 
