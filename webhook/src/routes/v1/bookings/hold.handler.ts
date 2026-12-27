@@ -222,6 +222,7 @@ export async function createHoldHandler(
         purpose: 'hold_fee',
         holdId: hold.id,
         userId: ctx.uid,
+        tenantId: ctx.tenantId,
       })
     } catch (error) {
       // Only a confirmed non-payment frees the dates. If the outcome is unknown
