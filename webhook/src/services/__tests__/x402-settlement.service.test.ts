@@ -219,11 +219,131 @@ describe('x402 settlement service', () => {
       HOLD_ID,
       'guest-1',
       paymentProofHash(PROOF),
+      null,
     ])
   })
 
   it('hashes the raw payment header without the amount', () => {
     expect(paymentProofHash(PROOF)).toMatch(/^[0-9a-f]{64}$/)
     expect(paymentProofHash(PROOF)).not.toBe(settlementIdempotencyKey(PROOF, AMOUNT))
+  })
+
+  describe('attribution to the user the fee was paid for (#941)', () => {
+    /** Fresh proof: no existing row, insert succeeds, settlement confirms. */
+    function freshProof() {
+      mockQuery.mockImplementation(async (sql: string) => {
+        if (String(sql).includes('INSERT INTO safetrust.x402_settlements')) {
+          return { rowCount: 1, rows: [{ id: 's1', claim_token: 'claim-1' }] }
+        }
+        if (String(sql).trimStart().toUpperCase().startsWith('SELECT')) return { rows: [] }
+        return { rowCount: 1, rows: [] }
+      })
+    }
+    const insertCall = () =>
+      mockQuery.mock.calls.find((c) => String(c[0]).includes('INSERT INTO safetrust.x402_settlements'))!
+
+    it('saves the user and tenant on a hold fee', async () => {
+      freshProof()
+
+      await settleBookingFee({
+        paymentHeader: PROOF, amountUsdc: 0.01, purpose: 'hold_fee', holdId: HOLD_ID,
+        userId: 'guest-1', tenantId: 'safetrust',
+      })
+
+      const [sql, params] = insertCall()
+      expect(String(sql)).toContain('user_id, proof_hash, tenant_id')
+      expect(params).toEqual([
+        expect.any(String), 'hold_fee', 0.01, null, null, HOLD_ID, 'guest-1',
+        expect.any(String), 'safetrust',
+      ])
+    })
+
+    it('saves the user and tenant on a booking fee', async () => {
+      freshProof()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'guest-1', tenantId: 'safetrust' })
+
+      const [, params] = insertCall()
+      expect(params).toEqual([
+        expect.any(String), 'booking_fee', AMOUNT, null, null, null, 'guest-1',
+        expect.any(String), 'safetrust',
+      ])
+    })
+
+    it('stores a public paid call with user_id NULL', async () => {
+      freshProof()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT })
+
+      const [, params] = insertCall()
+      // user (index 6) and tenant (index 8) stay NULL on a public paid route.
+      expect([params[6], params[8]]).toEqual([null, null])
+    })
+
+    it('looks the user up so an unknown uid never fails a verified payment', async () => {
+      freshProof()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'ghost', tenantId: 'safetrust' })
+
+      // The stored user is the users row for the session uid, or NULL when there is
+      // none, instead of a foreign-key error after the payment was already verified.
+      expect(String(insertCall()[0])).toContain('(SELECT id FROM safetrust.users WHERE id = $7)')
+    })
+
+    function takeover() {
+      mockQuery.mockImplementation(async (sql: string) => {
+        const text = String(sql)
+        if (text.trimStart().toUpperCase().startsWith('SELECT')) {
+          return { rows: [{ status: 'failed', hold_id: null, reservation_id: null, tx_hash: null, updated_at: new Date() }] }
+        }
+        if (text.includes("SET status = 'pending'")) return { rowCount: 1, rows: [{ claim_token: 'claim-2' }] }
+        return { rowCount: 1, rows: [] }
+      })
+      return () => mockQuery.mock.calls.find((c) => String(c[0]).includes("SET status = 'pending'"))!
+    }
+
+    it('fills the user when a retry takes over an unattributed row, without reassigning one that has a user', async () => {
+      const claimCall = takeover()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'guest-1', tenantId: 'safetrust' })
+
+      const [sql, params] = claimCall()
+      expect(String(sql)).toContain('user_id = COALESCE(')
+      expect(String(sql)).toContain('WHERE id = $4)')
+      expect([params[3], params[5]]).toEqual(['guest-1', 'safetrust'])
+    })
+
+    it('moves the tenant with the user, so a claimed row never pairs one session\'s user with another\'s tenant', async () => {
+      const claimCall = takeover()
+
+      await settleBookingFee({ paymentHeader: PROOF, amountUsdc: AMOUNT, userId: 'guest-b', tenantId: 'tenant-b' })
+
+      // Tenant is taken from the claiming session only while the row has no user.
+      expect(String(claimCall()[0])).toContain(
+        'tenant_id = CASE WHEN user_id IS NULL THEN COALESCE($6, tenant_id) ELSE tenant_id END'
+      )
+    })
+
+    it('a replay reuses the same row and writes nothing', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [settledRow(HOLD_ID)] })
+
+      const receipt = await settleBookingFee({
+        paymentHeader: PROOF, amountUsdc: AMOUNT, holdId: HOLD_ID, userId: 'guest-1', tenantId: 'safetrust',
+      })
+
+      expect(receipt.reused).toBe(true)
+      expect(mockQuery).toHaveBeenCalledTimes(1)
+      expect(String(mockQuery.mock.calls[0][0]).trimStart().toUpperCase()).toMatch(/^SELECT/)
+    })
+
+    it('links the reservation to the fee after the booking is created', async () => {
+      mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+
+      await bindSettlementToReservation('key-1', RES_ID)
+
+      const [sql, params] = mockQuery.mock.calls[0]
+      expect(String(sql)).toContain('SET reservation_id = $2')
+      expect(params).toEqual(['key-1', RES_ID])
+    })
   })
 })
