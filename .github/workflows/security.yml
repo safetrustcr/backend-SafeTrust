@@ -72,11 +72,20 @@ jobs:
           comment-summary-in-pr: on-failure
 
   lockfile-integrity:
-    name: Lockfile & Package Integrity
+    name: Lockfile & Package Integrity (${{ matrix.package }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - webhook
+          - x402/agent
+          - x402/mpp
     permissions:
       contents: read
+    env:
+      PACKAGE: ${{ matrix.package }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,19 +97,19 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: webhook/package-lock.json
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
 
-      - name: Install webhook dependencies without install scripts
-        run: npm ci --ignore-scripts --prefix webhook
+      - name: Install dependencies without install scripts
+        run: npm ci --ignore-scripts --prefix "${PACKAGE}"
 
       - name: Lint lockfile host, HTTPS, and integrity
-        run: npx --prefix webhook lockfile-lint --path webhook/package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity
+        run: npx --no --prefix "${PACKAGE}" lockfile-lint --path "${PACKAGE}/package-lock.json" --type npm --allowed-hosts npm --validate-https --validate-integrity
 
       - name: Verify npm registry signatures
-        run: npm audit signatures --prefix webhook
+        run: npm audit signatures --prefix "${PACKAGE}"
 
       - name: Audit production dependencies for high/critical CVEs
-        run: npm audit --prefix webhook --omit=dev --audit-level=high
+        run: npm audit --prefix "${PACKAGE}" --omit=dev --audit-level=high
 
   secret-scan:
     name: Secret Scan

@@ -49,7 +49,7 @@ jobs:
 
       - name: Install MPP client dependencies
         working-directory: x402/mpp
-        run: npm ci --legacy-peer-deps
+        run: npm ci --legacy-peer-deps --ignore-scripts
 
       - name: Type-check MPP client
         working-directory: x402/mpp
@@ -61,7 +61,7 @@ jobs:
 
       - name: Install agent dependencies
         working-directory: x402/agent
-        run: npm ci --legacy-peer-deps
+        run: npm ci --legacy-peer-deps --ignore-scripts
 
       # The contract test runs the agent client against the real webhook
       # Express routes, so the webhook's dependencies are needed too.
