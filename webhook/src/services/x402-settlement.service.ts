@@ -34,9 +34,13 @@ export interface X402SettlementInput {
   holdId?: string | null
   /**
    * User whose request pays this fee. Persisted so the payer, and only the
-   * payer, can read the settlement status by proof hash.
+   * payer, can read the settlement status by proof hash, and so the website can
+   * show a person what was spent for them. Null on public paid routes, whose
+   * settlements stay unattributed.
    */
   userId?: string | null
+  /** Tenant of that session. Null for public paid routes. */
+  tenantId?: string | null
 }
 
 export interface X402SettlementReceipt {
@@ -306,6 +310,7 @@ export async function settleBookingFee(
   const purpose = input.purpose ?? 'booking_fee'
   const holdId = input.holdId ?? null
   const proofHash = paymentProofHash(input.paymentHeader)
+  const tenantId = input.tenantId ?? null
   const existing = await findSettlement(idempotencyKey)
 
   if (existing?.status === 'settled') {
@@ -345,7 +350,12 @@ export async function settleBookingFee(
               error = NULL,
               attempts = attempts + 1,
               hold_id = COALESCE($3, hold_id),
-              user_id = COALESCE(user_id, $4),
+              -- First attribution wins: a retry never reassigns a fee that
+              -- already names a user. The tenant moves with the user: it is
+              -- taken from the claiming session only while the row has no user,
+              -- so the stored pair always names one session.
+              tenant_id = CASE WHEN user_id IS NULL THEN COALESCE($6, tenant_id) ELSE tenant_id END,
+              user_id = COALESCE(user_id, (SELECT id FROM safetrust.users WHERE id = $4)),
               proof_hash = COALESCE(proof_hash, $5),
               claim_token = gen_random_uuid(),
               updated_at = NOW()
@@ -360,6 +370,7 @@ export async function settleBookingFee(
         holdId,
         input.userId ?? null,
         proofHash,
+        tenantId,
       ]
     )
 
@@ -386,8 +397,12 @@ export async function settleBookingFee(
     const inserted = await db.query<{ id: string; claim_token: string }>(
       `INSERT INTO safetrust.x402_settlements
          (idempotency_key, purpose, amount_usdc, network, payer_address, hold_id, status, attempts,
-          user_id, proof_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1, $7, $8)
+          user_id, proof_hash, tenant_id)
+       -- The user is looked up rather than trusted: a session uid with no users
+       -- row is stored as unattributed instead of failing a payment that has
+       -- already been verified.
+       VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1,
+               (SELECT id FROM safetrust.users WHERE id = $7), $8, $9)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id, claim_token`,
       [
@@ -399,6 +414,7 @@ export async function settleBookingFee(
         holdId,
         input.userId ?? null,
         proofHash,
+        tenantId,
       ]
     )
     if ((inserted.rowCount ?? 0) === 0) {
