@@ -133,6 +133,22 @@ export async function authMiddleware(
         ? decodedToken.agent_wallet
         : undefined;
     const agentWallet = actor === 'agent' ? walletClaim : undefined;
+    if (actor === 'agent') {
+      if (!agentWallet) {
+        res.status(401).json({ error: 'Unauthorized', message: 'Agent wallet is missing' })
+        return
+      }
+      const activeLink = await db.query<{ id: string }>(
+        `SELECT id FROM safetrust.agent_wallet_links
+         WHERE tenant_id = $1 AND user_id = $2 AND wallet_address = $3 AND status = 'active'
+         LIMIT 1`,
+        [tenantId, decodedToken.uid, agentWallet],
+      )
+      if (activeLink.rows.length === 0) {
+        res.status(401).json({ error: 'Unauthorized', message: 'Agent wallet link is revoked or inactive' })
+        return
+      }
+    }
 
     const context: RequestContext = {
       uid: decodedToken.uid,
