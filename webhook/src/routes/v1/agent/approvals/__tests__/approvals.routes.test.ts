@@ -54,7 +54,25 @@ function createFakeDb() {
     approvals: ApprovalRow[]
     reservations: ReservationRow[]
     apartments: Record<string, ApartmentRow>
-  } = { approvals: [], reservations: [], apartments: {} }
+    limits: {
+      max_per_call: string
+      session_budget: string
+      max_deposit: string
+      asset_code: string
+      updated_at: Date
+    }
+  } = {
+    approvals: [],
+    reservations: [],
+    apartments: {},
+    limits: {
+      max_per_call: '0.1000000',
+      session_budget: '0.1500000',
+      max_deposit: '200.0000000',
+      asset_code: 'USDC',
+      updated_at: new Date(),
+    },
+  }
 
   let sequence = 0
   // The routes validate `:id` as a UUID, so the fake hands out UUID-shaped ids.
@@ -93,6 +111,21 @@ function createFakeDb() {
 
   const query = jest.fn(async (rawSql: string, params: unknown[] = []) => {
     const sql = rawSql.replace(/\s+/g, ' ').toLowerCase()
+
+    // assertDepositWithinLimit: canonical user id lookup.
+    if (sql.includes('from safetrust.users')) {
+      return { rows: [{ id: String(params[0]) }], rowCount: 1 }
+    }
+
+    // assertDepositWithinLimit: the caller's stored spending limits.
+    if (sql.includes('from safetrust.agent_spending_limits')) {
+      // Return the seeded row only for the caller; a lookup with any other id
+      // must fall back to the platform defaults.
+      if (String(params[0]) !== GUEST) {
+        return { rows: [], rowCount: 0 }
+      }
+      return { rows: [{ ...state.limits }], rowCount: 1 }
+    }
 
     // createApprovalRequest: lock and read the reservation.
     if (sql.includes('from safetrust.reservations r') && sql.includes('for update of r')) {
@@ -334,6 +367,13 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
         check_out: new Date('2027-01-13T11:00:00Z'),
       },
     }
+    db.state.limits = {
+      max_per_call: '0.1000000',
+      session_budget: '0.1500000',
+      max_deposit: '200.0000000',
+      asset_code: 'USDC',
+      updated_at: new Date(),
+    }
     db.query.mockClear()
     db.withTransaction.mockClear()
     seedReservation()
@@ -413,6 +453,17 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
 
       expect(res.status).toBe(403)
       expect(res.body.code).toBe('agent_session_required')
+      expect(db.state.approvals).toHaveLength(0)
+    })
+
+    it('refuses a deposit above the caller max_deposit before storing an approval', async () => {
+      db.state.limits = { ...db.state.limits, max_deposit: '25.0000000' }
+
+      const res = await createRequest()
+
+      expect(res.status).toBe(403)
+      expect(res.body.code).toBe('limit_exceeded')
+      expect(res.body.limit).toBe('max_deposit')
       expect(db.state.approvals).toHaveLength(0)
     })
 

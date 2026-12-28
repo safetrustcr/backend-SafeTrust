@@ -83,6 +83,32 @@ describe('SpendingLedger & configuration', () => {
     expect(fallbackCfg.maxDepositUsdc).toBe(25);
   });
 
+  it('allows fee caps that floor to zero without blocking startup', () => {
+    const cfg = loadSpendingConfigFromEnv({
+      AGENT_MAX_FEE_PER_CALL: '0.00000001',
+      AGENT_FEE_BUDGET: '0.00000001',
+    });
+    expect(cfg.maxFeePerCallAtomic).toBe('0');
+    expect(cfg.feeBudgetAtomic).toBe('0');
+
+    // Zero fee caps disable paid calls but must not throw during construction.
+    const ledger = new SpendingLedger(cfg);
+    expect(() =>
+      ledger.verifyBeforePay({
+        scheme: 'exact',
+        network: 'stellar:testnet',
+        max_amount_usdc: 0.005,
+        asset: { code: 'USDC', contract: TESTNET_USDC },
+        pay_to: PLATFORM_WALLET,
+      })
+    ).toThrow(/AGENT_MAX_FEE_PER_CALL/);
+
+    // Deposit caps still require a positive value.
+    expect(
+      () => new SpendingLedger(makeConfig({ maxDepositAtomic: '0' }))
+    ).toThrow(/greater than zero/i);
+  });
+
   it('refuses a 402 requirement when fee exceeds AGENT_MAX_FEE_PER_CALL', () => {
     const ledger = new SpendingLedger(makeConfig({ maxFeePerCallUsdc: 0.1 }));
     expect(() =>
@@ -134,6 +160,56 @@ describe('SpendingLedger & configuration', () => {
         pay_to: PLATFORM_WALLET,
       })
     ).toThrow(SpendingLimitError);
+  });
+
+  it('enforces exact per-call fee caps for large values that round through Number()', () => {
+    const ledger = new SpendingLedger(
+      makeConfig({
+        maxFeePerCallUsdc: 10000000000000,
+        feeBudgetUsdc: 10000000000000,
+        maxFeePerCallAtomic: '99999999999999999999',
+        feeBudgetAtomic: '100000000000000000000',
+      })
+    );
+
+    try {
+      ledger.verifyBeforePay({
+        scheme: 'exact',
+        network: 'stellar:testnet',
+        amount: '100000000000000000000',
+        asset: { code: 'USDC', contract: TESTNET_USDC },
+        pay_to: PLATFORM_WALLET,
+      });
+      fail('Expected FEE_PER_CALL_EXCEEDED');
+    } catch (err) {
+      expect(err).toBeInstanceOf(SpendingLimitError);
+      expect((err as SpendingLimitError).code).toBe('FEE_PER_CALL_EXCEEDED');
+    }
+  });
+
+  it('enforces exact session fee budget caps for large values that round through Number()', () => {
+    const ledger = new SpendingLedger(
+      makeConfig({
+        maxFeePerCallUsdc: 10000000000000,
+        feeBudgetUsdc: 10000000000000,
+        maxFeePerCallAtomic: '100000000000000000000',
+        feeBudgetAtomic: '99999999999999999999',
+      })
+    );
+
+    try {
+      ledger.verifyBeforePay({
+        scheme: 'exact',
+        network: 'stellar:testnet',
+        amount: '100000000000000000000',
+        asset: { code: 'USDC', contract: TESTNET_USDC },
+        pay_to: PLATFORM_WALLET,
+      });
+      fail('Expected FEE_BUDGET_EXCEEDED');
+    } catch (err) {
+      expect(err).toBeInstanceOf(SpendingLimitError);
+      expect((err as SpendingLimitError).code).toBe('FEE_BUDGET_EXCEEDED');
+    }
   });
 
   it('refuses a payTo address that differs from configured SafeTrust wallet', () => {

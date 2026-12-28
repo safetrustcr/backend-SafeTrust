@@ -4,12 +4,12 @@ on:
   push:
     paths:
       - 'x402/mpp-session/**'
-      - 'migrations/safetrust/1796700000000_mpp_session_channels/**'
+      - 'migrations/safetrust/1796700000001_mpp_session_channels/**'
       - '.github/workflows/mpp-session-ci.yml'
   pull_request:
     paths:
       - 'x402/mpp-session/**'
-      - 'migrations/safetrust/1796700000000_mpp_session_channels/**'
+      - 'migrations/safetrust/1796700000001_mpp_session_channels/**'
       - '.github/workflows/mpp-session-ci.yml'
 
 permissions:
@@ -48,7 +48,7 @@ jobs:
 
       - name: Install
         working-directory: x402/mpp-session
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --legacy-peer-deps
 
       - name: Type-check
         working-directory: x402/mpp-session

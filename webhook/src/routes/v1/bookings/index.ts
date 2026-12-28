@@ -2,6 +2,7 @@ import { RequestHandler, Router } from 'express'
 import { requireX402Payment } from '../../../middleware/x402-payment.middleware'
 import { resolveStellarNetwork } from '../../../config/x402'
 import { findSettledHoldFee } from '../../../services/x402-settlement.service'
+import { findHoldById } from '../../../repositories/hold.repository'
 import { createHoldHandler, releaseHoldHandler } from './hold.handler'
 import { createBookingHandler } from './create.handler'
 import { submitBookingHandler } from './submit.handler'
@@ -37,6 +38,14 @@ router.post(
           process.env.STELLAR_NETWORK || process.env.X402_NETWORK
         ),
       }
+    },
+    // A settled hold proof lets its owner's retry past the agent per-call
+    // limit, after confirming the hold really belongs to this caller.
+    settledProofBelongsTo: async (paymentHeader, amountUsdc, context) => {
+      const settled = await findSettledHoldFee(paymentHeader, amountUsdc)
+      if (!settled) return false
+      const hold = await findHoldById(settled.holdId, context.tenantId)
+      return hold?.user_id === context.uid
     },
   }),
   createHoldHandler as unknown as RequestHandler

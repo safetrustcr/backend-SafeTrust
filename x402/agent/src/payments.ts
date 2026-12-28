@@ -31,6 +31,16 @@ export interface AgentSpendingConfig {
   /** Maximum escrow deposit in USDC (default: 50.00) */
   maxDepositUsdc: number;
   /**
+   * Optional exact 7-decimal atomic cap (stroops) for a paid call, parsed
+   * directly from the configured decimal text without a Number() round-trip.
+   */
+  maxFeePerCallAtomic?: string;
+  /**
+   * Optional exact 7-decimal atomic cap (stroops) for the session fee budget,
+   * parsed without a Number() round-trip.
+   */
+  feeBudgetAtomic?: string;
+  /**
    * Optional exact 7-decimal atomic cap (stroops) parsed directly from the
    * configured decimal text without a Number() round-trip.
    */
@@ -424,16 +434,31 @@ export function loadSpendingConfigFromEnv(
     return parsed;
   };
 
+  const rawMaxFeePerCall =
+    env.AGENT_MAX_FEE_PER_CALL !== undefined &&
+    env.AGENT_MAX_FEE_PER_CALL.trim() !== ''
+      ? env.AGENT_MAX_FEE_PER_CALL.trim()
+      : undefined;
   const maxFeePerCallUsdc = parsePositiveNumber(
-    env.AGENT_MAX_FEE_PER_CALL,
+    rawMaxFeePerCall,
     0.1,
     'AGENT_MAX_FEE_PER_CALL'
   );
+  const maxFeePerCallAtomic = decimalCapToMaxAtomic(
+    rawMaxFeePerCall ?? '0.1'
+  ).toString();
+  const rawFeeBudget =
+    env.AGENT_FEE_BUDGET !== undefined && env.AGENT_FEE_BUDGET.trim() !== ''
+      ? env.AGENT_FEE_BUDGET.trim()
+      : undefined;
   const feeBudgetUsdc = parsePositiveNumber(
-    env.AGENT_FEE_BUDGET,
+    rawFeeBudget,
     0.5,
     'AGENT_FEE_BUDGET'
   );
+  const feeBudgetAtomic = decimalCapToMaxAtomic(
+    rawFeeBudget ?? '0.5'
+  ).toString();
   const rawMaxDeposit =
     env.AGENT_MAX_DEPOSIT !== undefined && env.AGENT_MAX_DEPOSIT.trim() !== ''
       ? env.AGENT_MAX_DEPOSIT.trim()
@@ -474,6 +499,8 @@ export function loadSpendingConfigFromEnv(
     maxFeePerCallUsdc,
     feeBudgetUsdc,
     maxDepositUsdc,
+    maxFeePerCallAtomic,
+    feeBudgetAtomic,
     maxDepositAtomic,
     maxTxFeeXlm,
     network,
@@ -619,6 +646,39 @@ export function normalize402Requirement(
 }
 
 /**
+ * Parse a non-negative integer stroop cap string for SpendingLedger. Zero is
+ * allowed for fee caps (it disables paid calls), while deposit caps still
+ * require a positive value.
+ */
+function parseAtomicCap(
+  value: string,
+  name: string,
+  options: { allowZero?: boolean } = {}
+): bigint {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `SpendingLedger requires ${name} to be a positive integer stroop string, got: "${value}"`
+    );
+  }
+  const atomic = BigInt(trimmed);
+  if (atomic < 0n || (!options.allowZero && atomic === 0n)) {
+    throw new Error(
+      `SpendingLedger requires ${name} to be greater than zero, got: "${value}"`
+    );
+  }
+  return atomic;
+}
+
+/** Convert a positive atomic stroop string into a decimal USDC string. */
+function atomicToDecimalString(atomic: string): string {
+  const padded = atomic.padStart(8, '0');
+  const intPart = padded.slice(0, -7) || '0';
+  const fracPart = padded.slice(-7).replace(/0+$/, '');
+  return fracPart ? `${intPart}.${fracPart}` : intPart;
+}
+
+/**
  * In-code spending ledger that enforces per-call fee caps, session fee budgets,
  * maximum deposit limits, and destination/network/asset checks before any payment
  * or escrow deposit is signed.
@@ -627,6 +687,8 @@ export class SpendingLedger {
   private readonly config: Required<Omit<AgentSpendingConfig, 'stellarRpcUrl'>> & {
     stellarRpcUrl?: string;
   };
+  private readonly maxFeePerCallAtomic: bigint;
+  private readonly feeBudgetAtomic: bigint;
   private readonly maxDepositAtomic: bigint;
   private readonly paidCalls: PaidCallRecord[] = [];
   private readonly deposits: DepositRecord[] = [];
@@ -636,6 +698,8 @@ export class SpendingLedger {
   private readonly pendingDepositBookings = new Map<string, DepositRecord>();
   private feesSpentUsdc = 0;
   private feesReservedUsdc = 0;
+  private feesSpentAtomic = 0n;
+  private feesReservedAtomic = 0n;
   private depositsLockedUsdc = 0;
   private depositsPendingUsdc = 0;
 
@@ -647,26 +711,29 @@ export class SpendingLedger {
     if (!Number.isFinite(maxTxFeeXlm) || maxTxFeeXlm <= 0) {
       throw new Error('SpendingLedger requires a positive finite maxTxFeeXlm');
     }
-    let maxDepositAtomic: bigint;
-    if (config.maxDepositAtomic !== undefined) {
-      const trimmed = config.maxDepositAtomic.trim();
-      if (!/^\d+$/.test(trimmed)) {
-        throw new Error(
-          `SpendingLedger requires maxDepositAtomic to be a positive integer stroop string, got: "${config.maxDepositAtomic}"`
-        );
-      }
-      maxDepositAtomic = BigInt(trimmed);
-      if (maxDepositAtomic <= 0n) {
-        throw new Error(
-          `SpendingLedger requires maxDepositAtomic to be greater than zero, got: "${config.maxDepositAtomic}"`
-        );
-      }
-    } else {
-      maxDepositAtomic = decimalCapToMaxAtomic(config.maxDepositUsdc);
-    }
+    const maxFeePerCallAtomic =
+      config.maxFeePerCallAtomic !== undefined
+        ? parseAtomicCap(config.maxFeePerCallAtomic, 'maxFeePerCallAtomic', {
+            allowZero: true,
+          })
+        : decimalCapToMaxAtomic(config.maxFeePerCallUsdc);
+    const feeBudgetAtomic =
+      config.feeBudgetAtomic !== undefined
+        ? parseAtomicCap(config.feeBudgetAtomic, 'feeBudgetAtomic', {
+            allowZero: true,
+          })
+        : decimalCapToMaxAtomic(config.feeBudgetUsdc);
+    const maxDepositAtomic =
+      config.maxDepositAtomic !== undefined
+        ? parseAtomicCap(config.maxDepositAtomic, 'maxDepositAtomic')
+        : decimalCapToMaxAtomic(config.maxDepositUsdc);
+    this.maxFeePerCallAtomic = maxFeePerCallAtomic;
+    this.feeBudgetAtomic = feeBudgetAtomic;
     this.maxDepositAtomic = maxDepositAtomic;
     this.config = {
       ...config,
+      maxFeePerCallAtomic: maxFeePerCallAtomic.toString(),
+      feeBudgetAtomic: feeBudgetAtomic.toString(),
       maxDepositAtomic: maxDepositAtomic.toString(),
       maxTxFeeXlm,
       expectedPayTo: config.expectedPayTo.trim(),
@@ -717,8 +784,8 @@ export class SpendingLedger {
    *  1. network matches configured SafeTrust Stellar network
    *  2. payTo matches configured SafeTrust platform wallet
    *  3. asset is USDC matching configured SEP-41 contract for the network
-   *  4. amount <= maxFeePerCallUsdc
-   *  5. feesSpentUsdc + feesReservedUsdc + amount <= feeBudgetUsdc
+   *  4. amount <= exact maxFeePerCallAtomic cap
+   *  5. feesSpent + feesReserved + amount <= exact feeBudgetAtomic cap
    *
    * Throws SpendingLimitError if any rule is violated.
    */
@@ -752,17 +819,20 @@ export class SpendingLedger {
       );
     }
 
-    if (req.amountUsdc > this.config.maxFeePerCallUsdc + 1e-9) {
+    const amountAtomic = BigInt(req.amountAtomic);
+    if (amountAtomic > this.maxFeePerCallAtomic) {
       throw new SpendingLimitError(
         'FEE_PER_CALL_EXCEEDED',
         `Refusing ${protocol} payment: call fee ${req.amountUsdc.toFixed(2)} USDC exceeds AGENT_MAX_FEE_PER_CALL (${this.config.maxFeePerCallUsdc.toFixed(2)} USDC)`
       );
     }
 
-    const projectedTotal = roundUsdc(
-      this.feesSpentUsdc + this.feesReservedUsdc + req.amountUsdc
-    );
-    if (projectedTotal > this.config.feeBudgetUsdc + 1e-9) {
+    const projectedAtomic =
+      this.feesSpentAtomic + this.feesReservedAtomic + amountAtomic;
+    if (projectedAtomic > this.feeBudgetAtomic) {
+      const projectedTotal = roundUsdc(
+        this.feesSpentUsdc + this.feesReservedUsdc + req.amountUsdc
+      );
       throw new SpendingLimitError(
         'FEE_BUDGET_EXCEEDED',
         `Refusing ${protocol} payment: call fee ${req.amountUsdc.toFixed(2)} USDC would bring session total to ${projectedTotal.toFixed(2)} USDC, exceeding AGENT_FEE_BUDGET (${this.config.feeBudgetUsdc.toFixed(2)} USDC). Free calls still work.`
@@ -795,6 +865,7 @@ export class SpendingLedger {
     this.feesReservedUsdc = roundUsdc(
       this.feesReservedUsdc + verified.amountUsdc
     );
+    this.feesReservedAtomic += BigInt(verified.amountAtomic);
     this.feeReservations.set(id, reservation);
     return reservation;
   }
@@ -827,10 +898,16 @@ export class SpendingLedger {
     }
 
     const { requirement, endpoint, protocol } = reservation;
+    const amountAtomic = BigInt(requirement.amountAtomic);
     this.feesReservedUsdc = roundUsdc(
       Math.max(0, this.feesReservedUsdc - requirement.amountUsdc)
     );
     this.feesSpentUsdc = roundUsdc(this.feesSpentUsdc + requirement.amountUsdc);
+    this.feesReservedAtomic =
+      this.feesReservedAtomic > amountAtomic
+        ? this.feesReservedAtomic - amountAtomic
+        : 0n;
+    this.feesSpentAtomic += amountAtomic;
     reservation.status = 'settled';
 
     const txHash =
@@ -867,6 +944,11 @@ export class SpendingLedger {
     this.feesReservedUsdc = roundUsdc(
       Math.max(0, this.feesReservedUsdc - reservation.requirement.amountUsdc)
     );
+    const amountAtomic = BigInt(reservation.requirement.amountAtomic);
+    this.feesReservedAtomic =
+      this.feesReservedAtomic > amountAtomic
+        ? this.feesReservedAtomic - amountAtomic
+        : 0n;
     reservation.status = 'released';
     return true;
   }
@@ -1463,14 +1545,12 @@ export function createPaymentFetch(
     // SpendingLedger check in onBeforePaymentCreation remains authoritative
     // (network/asset/payTo/budget) and runs before anything is signed.
     client.setSpendControls({
-      maxAmountPerPayment: `$${config.maxFeePerCallUsdc}`,
+      maxAmountPerPayment: `$${atomicToDecimalString(config.maxFeePerCallAtomic)}`,
       allowedAssets: [
         {
           network: caip2Network,
           asset: config.expectedAssetContract,
-          maxAmountPerPayment: decimalCapToMaxAtomic(
-            config.maxFeePerCallUsdc
-          ).toString(),
+          maxAmountPerPayment: config.maxFeePerCallAtomic,
         },
       ],
     });

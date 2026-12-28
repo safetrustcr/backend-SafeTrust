@@ -16,6 +16,7 @@ import type { PoolClient } from 'pg'
 import { query, withTransaction } from '../db/pool'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors'
 import { logger } from '../middleware/logger'
+import { assertDepositWithinLimit } from './agent-spending-limits.service'
 
 /** How long a request stays pending/approved before it lapses. */
 export const APPROVAL_TTL_MS = 15 * 60 * 1000
@@ -321,6 +322,13 @@ export async function createApprovalRequest(
         `Reservation is ${reservation.status}; there is no deposit left to approve`,
         { code: 'reservation_not_payable' }
       )
+    }
+
+    // Agent sessions must not ask the guest to approve a deposit above the
+    // caller's stored max_deposit (#944). Enforced before any row is returned
+    // or stored, on the same transaction client.
+    if (reservation.booked_deposit) {
+      await assertDepositWithinLimit(userId, reservation.booked_deposit, client)
     }
 
     // Lapse anything stale for this reservation before deciding what is live.

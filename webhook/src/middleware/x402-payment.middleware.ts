@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from 'express'
+import { Request, Response, NextFunction, RequestHandler } from 'express'
 import type {
   PaymentPayload,
   PaymentRequirements,
@@ -9,6 +9,10 @@ import {
   resolveStellarNetwork,
   type StellarPaymentNetwork,
 } from '../config/x402'
+import {
+  exceedsUsdcLimit,
+  getAgentSpendingLimits,
+} from '../services/agent-spending-limits.service'
 import { logger } from './logger'
 
 export interface X402SettlementResult {
@@ -227,6 +231,17 @@ export type SettledProofRecovery = (
 export interface X402PaymentOptions {
   /** Consulted only when verification fails, before answering 402. */
   recoverSettledProof?: SettledProofRecovery
+  /**
+   * Ownership check for an already-settled proof. A retry of a paid hold whose
+   * fee settled must reach the handler that resumes it even when the user has
+   * since lowered max_per_call, but only when the settlement belongs to this
+   * caller: `findSettledHoldFee` proves settlement, not ownership.
+   */
+  settledProofBelongsTo?: (
+    paymentHeader: string,
+    amountUsdc: number,
+    context: { uid: string; tenantId: string }
+  ) => Promise<boolean>
 }
 
 /**
@@ -267,6 +282,30 @@ export function requireX402Enabled(
   next()
 }
 
+/**
+ * Enforce the agent per-call limit before an x402 challenge is advertised.
+ * User sessions and anonymous callers pass through unchanged. Used by paid
+ * routes that sit outside the `/api` auth boundary and run their own payment
+ * gate instead of `requireX402Payment`.
+ */
+export function requireAgentPerCallLimit(amountUsdc: number): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.context?.actor !== 'agent') {
+      next()
+      return
+    }
+    void getAgentSpendingLimits(req.context.uid)
+      .then((limits) => {
+        if (exceedsUsdcLimit(amountUsdc, limits.max_per_call)) {
+          res.status(403).json({ error: 'limit_exceeded', limit: 'max_per_call' })
+          return
+        }
+        next()
+      })
+      .catch(next)
+  }
+}
+
 export const requireX402Payment =
   (amountUsdc: number, options: X402PaymentOptions = {}) =>
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -300,6 +339,29 @@ export const requireX402Payment =
     const paymentHeader = readPaymentHeader(req)
 
     try {
+      // Server-side enforcement of the agent's per-call limit: refuse a paid
+      // call above max_per_call before any 402 challenge is advertised, so the
+      // agent never even starts paying. User sessions are never limited here.
+      if (req.context?.actor === 'agent') {
+        const limits = await getAgentSpendingLimits(req.context.uid)
+        if (exceedsUsdcLimit(amountUsdc, limits.max_per_call)) {
+          // A retry of a hold whose fee already settled must resume, not be
+          // refused because the limit was later lowered. Only let it past the
+          // guard when the settled proof is owned by this caller.
+          const ownedProof =
+            paymentHeader !== undefined &&
+            options.settledProofBelongsTo !== undefined &&
+            (await options.settledProofBelongsTo(paymentHeader, amountUsdc, {
+              uid: req.context.uid,
+              tenantId: req.context.tenantId,
+            }))
+          if (!ownedProof) {
+            res.status(403).json({ error: 'limit_exceeded', limit: 'max_per_call' })
+            return
+          }
+        }
+      }
+
       if (!paymentHeader) {
         const challenge = await buildPaymentRequiredChallenge(
           req,
