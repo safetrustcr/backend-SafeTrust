@@ -5,7 +5,7 @@ Feature: POST /api/auth/sync-user
     * def validToken = karate.call('classpath:helpers/get-firebase-token.js')
     * def userUid = 'test-sync-user-123'
     * def userEmail = 'sync-user@example.com'
-    * db.execute("DELETE FROM users WHERE id = '" + userUid + "' OR firebase_uid = '" + userUid + "' OR email = '" + userEmail + "'")
+    * db.execute("DELETE FROM safetrust.users WHERE id = '" + userUid + "' OR firebase_uid = '" + userUid + "' OR email = '" + userEmail + "'")
 
   Scenario: First login creates user record
     Given path '/api/auth/sync-user'
@@ -19,7 +19,7 @@ Feature: POST /api/auth/sync-user
     * def firstLastSeen = response.user.last_seen
     And match response.user.last_seen == '#string'
     
-    * def count = db.query("SELECT COUNT(*) FROM users WHERE id = '" + userUid + "'")
+    * def count = db.query("SELECT COUNT(*) FROM safetrust.users WHERE id = '" + userUid + "'")
     And match count[0].count == '1'
 
   Scenario: Subsequent login updates last_seen only
@@ -43,7 +43,7 @@ Feature: POST /api/auth/sync-user
     Then status 200
     And match response.user.last_seen != firstSeen
     
-    * def count = db.query("SELECT COUNT(*) FROM users WHERE id = '" + userUid + "'")
+    * def count = db.query("SELECT COUNT(*) FROM safetrust.users WHERE id = '" + userUid + "'")
     And match count[0].count == '1'
 
   Scenario: Missing token returns 401

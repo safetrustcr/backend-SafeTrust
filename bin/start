@@ -303,7 +303,7 @@ start_containers() {
 
   # Idempotent (IF NOT EXISTS / ALTER ROLE / GRANT), so this also serves as the
   # repair step for an existing volume. Passwords stay in sync with .env.
-  echo "🔐 Ensuring database roles (hasura, hasura_metadata, webhook)..."
+  echo "🔐 Ensuring database roles (hasura, hasura_metadata, mpp, webhook)..."
   docker compose exec -T postgres bash /docker-entrypoint-initdb.d/01-init-roles.sh
 
   echo "📦 Starting containers..."
@@ -312,11 +312,11 @@ start_containers() {
 }
 
 # Migrations run through the Hasura data source, whose role has DML only. This is
-# the single place that opens and closes its DDL window: CREATE on the tenant
-# schemas — and on `public`, where legacy migrations stage tables before moving
-# them — exists only while apply_migrations runs.
+# the single place that opens and closes its DDL window: CREATE on each tenant
+# database (for schema creation), its tenant schema, and `public` exists only
+# while apply_migrations runs.
 set_migration_ddl() {
-  local action="$1" preposition
+  local action="$1" preposition tenant_db failed=0
   case "$action" in
     GRANT) preposition="TO" ;;
     REVOKE) preposition="FROM" ;;
@@ -325,19 +325,37 @@ set_migration_ddl() {
       exit 1
       ;;
   esac
-  if ! docker compose exec -T postgres \
-      psql -v ON_ERROR_STOP=1 -q -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" \
-      -c "${action} CREATE ON SCHEMA safetrust, hotel_industry, public ${preposition} hasura" >/dev/null; then
-    echo "❌ Could not set migration DDL privileges (${action}) on the hasura role" >&2
-    exit 1
-  fi
+  for tenant_db in "${TENANTS[@]}"; do
+    if ! docker compose exec -T postgres \
+        psql -v ON_ERROR_STOP=1 -q -U "${POSTGRES_USER:-postgres}" -d "$tenant_db" \
+        -c "${action} CREATE ON DATABASE ${tenant_db} ${preposition} hasura" >/dev/null; then
+      echo "❌ Could not set migration database privileges (${action}) on ${tenant_db}" >&2
+      if [[ "$action" == "GRANT" ]]; then
+        exit 1
+      fi
+      failed=1
+    fi
+    if ! docker compose exec -T postgres \
+        psql -v ON_ERROR_STOP=1 -q -U "${POSTGRES_USER:-postgres}" -d "$tenant_db" \
+        -c "${action} CREATE ON SCHEMA ${tenant_db}, public ${preposition} hasura" >/dev/null; then
+      echo "❌ Could not set migration DDL privileges (${action}) on ${tenant_db}" >&2
+      if [[ "$action" == "GRANT" ]]; then
+        exit 1
+      fi
+      failed=1
+    fi
+  done
+  return "$failed"
 }
 
 # The window is closed by apply_migrations on success and by on_exit on any
 # failure or interrupt, so a stack that is merely up never keeps the grant.
 close_migration_ddl() {
   if [[ "${MIGRATION_DDL_OPEN:-false}" == "true" ]]; then
-    set_migration_ddl REVOKE || true
+    if ! set_migration_ddl REVOKE; then
+      echo "❌ Could not revoke all temporary migration DDL privileges" >&2
+      return 1
+    fi
     MIGRATION_DDL_OPEN=false
   fi
 }
@@ -418,8 +436,8 @@ apply_migrations() {
     skip_tenant_phase migrations
   else
     echo "📂 Applying migrations..."
-    set_migration_ddl GRANT
     MIGRATION_DDL_OPEN=true
+    set_migration_ddl GRANT
     local tenant
     for tenant in "${TENANTS[@]}"; do
       echo "   ▶ Migrating tenant: $tenant"
@@ -431,6 +449,8 @@ apply_migrations() {
       echo "   ✅ Migrations applied for $tenant ($(fmt_ms "${T_MS[$tenant|migrations]}"))"
     done
     close_migration_ddl
+    echo "🔐 Repairing database role grants after migrations..."
+    docker compose exec -T postgres bash /docker-entrypoint-initdb.d/01-init-roles.sh
   fi
   end_phase migrations
   echo ""

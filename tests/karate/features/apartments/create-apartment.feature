@@ -27,7 +27,7 @@ Feature: POST /api/apartments
     And match response.apartment.name == 'New Modern Flat'
     And match response.apartment.owner_id == 'owner-123'
     
-    * def count = db.query("SELECT COUNT(*) FROM apartments WHERE name = 'New Modern Flat'")
+    * def count = db.query("SELECT COUNT(*) FROM safetrust.apartments WHERE name = 'New Modern Flat'")
     And match count[0].count == '1'
 
   Scenario: Missing name → 400

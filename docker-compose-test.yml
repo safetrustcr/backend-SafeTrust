@@ -1,7 +1,7 @@
 # Test stack — every published port binds 127.0.0.1, so running the Karate suite
 # never exposes the database, Hasura (or its console) or the webhook to the
 # network. Roles come from docker/postgres/init/01-init-roles.sh; runtime
-# services use the non-superuser hasura/webhook roles.
+# services use non-superuser hasura/webhook roles and the MPP store role.
 
 x-logging: &default-logging
   driver: json-file
@@ -58,8 +58,8 @@ services:
       # NOTE: the generated passwords must be URI-safe (no @, /, :, ?) — see .env.test.example
       HASURA_GRAPHQL_METADATA_DATABASE_URL: postgres://hasura_metadata:${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}@postgres_test:5432/hasura_metadata?sslmode=disable
       PG_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/postgres?sslmode=disable
-      SAFETRUST_DATABASE_URL: postgres://postgres:${TEST_POSTGRES_PASSWORD:-postgrespassword}@postgres_test:5432/safetrust
-      HOTEL_INDUSTRY_DATABASE_URL: postgres://postgres:${TEST_POSTGRES_PASSWORD:-postgrespassword}@postgres_test:5432/hotel_industry
+      SAFETRUST_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/safetrust?sslmode=disable
+      HOTEL_INDUSTRY_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/hotel_industry?sslmode=disable
       HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
       HASURA_GRAPHQL_DEV_MODE: "true"
       # No query-log: it would dump test payloads (and production-shaped user
@@ -98,8 +98,8 @@ services:
       - .:/app
     environment:
       HASURA_GRAPHQL_ENDPOINT: http://graphql-engine-test:8080
-      SAFETRUST_DATABASE_URL: postgres://postgres:${TEST_POSTGRES_PASSWORD:-postgrespassword}@postgres_test:5432/safetrust
-      HOTEL_INDUSTRY_DATABASE_URL: postgres://postgres:${TEST_POSTGRES_PASSWORD:-postgrespassword}@postgres_test:5432/hotel_industry
+      SAFETRUST_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/safetrust?sslmode=disable
+      HOTEL_INDUSTRY_DATABASE_URL: postgres://hasura:${TEST_HASURA_DB_PASSWORD:-hasura-test-password}@postgres_test:5432/hotel_industry?sslmode=disable
       HASURA_ADMIN_SECRET: ${TEST_ADMIN_SECRET:?Set TEST_ADMIN_SECRET or run bin/test}
       HASURA_GRAPHQL_ADMIN_SECRET: ${TEST_ADMIN_SECRET:?Set TEST_ADMIN_SECRET or run bin/test}
       CONSOLE_PORT: 9696
@@ -272,6 +272,11 @@ services:
       PGUSER: postgres
       PGDATABASE: postgres
       PGPASSWORD: ${TEST_POSTGRES_PASSWORD:-postgrespassword}
+      HASURA_DB_PASSWORD: ${TEST_HASURA_DB_PASSWORD:-hasura-test-password}
+      HASURA_METADATA_DB_PASSWORD: ${TEST_HASURA_METADATA_DB_PASSWORD:-hasura-metadata-test-password}
+      WEBHOOK_DB_PASSWORD: ${TEST_WEBHOOK_DB_PASSWORD:-webhook-test-password}
+    volumes:
+      - ./docker/postgres/init:/app/docker/postgres/init:ro
     working_dir: /app
     command: ["bash", "bin/prepare-test-db", "--with-seeds"]
     depends_on:

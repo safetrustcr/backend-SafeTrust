@@ -51,10 +51,11 @@ jobs:
           cache: npm
           cache-dependency-path: x402/mpp-store-postgres/package-lock.json
 
-      # The migration grants to `mpp` and revokes from `hasura` when it exists,
-      # so create the Hasura role first to exercise that branch.
+      # The production initializer provisions `mpp` before migrations run.
       - name: Create roles the migration expects
-        run: psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE hasura LOGIN;'
+        run: |
+          psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE hasura LOGIN;'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE mpp LOGIN;'
 
       - name: Apply migration
         run: psql -v ON_ERROR_STOP=1 -f migrations/safetrust/1796700000000_mpp_postgres_store/up.sql

@@ -5,7 +5,7 @@ Feature: POST /api/bid-requests
     * def validToken = karate.call('classpath:helpers/get-firebase-token.js')
     * db.execute(karate.read('file:tests/karate/fixtures/seed-test-users.sql'))
     * db.execute(karate.read('file:tests/karate/fixtures/seed-test-apartments.sql'))
-    * db.execute("DELETE FROM bid_requests")
+    * db.execute("DELETE FROM safetrust.bid_requests")
 
   Scenario: Valid body → 201, bid in DB
     Given path '/api/bid-requests'
@@ -24,7 +24,7 @@ Feature: POST /api/bid-requests
     And match response.bid.current_status == 'PENDING'
     And match response.bid.bidder_id == 'tenant-456'
     
-    * def count = db.query("SELECT COUNT(*) FROM bid_requests WHERE apartment_id = '00000000-0000-0000-0000-000000000001' AND bidder_id = 'tenant-456'")
+    * def count = db.query("SELECT COUNT(*) FROM safetrust.bid_requests WHERE apartment_id = '00000000-0000-0000-0000-000000000001' AND bidder_id = 'tenant-456'")
     And match count[0].count == '1'
 
   Scenario: Duplicate pending bid → 409
