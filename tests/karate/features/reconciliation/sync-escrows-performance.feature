@@ -17,51 +17,33 @@ Feature: POST /reconciliation/sync-escrows — Big O linear scaling verification
   # These tests use USE_MOCK_DATA=true so TW network calls are simulated.
   # The DB write path (syncChunk → UPSERT) is real.
   #
-  # Isolation: the sync handler only selects tenant_id='safetrust', so we cannot
-  # use a separate tenant without changing production code. Instead we stash
-  # non-benchmark safetrust rows to tenant 'safetrust_perf_stash', seed only
-  # PERF_/SCALE_/CTEST_CHUNK fixtures, then restore on afterScenario teardown
-  # (runs even when assertions fail).
+  # Isolation: the sync handler reconciles every tenant that owns escrow rows,
+  # so parking rows under another tenant id would still be counted. Each
+  # scenario instead clears the safetrust tenant's rows (as
+  # sync-escrows-chunk-behavior.feature does) and seeds only its own fixtures;
+  # the shared fixture escrows are reseeded once the feature finishes.
 
   Background:
     * url webhookUrl
-    * configure headers = { 'Content-Type': 'application/json' }
+    * configure headers = { 'Content-Type': 'application/json', 'x-hasura-event-secret': '#(eventSecret)' }
+    * db.execute(karate.read('file:tests/karate/fixtures/seed-test-users.sql'))
     * def clearPerfFixtures =
     """
     function() {
       db.execute("DELETE FROM safetrust.trustless_work_escrows WHERE contract_id LIKE 'PERF_TEST_%' OR contract_id LIKE 'SCALE_TEST_%' OR contract_id LIKE 'CTEST_CHUNK_%'");
     }
     """
-    * def stashNonBenchmarkEscrows =
-    """
-    function() {
-      // Park other safetrust rows so chunk counts equal ⌈n/50⌉ for this scenario
-      // without DELETE-ing shared suite data.
-      db.execute("UPDATE safetrust.trustless_work_escrows SET tenant_id = 'safetrust_perf_stash' WHERE tenant_id = 'safetrust'");
-    }
-    """
-    * def restoreStashedEscrows =
-    """
-    function() {
-      db.execute("UPDATE safetrust.trustless_work_escrows SET tenant_id = 'safetrust' WHERE tenant_id = 'safetrust_perf_stash'");
-    }
-    """
-    * def teardownPerf =
-    """
-    function() {
-      clearPerfFixtures();
-      restoreStashedEscrows();
-    }
-    """
     * def prepareBenchmark =
     """
     function() {
-      clearPerfFixtures();
-      stashNonBenchmarkEscrows();
+      // Only this scenario's rows may be synced, so chunk counts equal ⌈n/50⌉.
+      db.execute("DELETE FROM safetrust.trustless_work_escrows WHERE tenant_id = 'safetrust'");
     }
     """
-    # Failure-safe: always drop benchmark fixtures and restore stashed rows
-    * configure afterScenario = function(){ teardownPerf(); }
+    # Failure-safe: always drop benchmark fixtures, then restore the shared
+    # fixture escrows for any feature that runs after this one.
+    * configure afterScenario = function(){ clearPerfFixtures(); }
+    * configure afterFeature = function(){ db.execute(karate.read('file:tests/karate/fixtures/seed-test-escrows.sql')) }
 
   Scenario: n=1 escrow — baseline O(1) sync duration < 5s
     * prepareBenchmark()

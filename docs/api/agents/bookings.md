@@ -103,6 +103,8 @@ Content-Type: application/json
 }
 ```
 
+The booking is created from the hold's own stay. `property_id`, `check_in`, `check_out` and `guests` may be sent alongside `hold_id`; any of them that differs from the hold is rejected with `409` (`code: hold_terms_mismatch`) before the fee is settled.
+
 #### Request Body (Option B - Direct without hold)
 ```json
 {
@@ -162,7 +164,7 @@ The booking fee must be **settled**, not merely verified, before the reservation
 }
 ```
 
-**`409 Conflict`** (Hold not found, hold expired, not owned by caller, or not active)
+**`409 Conflict`** (Hold not found, hold expired, not owned by caller, not active, or its stay differs from the terms sent with it)
 ```json
 {
   "error": "Hold has expired",
@@ -233,10 +235,53 @@ Content-Type: application/json
 
 ---
 
+### 3. Fee Settlement Status
+
+**`GET /api/v1/payments/settlements/:proof_hash`**
+
+Returns the settlement status of an x402 fee (hold or booking) that **the caller** paid, looked up by the hex SHA-256 of the raw payment header the client sent (`PAYMENT-SIGNATURE`, or `X-Payment` for legacy clients). An agent uses it to reconcile a fee whose paid request ended ambiguously (timeout or 5xx). The server's idempotency key also hashes the amount, so it is not used here.
+
+A fee paid by another user answers `404` exactly like an unknown hash, so one user can never read another user's payment.
+
+#### Headers
+```http
+Authorization: Bearer <firebase_session_id_token>
+```
+
+#### Responses
+
+**`200 OK`**
+```json
+{
+  "proof_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "purpose": "hold_fee",
+  "status": "settled",
+  "amount_usdc": "0.0100000",
+  "network": "stellar:testnet",
+  "tx_hash": "3a1f...",
+  "hold_id": "7f9c2a10-4b1d-4c3e-9a55-1c2d3e4f5a6b",
+  "reservation_id": null,
+  "updated_at": "2026-12-01T10:00:00.000Z"
+}
+```
+
+`status` is `pending` (settlement in flight), `settled`, or `failed`.
+
+**`400 Bad Request`** (`proof_hash` is not a 64-character hex digest)
+
+**`401 Unauthorized`** (Missing or invalid session Bearer token)
+
+**`404 Not Found`** (No settlement of this proof for the caller)
+
+Settlements recorded before migration `1796600000000_x402_settlement_owner` have no owner or proof hash and are never returned.
+
+---
+
 ## 🔄 Idempotency Guarantees
 
 - **Hold-to-Booking Idempotency**: If an agent retries `POST /api/v1/bookings` with the same `hold_id` (e.g., due to an HTTP client timeout), the backend detects that the hold has already been converted. It returns the existing `reservation_id`, `contract_id`, `deposit`, `asset`, and `unsigned_xdr` without deploying a second smart contract or charging a second deposit. Because the fee is only settled after this check, a converted hold is **not** charged the $0.10 booking fee again.
 - **Booking Fee Settlement Idempotency**: Settlement receipts are persisted in `safetrust.x402_settlements`, keyed by a hash of the `X-Payment` header. Retrying with the same payment proof reuses the confirmed settlement (including its transaction hash) instead of settling a second time. A still-in-flight settlement for the same proof returns `409 Conflict` / `settlement_pending`.
+- **Fee Attribution**: Every settlement records the user and tenant it was paid for (`user_id`, `tenant_id`, taken from the verified session), the `protocol` that produced it (`x402` or `mpp`), and, once the reservation exists, its `reservation_id`. Fees paid on public routes have no session and keep `user_id` NULL. Attribution never changes idempotency: a replay reuses the same row and never reassigns a fee that already names a user. To list what was spent for a user: `SELECT purpose, amount_usdc FROM safetrust.x402_settlements WHERE user_id = '<uid>' ORDER BY created_at`. Purposes in use are `hold_fee` and `booking_fee`; the table also accepts `property_check`, `hold` and `service` for the paid property and service routes.
 - **Transaction Submission Deduplication**: Transaction submissions via `POST /api/v1/bookings/:id/submit` are recorded in `safetrust.escrow_confirmation_retries` with a unique constraint on `(tx_hash, escrow_action)`. Re-submitting the same signed XDR produces zero duplicate on-chain executions.
 
 

@@ -13,6 +13,16 @@ export interface PropertyAvailabilityRow extends QueryResultRow {
   available: boolean
 }
 
+export interface PropertyVerificationRow extends QueryResultRow {
+  id: string
+  listing_active: boolean
+  host_has_verified_wallet: boolean
+  open_reports_count: number
+  max_guests: number | null
+  bedrooms: number | null
+  updated_at: Date | string | null
+}
+
 export interface PropertySearchFilters {
   checkIn: string
   checkOut: string
@@ -151,6 +161,49 @@ export async function findPropertyAvailability(input: {
      FROM safetrust.apartments a
      WHERE a.id = $1 AND a.deleted_at IS NULL`,
     [input.id, input.checkIn, input.checkOut, input.guests]
+  )
+
+  return result.rows[0] ?? null
+}
+
+export async function findPropertyExists(id: string): Promise<boolean> {
+  const result = await query<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM safetrust.apartments a
+       WHERE a.id = $1 AND a.deleted_at IS NULL
+     ) AS exists`,
+    [id]
+  )
+
+  return Boolean(result.rows[0]?.exists)
+}
+
+export async function findPropertyVerification(
+  id: string
+): Promise<PropertyVerificationRow | null> {
+  const result = await query<PropertyVerificationRow>(
+    `SELECT
+       a.id,
+       (a.is_available IS TRUE) AS listing_active,
+       EXISTS (
+         SELECT 1
+         FROM safetrust.user_wallets uw
+         WHERE uw.user_id = a.owner_id
+           AND uw.ownership_verified_at IS NOT NULL
+       ) AS host_has_verified_wallet,
+       (
+         SELECT COUNT(*)::int
+         FROM safetrust.listing_reports lr
+         WHERE lr.apartment_id = a.id
+           AND lr.status = 'open'
+       ) AS open_reports_count,
+       a.max_guests,
+       a.bedrooms,
+       a.updated_at
+     FROM safetrust.apartments a
+     WHERE a.id = $1 AND a.deleted_at IS NULL`,
+    [id]
   )
 
   return result.rows[0] ?? null

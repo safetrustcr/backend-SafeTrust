@@ -7,6 +7,7 @@ import {
   findWalletOwner,
   insertVerifiedWallet,
   listWalletsForUpdate,
+  markWalletOwnershipVerified,
   promoteOldestWallet,
   setPrimaryWallet,
   unlinkWallet,
@@ -23,6 +24,7 @@ jest.mock('../../repositories/wallet.repository', () => ({
   insertVerifiedWallet: jest.fn(),
   listWalletsForUpdate: jest.fn(),
   lockUserWallets: jest.fn(),
+  markWalletOwnershipVerified: jest.fn(),
   promoteOldestWallet: jest.fn(),
   setPrimaryWallet: jest.fn(),
   unlinkWallet: jest.fn(),
@@ -131,5 +133,63 @@ describe('wallet service', () => {
     ;(unlinkWallet as jest.Mock).mockResolvedValue(false)
     await expect(unlinkUserWallet('user-1', 'wallet-2')).resolves.toBe('unlinked')
     expect(promoteOldestWallet).not.toHaveBeenCalled()
+  })
+
+  it('records ownership_verified_at when verifying an existing wallet owned by the same user', async () => {
+    const expiresAt = new Date(Date.now() + 60_000)
+    ;(findWalletChallenge as jest.Mock).mockResolvedValue({
+      user_id: 'user-1',
+      wallet_address: 'G'.repeat(56),
+      tenant_id: 'safetrust',
+      domain: 'example.test',
+      network: 'testnet',
+      nonce: 'n'.repeat(64),
+      expires_at: expiresAt,
+    })
+    ;(findWalletOwner as jest.Mock).mockResolvedValue({ user_id: 'user-1' })
+
+    const result = await verifyWalletChallenge({
+      uid: 'user-1',
+      challengeId: 'challenge-1',
+      signature: 's'.repeat(128),
+      isPrimary: false,
+      context: { tenant: 'safetrust', domain: 'example.test', network: 'testnet' },
+      verifySignature: () => true,
+      makeMessage: () => 'message',
+    })
+
+    expect(result).toEqual({ kind: 'verified', address: 'G'.repeat(56) })
+    expect(markWalletOwnershipVerified).toHaveBeenCalledWith(client, 'user-1', 'G'.repeat(56))
+    expect(insertVerifiedWallet).not.toHaveBeenCalled()
+    expect(client.query).toHaveBeenCalledWith('COMMIT')
+  })
+
+  it('rejects verification without recording proof when wallet belongs to another user', async () => {
+    const expiresAt = new Date(Date.now() + 60_000)
+    ;(findWalletChallenge as jest.Mock).mockResolvedValue({
+      user_id: 'user-1',
+      wallet_address: 'G'.repeat(56),
+      tenant_id: 'safetrust',
+      domain: 'example.test',
+      network: 'testnet',
+      nonce: 'n'.repeat(64),
+      expires_at: expiresAt,
+    })
+    ;(findWalletOwner as jest.Mock).mockResolvedValue({ user_id: 'other-user' })
+
+    const result = await verifyWalletChallenge({
+      uid: 'user-1',
+      challengeId: 'challenge-1',
+      signature: 's'.repeat(128),
+      isPrimary: false,
+      context: { tenant: 'safetrust', domain: 'example.test', network: 'testnet' },
+      verifySignature: () => true,
+      makeMessage: () => 'message',
+    })
+
+    expect(result).toEqual({ kind: 'already-registered' })
+    expect(markWalletOwnershipVerified).not.toHaveBeenCalled()
+    expect(insertVerifiedWallet).not.toHaveBeenCalled()
+    expect(client.query).toHaveBeenCalledWith('COMMIT')
   })
 })

@@ -14,7 +14,7 @@ Feature: POST /reconciliation/sync-escrows — chunk processing and Big O correc
 
   Background:
     * url webhookUrl
-    * configure headers = { 'Content-Type': 'application/json' }
+    * configure headers = { 'Content-Type': 'application/json', 'x-hasura-event-secret': '#(eventSecret)' }
     * configure readTimeout = 60000
     * db.execute(karate.read('file:tests/karate/fixtures/seed-test-users.sql'))
     * configure afterFeature = function(){ db.execute(karate.read('file:tests/karate/fixtures/seed-test-escrows.sql')) }

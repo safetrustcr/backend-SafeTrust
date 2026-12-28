@@ -1,0 +1,45 @@
+table:
+  name: x402_settlements
+  schema: safetrust
+object_relationships:
+  - name: hold
+    using:
+      foreign_key_constraint_on: hold_id
+select_permissions:
+  - role: guest
+    permission:
+      columns:
+        - id
+        - purpose
+        - amount_usdc
+        - network
+        - hold_id
+        - status
+        - tx_hash
+        - created_at
+        - updated_at
+      filter:
+        hold:
+          user_id:
+            _eq: X-Hasura-User-Id
+    comment: "Guests can read the settlements of their own holds. Display columns only: claim_token, idempotency_key, error, attempts and metadata are never exposed, and settlements are written only by the webhook service."
+  - role: admin
+    permission:
+      columns:
+        - id
+        - idempotency_key
+        - purpose
+        - amount_usdc
+        - network
+        - payer_address
+        - hold_id
+        - status
+        - tx_hash
+        - error
+        - attempts
+        - claim_token
+        - metadata
+        - created_at
+        - updated_at
+      filter: {}
+    comment: "Admins can read all settlements, including the settlement bookkeeping columns."

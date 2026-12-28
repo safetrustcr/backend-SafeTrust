@@ -1,5 +1,6 @@
 import express from 'express'
 import request from 'supertest'
+import { validateDiscoveryExtension } from '@x402/extensions/bazaar'
 import { setPropertyPaymentMiddleware } from '../../../../middleware/x402-unless-authenticated'
 import type { PropertyAvailabilityRow } from '../../../../repositories/property.repository'
 import {
@@ -32,6 +33,7 @@ const originalX402Environment = {
   enabled: process.env.X402_ENABLED,
   network: process.env.STELLAR_NETWORK,
   payTo: process.env.SAFETRUST_PLATFORM_WALLET,
+  publicBaseUrl: process.env.X402_PUBLIC_BASE_URL,
 }
 const property: PropertyAvailabilityRow = {
   id: PROPERTY_ID,
@@ -45,10 +47,26 @@ const property: PropertyAvailabilityRow = {
   available: true,
 }
 
-function createApp() {
+function createApp(options: { trustProxy?: number } = {}) {
   const app = express()
+  if (options.trustProxy !== undefined) app.set('trust proxy', options.trustProxy)
   app.use('/api/v1/properties', propertiesRouter)
   return app
+}
+
+function enableRealX402() {
+  setPropertyPaymentMiddleware(null)
+  setX402ResourceServer(null)
+  process.env.X402_ENABLED = 'true'
+  process.env.STELLAR_NETWORK = 'testnet'
+  process.env.SAFETRUST_PLATFORM_WALLET =
+    'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ'
+  delete process.env.X402_PUBLIC_BASE_URL
+}
+
+function decodePaymentRequired(response: request.Response) {
+  const raw = response.headers['payment-required']
+  return JSON.parse(Buffer.from(raw, 'base64').toString('utf8'))
 }
 
 describe('agent property routes', () => {
@@ -85,6 +103,8 @@ describe('agent property routes', () => {
     else process.env.STELLAR_NETWORK = originalX402Environment.network
     if (originalX402Environment.payTo === undefined) delete process.env.SAFETRUST_PLATFORM_WALLET
     else process.env.SAFETRUST_PLATFORM_WALLET = originalX402Environment.payTo
+    if (originalX402Environment.publicBaseUrl === undefined) delete process.env.X402_PUBLIC_BASE_URL
+    else process.env.X402_PUBLIC_BASE_URL = originalX402Environment.publicBaseUrl
   })
 
   it('returns a payment challenge to anonymous callers', async () => {
@@ -177,17 +197,90 @@ describe('agent property routes', () => {
     ['search', `/api/v1/properties/search?${query}`],
     ['availability', `/api/v1/properties/${PROPERTY_ID}/availability?${query}`],
   ])('challenges anonymous %s requests through the real mounted x402 middleware', async (_case, path) => {
-    setPropertyPaymentMiddleware(null)
-    setX402ResourceServer(null)
-    process.env.X402_ENABLED = 'true'
-    process.env.STELLAR_NETWORK = 'testnet'
-    process.env.SAFETRUST_PLATFORM_WALLET = 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ'
+    enableRealX402()
 
     const response = await request(createApp()).get(path)
 
     expect(response.status).toBe(402)
     expect(searchProperties).not.toHaveBeenCalled()
     expect(findPropertyAvailability).not.toHaveBeenCalled()
+  })
+
+  it('publishes valid Bazaar discovery metadata for property search', async () => {
+    enableRealX402()
+
+    const response = await request(createApp()).get(`/api/v1/properties/search?${query}`)
+
+    expect(response.status).toBe(402)
+    const challenge = decodePaymentRequired(response)
+    expect(challenge.resource.url).toMatch(
+      /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/properties\/search\?/
+    )
+
+    const bazaar = challenge.extensions?.bazaar
+    expect(bazaar?.info?.input).toMatchObject({
+      type: 'http',
+      method: 'GET',
+      queryParams: { check_in: '2027-03-10', check_out: '2027-03-15', guests: 2 },
+    })
+    expect(bazaar?.info?.output?.example?.properties?.[0]?.asset).toBe('USDC')
+    expect(validateDiscoveryExtension(bazaar)).toEqual({ valid: true })
+  })
+
+  it.each(['', '/'])('publishes valid Bazaar discovery metadata for property availability (suffix "%s")', async (suffix) => {
+    enableRealX402()
+
+    const response = await request(createApp()).get(
+      `/api/v1/properties/${PROPERTY_ID}/availability${suffix}?${query}`
+    )
+
+    expect(response.status).toBe(402)
+    const challenge = decodePaymentRequired(response)
+    expect(challenge.resource.url).toContain(
+      `/api/v1/properties/${PROPERTY_ID}/availability${suffix}?`
+    )
+
+    const bazaar = challenge.extensions?.bazaar
+    expect(bazaar?.routeTemplate).toBe('/api/v1/properties/:id/availability')
+    expect(bazaar?.info?.input).toMatchObject({
+      type: 'http',
+      method: 'GET',
+      pathParams: { id: PROPERTY_ID },
+    })
+    expect(bazaar?.info?.output?.example?.property_id).toBe(PROPERTY_ID)
+    expect(validateDiscoveryExtension(bazaar)).toEqual({ valid: true })
+  })
+
+  it('advertises the public HTTPS resource URL behind a trusted proxy', async () => {
+    enableRealX402()
+
+    const response = await request(createApp({ trustProxy: 1 }))
+      .get(`/api/v1/properties/search?${query}`)
+      .set('Host', 'internal-webhook:3000')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'api.safetrust.example')
+
+    expect(response.status).toBe(402)
+    const challenge = decodePaymentRequired(response)
+    expect(challenge.resource.url).toMatch(
+      /^https:\/\/api\.safetrust\.example\/api\/v1\/properties\/search\?/
+    )
+  })
+
+  it('uses X402_PUBLIC_BASE_URL for the advertised resource URL', async () => {
+    enableRealX402()
+    process.env.X402_PUBLIC_BASE_URL = 'https://api.safetrust.example/'
+
+    const response = await request(createApp()).get(`/api/v1/properties/search?${query}`)
+
+    expect(response.status).toBe(402)
+    const challenge = decodePaymentRequired(response)
+    expect(challenge.resource.url).toMatch(
+      /^https:\/\/api\.safetrust\.example\/api\/v1\/properties\/search\?/
+    )
+    await expect(
+      request(createApp()).get(`/api/v1/properties/search?${query}`)
+    ).resolves.toMatchObject({ status: 402 })
   })
 
   it('returns unavailable when reservation or hold overlap is found', async () => {

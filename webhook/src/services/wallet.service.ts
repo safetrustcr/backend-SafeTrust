@@ -10,6 +10,7 @@ import {
   insertVerifiedWallet,
   listWalletsForUpdate,
   lockUserWallets,
+  markWalletOwnershipVerified,
   promoteOldestWallet,
   setPrimaryWallet,
   unlinkWallet,
@@ -113,6 +114,8 @@ export async function verifyWalletChallenge(input: {
     }
     if (!existing) {
       await insertVerifiedWallet(client, input.uid, challenge.wallet_address, input.isPrimary)
+    } else {
+      await markWalletOwnershipVerified(client, input.uid, challenge.wallet_address)
     }
     await deleteWalletChallenge(client, input.challengeId, input.context.tenant)
     await client.query('COMMIT')

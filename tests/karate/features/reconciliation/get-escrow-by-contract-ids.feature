@@ -11,7 +11,7 @@ Feature: GET /helper/get-escrow-by-contract-ids — TrustlessWork indexer query 
 
   Background:
     * url webhookUrl
-    * configure headers = { 'Content-Type': 'application/json' }
+    * configure headers = { 'Content-Type': 'application/json', 'x-hasura-event-secret': '#(eventSecret)' }
     * db.execute(karate.read('file:tests/karate/fixtures/seed-test-users.sql'))
     * db.execute(karate.read('file:tests/karate/fixtures/seed-test-escrows.sql'))
 

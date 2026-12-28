@@ -1,0 +1,69 @@
+name: mpp-session ci
+
+on:
+  push:
+    paths:
+      - 'x402/mpp-session/**'
+      - 'migrations/safetrust/1796700000000_mpp_session_channels/**'
+      - '.github/workflows/mpp-session-ci.yml'
+  pull_request:
+    paths:
+      - 'x402/mpp-session/**'
+      - 'migrations/safetrust/1796700000000_mpp_session_channels/**'
+      - '.github/workflows/mpp-session-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  mpp-session-checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # Same image the stack uses (docker-compose.yml).
+        image: postgis/postgis:15-3.3@sha256:a2fc46b52819d25add4ed93d3da83e106e17ea3ace6883cce3791631c9820bb2
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: mpp_session_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: x402/mpp-session/package-lock.json
+
+      - name: Install
+        working-directory: x402/mpp-session
+        run: npm ci --ignore-scripts
+
+      - name: Type-check
+        working-directory: x402/mpp-session
+        run: npm run type-check
+
+      - name: Build
+        working-directory: x402/mpp-session
+        run: npm run build
+
+      - name: Unit tests
+        working-directory: x402/mpp-session
+        run: npm test
+
+      - name: PostgreSQL integration tests
+        working-directory: x402/mpp-session
+        env:
+          MPP_SESSION_TEST_DATABASE_URL: postgres://postgres:postgrespassword@localhost:5432/mpp_session_test
+        run: npm run test:integration

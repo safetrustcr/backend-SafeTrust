@@ -14,6 +14,23 @@ import {
   publicRateLimit,
 } from './middleware/rate-limit'
 
+if (process.env.MPP_ENABLED !== undefined &&
+    process.env.MPP_ENABLED !== 'true' &&
+    process.env.MPP_ENABLED !== 'false') {
+  throw new Error('MPP_ENABLED must be either true or false')
+}
+
+if (process.env.MPP_ENABLED === 'true') {
+  const secret = process.env.MPP_INTERNAL_SECRET?.trim()
+  if (
+    !secret ||
+    secret.length < 32 ||
+    /placeholder|your[-_ ]|replace|change[-_ ]?me|example|<|>/i.test(secret)
+  ) {
+    throw new Error('MPP_INTERNAL_SECRET must be set to a non-placeholder value of at least 32 characters')
+  }
+}
+
 import routes from './routes'
 import reconciliationRoutes from './routes/reconciliation'
 import claimsWebhookRoutes from './routes/webhooks/sync-claims.route'
@@ -69,7 +86,12 @@ app.use('/api', apiIpRateLimit)
 app.use('/api/auth', authIpRateLimit)
 
 // ── Body parsing ──────────────────────────────────────────────────────────────
-app.use(express.json({ limit: '100kb' }))
+app.use(express.json({
+  limit: '100kb',
+  verify: (req, _res, body) => {
+    (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(body)
+  },
+}))
 
 // Request id available to the logger in every handler and service from here.
 app.use(bindRequestContext)

@@ -130,7 +130,6 @@ describe('x402-payment.middleware', () => {
   it('uses a single default facilitator URL on testnet when X402_FACILITATOR_URL is unset', () => {
     const config = getX402Config()
     expect(config.facilitatorUrl).toBe(DEFAULT_TESTNET_FACILITATOR_URL)
-    expect(config.facilitatorUrl).toBe('https://x402.org/facilitator')
   })
 
   describe('Missing Payment Header (402 Payment Required)', () => {

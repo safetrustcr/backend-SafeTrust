@@ -3,7 +3,7 @@
 # Base images are pinned by digest; the tag stays in the reference so Dependabot
 # can track it. Never add a trailing `# …` comment to a FROM line: the Dockerfile
 # parser reads it as extra FROM arguments and fails the build.
-FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS karate-config
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS karate-config
 WORKDIR /app
 COPY package.json ./package.json
 COPY webhook/package*.json ./webhook/
@@ -11,7 +11,9 @@ RUN cd webhook && npm ci --ignore-scripts
 COPY tests/karate/ ./tests/karate/
 RUN npm run build:karate
 
-FROM eclipse-temurin:25-jdk-jammy@sha256:43d6f1775a0660b561c1c42edfdf8538a89672a040961acb3730c3ccc53c53de
+# Java 21, not newer: Karate 1.4.1 hangs on Java 22+ because its bundled
+# GraalJS is not compatible with newer JDKs (karatelabs/karate#2542).
+FROM eclipse-temurin:21-jdk-jammy@sha256:22f88be5b263ffcbe2e2d70eeea13478a6010736146194f0bfb7f68d91d5bbf1
 
 WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*

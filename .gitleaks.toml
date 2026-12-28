@@ -39,3 +39,11 @@ description = "Allow documented x402 configuration placeholders in historical co
 condition = "AND"
 commits = ["75221de2c5d804d1e81caa74a755a5b5e0403b5b"]
 paths = ['''^docs/stellar/x402-protocol\.md$''']
+
+[[allowlists]]
+description = "Allow the synthetic HMAC test key in the original MPP test commit"
+condition = "AND"
+commits = ["cd18a6ff390d2afcb463e7398218db7d4df8ab4f"]
+paths = ['''^webhook/src/middleware/__tests__/mpp-internal-signature\.middleware\.test\.ts$''']
+regexTarget = "match"
+regexes = ['''internal-signature-test-secret-at-least-32-chars''']

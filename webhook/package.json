@@ -68,17 +68,21 @@
     "@stellar/stellar-sdk": "^17.5.0",
     "@x402/core": "^2.34.0",
     "@x402/express": "^2.34.0",
+    "@x402/extensions": "^2.34.0",
     "@x402/stellar": "^2.34.0",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.6",
-    "firebase-admin": "^14.6.0",
+    "firebase-admin": "^14.7.0",
     "helmet": "^9.0.0",
     "pg": "^8.23.1"
   },
   "overrides": {
+    "axios": "^1.23.0",
+    "glob": "^15.0.10",
+    "minimatch": "^11.0.22",
     "ws": "^8.23.1"
   }
 }

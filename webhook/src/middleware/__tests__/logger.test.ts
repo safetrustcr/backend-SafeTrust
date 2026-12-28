@@ -169,6 +169,10 @@ describe('request correlation', () => {
 
   it('logs a request whose client disconnects before the response finishes', async () => {
     const server = makeApp().listen(0)
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', () => resolve())
+      server.once('error', reject)
+    })
     try {
       const { port } = server.address() as AddressInfo
       await new Promise<void>((resolve) => {
