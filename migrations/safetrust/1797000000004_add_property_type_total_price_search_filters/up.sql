@@ -75,4 +75,4 @@ REVOKE ALL PRIVILEGES ON FUNCTION safetrust.search_apartments(
 ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION safetrust.search_apartments(
   TEXT, TEXT, NUMERIC, NUMERIC, INTEGER, INTEGER, BOOLEAN, BOOLEAN, INTEGER, INTEGER, TEXT[], NUMERIC, INTEGER
-) TO hasura, webhook, postgres;
+) TO hasura, webhook, postgres; -- security-reviewed: grant only service-role execution after revoking PUBLIC

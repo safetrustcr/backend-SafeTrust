@@ -144,8 +144,8 @@ export const propertySearchQuerySchema = z.object({
   max_total_price: nonNegativeAmountQuery.optional(),
   pet_friendly: z.preprocess(
     (value) => typeof value === 'string' ? value.toLowerCase() : value,
-    z.enum(['true', 'false', '1', '0'])
-  ).transform((value) => value === 'true' || value === '1').optional(),
+    z.union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  ).transform((value) => value === true || value === 'true' || value === '1').optional(),
   property_type: z.union([z.string(), z.array(z.string())])
     .transform((value) =>
       (Array.isArray(value) ? value : [value])

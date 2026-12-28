@@ -44,7 +44,12 @@ describe('MCP Booking Agent Server', () => {
       const url = typeof input === 'string' ? input : (input as Request).url;
       if (url.includes('/api/v1/properties/search?')) {
         searchUrl = new URL(url);
-        return jsonResponse(searchBody([{ id: 'p1', name: 'Villa Arenal Vista' }]));
+        return jsonResponse(searchBody([{
+          id: 'p1',
+          name: 'Villa Arenal Vista',
+          propertyType: 'house',
+          nightlyPrice: '50.00',
+        }]));
       }
       if (url.endsWith('/api/v1/bookings/b1/submit')) {
         return jsonResponse(submitBody({ reservationId: 'b1', contractId }));
@@ -134,8 +139,8 @@ describe('MCP Booking Agent Server', () => {
     expect(searchResult.properties[0]).toMatchObject({
       name: 'Villa Arenal Vista',
       propertyType: 'house',
-      price: 50,
-      isAvailable: true,
+      nightlyPriceUsdc: 50,
+      available: true,
     });
     expect(searchResult.results_returned).toBe(1);
     expect(searchResult.has_more).toBe(true);
