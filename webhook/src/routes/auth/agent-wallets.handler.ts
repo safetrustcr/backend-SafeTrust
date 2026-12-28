@@ -32,6 +32,7 @@ export async function agentChallengeHandler(req: AuthenticatedRequest & { body: 
 export async function linkAgentWalletHandler(req: AuthenticatedRequest & { body: { challengeId?: string; signature?: string; label?: string } }, res: Response) {
   const { challengeId, signature, label } = req.body
   if (!challengeId || !signature) throw new ValidationError('INVALID_AGENT_LINK', { code: 'invalid_agent_link' })
+  if (!isUuid(challengeId)) throw new ValidationError('INVALID_AGENT_LINK', { code: 'invalid_challenge_id' })
   const result = await query<{
     id: string; tenant_id: string; user_id: string; wallet_address: string; nonce: string; expires_at: Date; used_at: Date | null
   }>(
@@ -51,7 +52,7 @@ export async function linkAgentWalletHandler(req: AuthenticatedRequest & { body:
     nonce: challenge.nonce,
     expiresAt: new Date(challenge.expires_at).toISOString(),
   })
-  if (!verifyStellarEd25519(challenge.wallet_address, message, signature)) {
+  if (!verifyStellarEd25519(message, signature, challenge.wallet_address)) {
     throw new AuthError('INVALID_AGENT_WALLET_SIGNATURE', { code: 'invalid_agent_wallet_signature' })
   }
 
@@ -61,16 +62,27 @@ export async function linkAgentWalletHandler(req: AuthenticatedRequest & { body:
   )
   if (humanWallet.rows.length > 0) throw new ConflictError('HUMAN_WALLET_CANNOT_BE_AGENT', { code: 'human_wallet_cannot_be_agent' })
 
-  await query(
-    `UPDATE safetrust.agent_wallet_challenges SET used_at = now() WHERE id = $1`,
-    [challengeId],
-  )
   const link = await query(
-    `INSERT INTO safetrust.agent_wallet_links (tenant_id, user_id, wallet_address, label, status)
-     VALUES ($1, $2, $3, $4, 'active')
-     ON CONFLICT (wallet_address) WHERE status = 'active' DO NOTHING
-     RETURNING *`,
-    [challenge.tenant_id, challenge.user_id, challenge.wallet_address, label ?? null],
+    `WITH consumed AS (
+       UPDATE safetrust.agent_wallet_challenges
+       SET used_at = now()
+       WHERE id = $1 AND used_at IS NULL
+         AND user_id = $2 AND tenant_id = $3
+         AND expires_at > now()
+       RETURNING tenant_id, user_id, wallet_address
+     ), created AS (
+       INSERT INTO safetrust.agent_wallet_links (tenant_id, user_id, wallet_address, label, status)
+       SELECT tenant_id, user_id, wallet_address, $4, 'active'
+       FROM consumed
+       WHERE NOT EXISTS (
+         SELECT 1 FROM safetrust.user_wallets
+         WHERE user_id = consumed.user_id AND wallet_address = consumed.wallet_address
+       )
+       ON CONFLICT (wallet_address) WHERE status = 'active' DO NOTHING
+       RETURNING *
+     )
+     SELECT * FROM created`,
+    [challengeId, challenge.user_id, challenge.tenant_id, label ?? null],
   )
   if (!link.rows.length) throw new ConflictError('AGENT_WALLET_ALREADY_LINKED', { code: 'agent_wallet_already_linked' })
   return res.status(201).json(link.rows[0])
@@ -85,6 +97,7 @@ export async function listAgentWalletsHandler(req: AuthenticatedRequest, res: Re
 }
 
 export async function revokeAgentWalletHandler(req: AuthenticatedRequest & { params: { id: string } }, res: Response) {
+  if (!isUuid(req.params.id)) throw new ValidationError('INVALID_AGENT_LINK', { code: 'invalid_link_id' })
   const result = await query(
     `UPDATE safetrust.agent_wallet_links SET status = 'revoked', revoked_at = now()
      WHERE tenant_id = $1 AND user_id = $2 AND id = $3 AND status = 'active'
@@ -93,4 +106,8 @@ export async function revokeAgentWalletHandler(req: AuthenticatedRequest & { par
   )
   if (!result.rows.length) throw new ConflictError('AGENT_WALLET_LINK_NOT_FOUND', { code: 'agent_wallet_link_not_found' })
   return res.status(200).json(result.rows[0])
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 }

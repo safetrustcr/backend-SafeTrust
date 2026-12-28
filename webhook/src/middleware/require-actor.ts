@@ -17,8 +17,4 @@ export const AGENT_ALLOWED_ROUTES = Object.freeze([
   'POST:/api/v1/bookings/:id/submit',
   'GET:/api/v1/bookings',
   'GET:/api/v1/bookings/:id',
-  'GET:/api/v1/agent/wallets',
-  'POST:/api/v1/agent/wallets/challenge',
-  'POST:/api/v1/agent/wallets',
-  'DELETE:/api/v1/agent/wallets/:id',
 ])
