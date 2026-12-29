@@ -15,7 +15,7 @@ A **dedicated agent account does not delegate the guest's deposit** under the cu
 
 | Tool | Route (webhook) |
 | :--- | :--- |
-| `search_properties` | `GET /api/v1/properties/search?check_in&check_out&guests[&location&min_bedrooms&max_price&page&limit]` |
+| `search_properties` | `GET /api/v1/properties/search?check_in&check_out&guests[&location&min_bedrooms&min_price&max_price&max_total_price&property_type&pet_friendly&page&limit]` |
 | `check_availability` | `GET /api/v1/properties/:id/availability?check_in&check_out&guests` |
 | `hold_dates` | `POST /api/v1/bookings/hold` (x402 0.01 USDC) |
 | `release_hold` | `DELETE /api/v1/bookings/hold/:id` |
@@ -156,7 +156,7 @@ claude mcp add safetrust-booking \
 
 ## Available MCP Tools
 
-- `search_properties` — Search SafeTrust properties for a stay; dates and guests required (free session)
+- `search_properties` — Search SafeTrust properties for a stay; dates and guests are required, with optional location, bedroom, pet-friendly, nightly-price, total-stay-price, property-type, page, and limit filters (free session)
 - `check_availability` — Check dates and get total + deposit quote (free session)
 - `hold_dates` — Place a temporary hold on dates (paid via x402)
 - `release_hold` — Release a date hold (free)

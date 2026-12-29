@@ -1,11 +1,13 @@
 import type { QueryResultRow } from 'pg'
 import { query } from '../db/pool'
+import type { PropertyType } from '../lib/property-types'
 
 export interface PropertyAvailabilityRow extends QueryResultRow {
   id: string
   name: string
   description: string | null
   address: Record<string, unknown> | string
+  property_type: string
   nightly_price: string
   warranty_deposit: string
   bedrooms: number | null
@@ -29,7 +31,11 @@ export interface PropertySearchFilters {
   guests: number
   location?: string
   minBedrooms?: number
+  minPrice?: string
   maxPrice?: string
+  maxTotalPrice?: string
+  propertyType?: PropertyType[]
+  petFriendly?: boolean
   limit: number
   offset: number
 }
@@ -54,14 +60,17 @@ export async function searchProperties(filters: PropertySearchFilters): Promise<
        CROSS JOIN LATERAL safetrust.search_apartments(
          $1::text,
          $2::text,
-         NULL::numeric,
+         $13::numeric,
          $3::numeric,
          b.bedroom_filter,
          $4::integer,
-         NULL::boolean,
+         $14::boolean,
          NULL::boolean,
          $8::integer,
-         0
+         0,
+         $9::text[],
+         $10::numeric,
+         ($7::date - $6::date)::integer
        ) matches
      )
      SELECT
@@ -69,6 +78,7 @@ export async function searchProperties(filters: PropertySearchFilters): Promise<
        a.name,
        a.description,
        a.address,
+       LOWER(COALESCE(NULLIF(BTRIM(a.category), ''), 'apartment')) AS property_type,
        a.price::text AS nightly_price,
        a.warranty_deposit::text AS warranty_deposit,
        a.bedrooms,
@@ -98,7 +108,7 @@ export async function searchProperties(filters: PropertySearchFilters): Promise<
        ) AS available
      FROM candidates a
      ORDER BY a.created_at DESC, a.id DESC
-     LIMIT $9 OFFSET $10`,
+     LIMIT $11 OFFSET $12`,
     [
       null,
       filters.location ?? null,
@@ -108,8 +118,12 @@ export async function searchProperties(filters: PropertySearchFilters): Promise<
       filters.checkIn,
       filters.checkOut,
       candidateLimit,
+      filters.propertyType ?? null,
+      filters.maxTotalPrice ?? null,
       filters.limit + 1,
       filters.offset,
+      filters.minPrice ?? null,
+      filters.petFriendly ?? null,
     ]
   )
 
@@ -131,6 +145,7 @@ export async function findPropertyAvailability(input: {
        a.name,
        a.description,
        a.address,
+       LOWER(COALESCE(NULLIF(BTRIM(a.category), ''), 'apartment')) AS property_type,
        a.price::text AS nightly_price,
        a.warranty_deposit::text AS warranty_deposit,
        a.bedrooms,

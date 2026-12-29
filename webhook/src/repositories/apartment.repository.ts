@@ -70,7 +70,8 @@ export async function listApartments(filters: ApartmentListFilters): Promise<{
   if (filters.maxPrice !== undefined) add((index) => `a.price <= $${index}`, filters.maxPrice)
   if (filters.bedrooms !== undefined) add((index) => `a.bedrooms = $${index}`, filters.bedrooms)
   if (filters.petFriendly !== undefined) add((index) => `a.pet_friendly = $${index}`, filters.petFriendly)
-  if (filters.category) add((index) => `a.category = $${index}`, filters.category)
+  const category = filters.category?.trim().toLowerCase()
+  if (category) add((index) => `a.category = $${index}`, category)
 
   if (filters.stay) {
     params.push(filters.stay.checkIn, filters.stay.checkOut)

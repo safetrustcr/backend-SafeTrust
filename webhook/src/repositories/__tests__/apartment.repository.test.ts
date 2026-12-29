@@ -18,7 +18,7 @@ describe('listApartments repository', () => {
       maxPrice: 1500,
       bedrooms: 2,
       petFriendly: true,
-      category: 'luxury',
+      category: '  LUXURY  ',
       limit: 5,
       offset: 5,
       sort: 'price_asc',

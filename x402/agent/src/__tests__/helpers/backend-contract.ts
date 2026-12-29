@@ -16,6 +16,7 @@ export function jsonResponse(body: unknown, status = 200): Response {
 export interface SearchItemInput {
   id: string;
   name: string;
+  propertyType?: string;
   description?: string | null;
   available?: boolean;
   nights?: number;
@@ -34,6 +35,7 @@ export function searchBody(items: SearchItemInput[], hasMore = false) {
     properties: items.map((item) => ({
       id: item.id,
       name: item.name,
+      property_type: item.propertyType,
       description: item.description ?? null,
       address: 'address' in item ? item.address : { city: 'La Fortuna', country: 'CR' },
       bedrooms: item.bedrooms ?? 2,
