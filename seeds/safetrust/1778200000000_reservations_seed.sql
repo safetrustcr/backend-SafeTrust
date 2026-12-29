@@ -3,6 +3,7 @@
 -- Covers all valid lifecycle statuses defined by valid_reservation_status CHECK constraint
 -- Depends on: users seed, apartments seed, trustless_work_escrows seed (3 contracts available)
 -- Note: each escrow_id must be unique — one escrow per reservation
+-- Note: total_amount = apartments.price (per night) * 7 nights
 -- Note: dates must not overlap per apartment — enforced by no_overlapping_reservations constraint
 
 DELETE FROM safetrust.reservations
@@ -29,7 +30,7 @@ INSERT INTO safetrust.reservations (
   NULL,
   NOW() + INTERVAL '60 days',
   NOW() + INTERVAL '67 days',
-  2500.00, 'USDC', 'pending', 'safetrust'
+  280.00, 'USDC', 'pending', 'safetrust'
 );
 
 -- 2. status: escrow_created — apt 2, far future, links to CAATN5DTEST00001
@@ -44,7 +45,7 @@ INSERT INTO safetrust.reservations (
   (SELECT id FROM safetrust.trustless_work_escrows WHERE contract_id = 'CAATN5DTEST00001'),
   NOW() + INTERVAL '70 days',
   NOW() + INTERVAL '77 days',
-  1800.00, 'USDC', 'escrow_created', 'safetrust'
+  224.00, 'USDC', 'escrow_created', 'safetrust'
 );
 
 -- 3. status: funded — apt 1, near future, links to CAATN5DTEST00002
@@ -59,7 +60,7 @@ INSERT INTO safetrust.reservations (
   (SELECT id FROM safetrust.trustless_work_escrows WHERE contract_id = 'CAATN5DTEST00002'),
   NOW() + INTERVAL '10 days',
   NOW() + INTERVAL '17 days',
-  3200.00, 'USDC', 'funded', 'safetrust'
+  280.00, 'USDC', 'funded', 'safetrust'
 );
 
 -- 4. status: checked_in — apt 2, current stay, links to CAATN5DTEST00003
@@ -74,7 +75,7 @@ INSERT INTO safetrust.reservations (
   (SELECT id FROM safetrust.trustless_work_escrows WHERE contract_id = 'CAATN5DTEST00003'),
   NOW() - INTERVAL '2 days',
   NOW() + INTERVAL '5 days',
-  2100.00, 'USDC', 'checked_in', 'safetrust'
+  224.00, 'USDC', 'checked_in', 'safetrust'
 );
 
 -- 5. status: completed — apt 1, past stay, no escrow link needed
@@ -89,7 +90,7 @@ INSERT INTO safetrust.reservations (
   NULL,
   NOW() - INTERVAL '40 days',
   NOW() - INTERVAL '33 days',
-  2800.00, 'USDC', 'completed', 'safetrust'
+  280.00, 'USDC', 'completed', 'safetrust'
 );
 
 -- 6. status: disputed — apt 2, past stay, no escrow link needed
@@ -104,7 +105,7 @@ INSERT INTO safetrust.reservations (
   NULL,
   NOW() - INTERVAL '20 days',
   NOW() - INTERVAL '13 days',
-  1900.00, 'USDC', 'disputed', 'safetrust'
+  224.00, 'USDC', 'disputed', 'safetrust'
 );
 
 -- 7. status: resolved — apt 1, older past stay, no escrow link needed
@@ -119,7 +120,7 @@ INSERT INTO safetrust.reservations (
   NULL,
   NOW() - INTERVAL '60 days',
   NOW() - INTERVAL '53 days',
-  3500.00, 'USDC', 'resolved', 'safetrust'
+  280.00, 'USDC', 'resolved', 'safetrust'
 );
 
 -- 8. status: cancelled — apt 2, future dates, no escrow needed
@@ -135,6 +136,6 @@ INSERT INTO safetrust.reservations (
   NULL,
   NOW() + INTERVAL '30 days',
   NOW() + INTERVAL '37 days',
-  1500.00, 'USDC', 'cancelled', 'safetrust'
+  224.00, 'USDC', 'cancelled', 'safetrust'
 )
 ON CONFLICT DO NOTHING;

@@ -109,6 +109,7 @@ export async function createApartmentRecord(input: {
   name: string
   description: string
   price: number
+  warrantyDeposit: number
   address: string
   rooms: number
   petFriendly: boolean
@@ -118,7 +119,7 @@ export async function createApartmentRecord(input: {
     input.name,
     input.description,
     input.price,
-    input.price,
+    input.warrantyDeposit,
     input.address,
     input.rooms,
     input.petFriendly,

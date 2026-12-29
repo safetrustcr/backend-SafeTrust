@@ -8,6 +8,7 @@ import {
   findApartmentById,
   listApartments as findApartments,
 } from '../../repositories/apartment.repository'
+import { DEPOSIT_ERROR, defaultDeposit, isValidDeposit } from '../../lib/deposit'
 
 /**
  * Format apartment entity so decimal columns (price, warranty_deposit) from pg driver are converted to numbers,
@@ -145,7 +146,8 @@ export const createApartment = async (
   const {
     name,
     location,
-    pricePerMonth,
+    pricePerNight,
+    securityDeposit,
     promotionPercent = null,
     rooms = 1,
     bathrooms = 1,
@@ -158,13 +160,17 @@ export const createApartment = async (
 
   if (!ownerId) throw new AuthError('Unauthorized')
 
-  if (!normalizedName || !normalizedLocation || pricePerMonth === undefined || pricePerMonth === null) {
-    throw new ValidationError('Missing required fields: name, location, pricePerMonth')
+  if (!normalizedName || !normalizedLocation || pricePerNight === undefined || pricePerNight === null) {
+    throw new ValidationError('Missing required fields: name, location, pricePerNight')
   }
 
-  const parsedPrice = Number(pricePerMonth)
+  const parsedPrice = Number(pricePerNight)
   if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-    throw new ValidationError('Invalid pricePerMonth')
+    throw new ValidationError('Invalid pricePerNight')
+  }
+
+  if (securityDeposit !== undefined && !isValidDeposit(securityDeposit)) {
+    throw new ValidationError(`Invalid securityDeposit. ${DEPOSIT_ERROR}`)
   }
 
   const parsedRooms = Number(rooms)
@@ -195,6 +201,7 @@ export const createApartment = async (
     name: normalizedName,
     description: String(description ?? ''),
     price: parsedPrice,
+    warrantyDeposit: securityDeposit === undefined ? defaultDeposit(parsedPrice) : Number(securityDeposit),
     address: JSON.stringify(payloadAddress),
     rooms: parsedRooms,
     petFriendly: Boolean(petFriendly),

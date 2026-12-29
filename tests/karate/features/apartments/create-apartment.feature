@@ -15,7 +15,7 @@ Feature: POST /api/apartments
     {
       "name": "New Modern Flat",
       "location": "San José",
-      "pricePerMonth": 2500.00,
+      "pricePerNight": 85.00,
       "rooms": 2,
       "bathrooms": 1,
       "petFriendly": true,
@@ -26,9 +26,28 @@ Feature: POST /api/apartments
     Then status 201
     And match response.apartment.name == 'New Modern Flat'
     And match response.apartment.owner_id == 'owner-123'
+    And match response.apartment.warranty_deposit == 170
     
     * def count = db.query("SELECT COUNT(*) FROM safetrust.apartments WHERE name = 'New Modern Flat'")
     And match count[0].count == '1'
+
+  Scenario: Host sets the deposit → 201
+    Given path '/api/apartments'
+    And header Authorization = 'Bearer ' + validToken
+    And header x-test-uid = 'owner-123'
+    And request { "name": "Furnished Studio", "location": "San José", "pricePerNight": 35, "securityDeposit": 400 }
+    When method POST
+    Then status 201
+    And match response.apartment.warranty_deposit == 400
+
+  Scenario: Deposit above the maximum → 400
+    Given path '/api/apartments'
+    And header Authorization = 'Bearer ' + validToken
+    And header x-test-uid = 'owner-123'
+    And request { "name": "Furnished Studio", "location": "San José", "pricePerNight": 35, "securityDeposit": 5000.01 }
+    When method POST
+    Then status 400
+    And match response.fields.securityDeposit == '#present'
 
   Scenario: Missing name → 400
     Given path '/api/apartments'
@@ -40,7 +59,7 @@ Feature: POST /api/apartments
     And match response.error == 'validation_failed'
     And match response.fields == '#object'
 
-  Scenario: Missing pricePerMonth → 400
+  Scenario: Missing pricePerNight → 400
     Given path '/api/apartments'
     And header Authorization = 'Bearer ' + validToken
     And header x-test-uid = 'owner-123'
@@ -54,7 +73,7 @@ Feature: POST /api/apartments
     Given path '/api/apartments'
     And header Authorization = 'Bearer ' + validToken
     And header x-test-uid = 'tenant-456'
-    And request { "name": "Guest Listing", "location": "San José", "pricePerMonth": 1000 }
+    And request { "name": "Guest Listing", "location": "San José", "pricePerNight": 40 }
     When method POST
     Then status 403
 

@@ -6,6 +6,7 @@ import {
   listApartments as findApartments,
 } from '../../../repositories/apartment.repository'
 import { listApartments, createApartment, getApartmentById } from '../list.handler'
+import { createApartmentSchema } from '../../../validation'
 import { runHandler } from '../../__tests__/run-handler'
 
 jest.mock('../../../repositories/apartment.repository', () => ({
@@ -85,7 +86,7 @@ describe('apartments/list.handler', () => {
     })
     const req = {
       user: { uid: 'owner-1' },
-      body: { name: 'New Spot', location: 'Downtown', pricePerMonth: 1200, rooms: 2, bathrooms: 1 },
+      body: { name: 'New Spot', location: 'Downtown', pricePerNight: 1200, rooms: 2, bathrooms: 1 },
     } as AuthenticatedRequest
     const res = makeResponse()
     await runHandler(createApartment, req, res)
@@ -98,6 +99,30 @@ describe('apartments/list.handler', () => {
     })
   })
 
+  it.each([
+    ['uses the host deposit', { pricePerNight: 35, securityDeposit: 400 }, 400],
+    ['defaults to two nights', { pricePerNight: 35 }, 70],
+    ['raises a low default to the minimum', { pricePerNight: 3 }, 10],
+  ])('%s', async (_name, fields, warrantyDeposit) => {
+    ;(createApartmentRecord as jest.Mock).mockResolvedValue({ id: 'apt-1' })
+    const res = makeResponse()
+    await runHandler(createApartment, {
+      user: { uid: 'owner-1' }, body: { name: 'Loft', location: 'Downtown', ...fields },
+    } as AuthenticatedRequest, res)
+    expect(res.status).toHaveBeenCalledWith(201)
+    expect(createApartmentRecord).toHaveBeenLastCalledWith(expect.objectContaining({ warrantyDeposit }))
+  })
+
+  it.each([9.99, 5000.01, '20.123', null])('rejects a %p deposit', async (securityDeposit) => {
+    ;(createApartmentRecord as jest.Mock).mockClear()
+    const body = { name: 'Loft', location: 'Downtown', pricePerNight: 35, securityDeposit }
+    expect(createApartmentSchema.safeParse(body).success).toBe(false)
+    const res = makeResponse()
+    await runHandler(createApartment, { user: { uid: 'owner-1' }, body } as unknown as AuthenticatedRequest, res)
+    expect(res.status).toHaveBeenCalledWith(400)
+    expect(createApartmentRecord).not.toHaveBeenCalled()
+  })
+
   it('returns unchanged create errors for invalid input and repository failures', async () => {
     const unauthorized = makeResponse()
     await runHandler(createApartment, {} as AuthenticatedRequest, unauthorized)
@@ -107,7 +132,7 @@ describe('apartments/list.handler', () => {
     const failed = makeResponse()
     await runHandler(createApartment, {
       user: { uid: 'owner-1' },
-      body: { name: 'Place', location: 'Downtown', pricePerMonth: 1200 },
+      body: { name: 'Place', location: 'Downtown', pricePerNight: 1200 },
     } as AuthenticatedRequest, failed)
     expect(failed.status).toHaveBeenCalledWith(500)
     expect(failed.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: 'Internal server error' }))
