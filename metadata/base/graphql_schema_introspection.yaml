@@ -1,3 +1,4 @@
 disabled_for_roles:
+  - anonymous
   - guest
   - host
