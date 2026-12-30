@@ -13,6 +13,6 @@ const router = Router()
 router.post('/wallets/challenge', requireRole(['guest', 'host', 'admin']), requireActor('user'), agentChallengeHandler as RequestHandler)
 router.post('/wallets', requireRole(['guest', 'host', 'admin']), requireActor('user'), linkAgentWalletHandler as RequestHandler)
 router.get('/wallets', requireRole(['guest', 'host', 'admin']), requireActor('user'), listAgentWalletsHandler as RequestHandler)
-router.delete('/wallets/:id', requireRole(['guest', 'host', 'admin']), requireActor('user'), revokeAgentWalletHandler as RequestHandler)
+router.delete('/wallets/:id', requireRole(['guest', 'host', 'admin']), requireActor('user'), revokeAgentWalletHandler as unknown as RequestHandler)
 
 export default router
