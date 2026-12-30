@@ -151,7 +151,7 @@ jobs:
           node-version: 24
 
       - name: Check metadata permissions
-        run: node scripts/check-metadata-permissions.mjs
+        run: node scripts/check-metadata-permissions.mts
 
   docs-link-check:
     name: Documentation Link Check

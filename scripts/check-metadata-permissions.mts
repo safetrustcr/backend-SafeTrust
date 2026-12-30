@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * check-metadata-permissions.mjs
+ * check-metadata-permissions.mts
  *
  * Guards the Hasura metadata of the tenant directories against two mistakes
  * that no other check catches until `hasura metadata apply` runs against a
@@ -21,12 +21,40 @@
  * skipped. The metadata files keep one role per `- role:` item in block style,
  * which is what this check reads.
  *
- * Usage: node scripts/check-metadata-permissions.mjs
+ * Usage: node scripts/check-metadata-permissions.mts
  * Exit code 0 when every rule holds, 1 with a list of the violations.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+interface Rule {
+  tenant: string;
+  table: string;
+  guestHiddenColumns: string[];
+  guestFilterPath: string[];
+  guestMustFilterOn: string;
+}
+
+interface TopLevelEntry {
+  key: string;
+  value: string;
+  block: string[];
+}
+
+interface SelectPermission {
+  role: string;
+  columns: string[];
+  columnsError: string | null;
+  filterValue: string | null;
+  filterLines: string[];
+}
+
+type ParsedColumns =
+  | { columns: string[]; error?: undefined }
+  | { error: string };
+
+type ParsedColumn = { value: string; error?: undefined } | { error: string };
 
 const METADATA_ROOT = path.join("metadata", "tenants");
 
@@ -43,7 +71,7 @@ const METADATA_ROOT = path.join("metadata", "tenants");
  *   The filter has to be exactly that chain: one extra branch (`_or`, `_and`,
  *   `_not`) would let a guest read rows it does not own.
  */
-const RULES = [
+const RULES: Rule[] = [
   {
     tenant: "safetrust",
     table: "x402_settlements",
@@ -65,11 +93,11 @@ const WRITE_PERMISSION_KEYS = [
   "delete_permissions",
 ];
 
-function readLines(file) {
+function readLines(file: string): string[] {
   return fs.readFileSync(file, "utf8").split("\n");
 }
 
-function indentOf(line) {
+function indentOf(line: string): number {
   return line.length - line.trimStart().length;
 }
 
@@ -77,8 +105,8 @@ function indentOf(line) {
  * `value # comment` -> `value`; a value that is only a comment becomes ''.
  * A `#` inside a quoted scalar is not a comment, so the scan tracks quotes.
  */
-function stripTrailingComment(value) {
-  let quote = null;
+function stripTrailingComment(value: string): string {
+  let quote: string | null = null;
   for (let i = 0; i < value.length; i += 1) {
     const char = value[i];
     if (quote) {
@@ -100,7 +128,7 @@ function stripTrailingComment(value) {
   return value.trim();
 }
 
-const YAML_ESCAPES = {
+const YAML_ESCAPES: Record<string, string> = {
   0: "\0",
   a: "\x07",
   b: "\b",
@@ -128,7 +156,7 @@ const YAML_ESCAPES = {
  * hidden-column comparison; an escape that cannot be decoded throws instead of
  * being compared verbatim.
  */
-function unquote(token) {
+function unquote(token: string): string {
   const trimmed = token.trim();
   const match = trimmed.match(/^(['"])([\s\S]*)\1$/);
   if (!match) return trimmed;
@@ -165,17 +193,21 @@ function unquote(token) {
   return out;
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** `unquote` for the column lists, where a bad escape is a reported failure. */
-function unquoteColumn(token) {
+function unquoteColumn(token: string): ParsedColumn {
   try {
     return { value: unquote(token) };
   } catch (error) {
-    return { error: error.message };
+    return { error: errorMessage(error) };
   }
 }
 
 /** `[]` declares no permission; anything else under the key declares one. */
-function isEmptyFlowSequence(value) {
+function isEmptyFlowSequence(value: string): boolean {
   return /^\[\s*\]$/.test(value);
 }
 
@@ -185,8 +217,8 @@ function isEmptyFlowSequence(value) {
  * A key written as `update_permissions: # restricted` still has to count as
  * declaring that permission, so the key line is matched on the key itself.
  */
-function topLevelKeys(lines) {
-  const entries = [];
+function topLevelKeys(lines: string[]): TopLevelEntry[] {
+  const entries: TopLevelEntry[] = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.trim().length === 0 || indentOf(line) !== 0) continue;
@@ -194,7 +226,7 @@ function topLevelKeys(lines) {
     // part of the declaration and must not hide the key from the checker.
     const match = line.match(/^("[^"]*"|'[^']*'|[A-Za-z0-9_]+)[ \t]*:(.*)$/);
     if (!match) continue;
-    const block = [];
+    const block: string[] = [];
     for (let j = i + 1; j < lines.length; j += 1) {
       if (lines[j].trim().length === 0) {
         block.push(lines[j]);
@@ -212,7 +244,7 @@ function topLevelKeys(lines) {
   return entries;
 }
 
-function findTopLevel(lines, key) {
+function findTopLevel(lines: string[], key: string): TopLevelEntry | null {
   return topLevelKeys(lines).find((entry) => entry.key === key) ?? null;
 }
 
@@ -222,9 +254,13 @@ function findTopLevel(lines, key) {
  * indentation (`columns:` then `- id` on the next line) counts as nested too;
  * YAML allows that form, and dropping it would read the list as empty.
  */
-function nestedLines(lines, index, options = {}) {
+function nestedLines(
+  lines: string[],
+  index: number,
+  options: { indentlessSequences?: boolean } = {},
+): string[] {
   const base = indentOf(lines[index]);
-  const nested = [];
+  const nested: string[] = [];
   for (let i = index + 1; i < lines.length; i += 1) {
     const trimmed = lines[i].trim();
     if (trimmed.length === 0) {
@@ -255,13 +291,13 @@ function nestedLines(lines, index, options = {}) {
 }
 
 /** `[id, "claim_token"]` -> ['id', 'claim_token'], or null when not a plain list. */
-function parseFlowSequence(value) {
+function parseFlowSequence(value: string): string[] | null {
   const match = value.match(/^\[(.*)\]$/);
   if (!match) return null;
   const body = match[1].trim();
   if (body.length === 0) return [];
   const items = body.split(",");
-  const columns = [];
+  const columns: string[] = [];
   for (const item of items) {
     const token = item.trim();
     if (token.length === 0) return null;
@@ -274,7 +310,7 @@ function parseFlowSequence(value) {
       return null;
     }
     const decoded = unquoteColumn(token);
-    if (decoded.error) return null;
+    if (decoded.error !== undefined) return null;
     columns.push(decoded.value);
   }
   return columns;
@@ -285,7 +321,7 @@ function parseFlowSequence(value) {
  * Returns `{ columns }` or `{ error }`; an unreadable value is never reported
  * as an empty allowlist, because an empty allowlist would hide every leak.
  */
-function parseColumns(value, nested) {
+function parseColumns(value: string, nested: string[]): ParsedColumns {
   if (value.length > 0) {
     if (value.startsWith("[")) {
       const columns = parseFlowSequence(value);
@@ -297,7 +333,7 @@ function parseColumns(value, nested) {
     return { error: `cannot parse columns value "${value}"` };
   }
 
-  const columns = [];
+  const columns: string[] = [];
   for (const line of nested) {
     if (line.trim().length === 0 || line.trim().startsWith("#")) continue;
     const item = line.match(/^\s*-\s*(.+?)\s*$/);
@@ -316,7 +352,7 @@ function parseColumns(value, nested) {
       return { error: "column entry uses a YAML tag, anchor or alias" };
     }
     const decoded = unquoteColumn(token);
-    if (decoded.error) return { error: decoded.error };
+    if (decoded.error !== undefined) return { error: decoded.error };
     columns.push(decoded.value);
   }
   if (columns.length === 0) {
@@ -331,12 +367,12 @@ function parseColumns(value, nested) {
  * Reads the `select_permissions` list into `{ role, columnsError, columns,
  * filterValue, filterLines }` entries: one per `- role:` item.
  */
-function selectPermissions(lines) {
+function selectPermissions(lines: string[]): SelectPermission[] {
   const block = findTopLevel(lines, "select_permissions");
   if (!block) return [];
 
-  const entries = [];
-  let current = null;
+  const entries: { role: string; lines: string[] }[] = [];
+  let current: { role: string; lines: string[] } | null = null;
 
   for (const line of block.block) {
     const roleMatch = line.match(/^\s*-\s*role:\s*(\S+)\s*$/);
@@ -360,8 +396,8 @@ function selectPermissions(lines) {
       /^\s*filter:(.*)$/.test(line),
     );
 
-    let columns = [];
-    let columnsError = null;
+    let columns: string[] = [];
+    let columnsError: string | null = null;
     if (columnsIndex === -1) {
       columnsError = "no columns key, so the readable columns are unknown";
     } else {
@@ -372,15 +408,15 @@ function selectPermissions(lines) {
         rawValue,
         nestedLines(entry.lines, columnsIndex, { indentlessSequences: true }),
       );
-      if (parsed.error) {
+      if (parsed.error !== undefined) {
         columnsError = parsed.error;
       } else {
         columns = parsed.columns;
       }
     }
 
-    let filterValue = null;
-    let filterLines = [];
+    let filterValue: string | null = null;
+    let filterLines: string[] = [];
     if (filterIndex !== -1) {
       filterValue = stripTrailingComment(
         entry.lines[filterIndex].replace(/^\s*filter:/, ""),
@@ -404,7 +440,10 @@ function selectPermissions(lines) {
  * `status: {_eq: settled}`, …) passes a substring search but admits rows the
  * caller does not own, so only the exact chain is accepted.
  */
-function ownershipFilterProblem(entry, rule) {
+function ownershipFilterProblem(
+  entry: SelectPermission,
+  rule: Rule,
+): string | null {
   const expected = `${rule.guestFilterPath.join(".")} = ${rule.guestMustFilterOn}`;
 
   if (entry.filterValue === null) {
@@ -453,8 +492,8 @@ function ownershipFilterProblem(entry, rule) {
   return null;
 }
 
-function checkTenant(tenant) {
-  const problems = [];
+function checkTenant(tenant: string): string[] {
+  const problems: string[] = [];
   const tablesDir = path.join(METADATA_ROOT, tenant, "databases", "tables");
   const indexPath = path.join(tablesDir, "tables.yaml");
 
@@ -474,7 +513,7 @@ function checkTenant(tenant) {
       if (!match) return null;
       return (match[1] ?? match[2]).replace(/^!include\s+/, "");
     })
-    .filter(Boolean);
+    .filter((file) => file !== null);
 
   const present = fs
     .readdirSync(tablesDir)
@@ -501,7 +540,7 @@ function checkTenant(tenant) {
     const lines = readLines(file);
     const tableName = lines
       .map((line) => line.match(/^\s{2}name:\s*(\S+)\s*$/))
-      .filter(Boolean)
+      .filter((match) => match !== null)
       .map((match) => unquote(match[1]))[0];
     if (tableName !== rule.table) {
       problems.push(
@@ -548,7 +587,7 @@ function checkTenant(tenant) {
   return problems;
 }
 
-export function checkMetadataPermissions() {
+export function checkMetadataPermissions(): string[] {
   const tenants = fs
     .readdirSync(METADATA_ROOT, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -558,17 +597,17 @@ export function checkMetadataPermissions() {
   return tenants.flatMap((tenant) => checkTenant(tenant));
 }
 
-function isEntrypoint() {
+function isEntrypoint(): boolean {
   if (!process.argv[1]) return false;
   return import.meta.url === pathToFileURL(process.argv[1]).href;
 }
 
 if (isEntrypoint()) {
-  let problems;
+  let problems: string[];
   try {
     problems = checkMetadataPermissions();
   } catch (error) {
-    console.error(`metadata permissions: ${error.message}`);
+    console.error(`metadata permissions: ${errorMessage(error)}`);
     process.exit(1);
   }
 
