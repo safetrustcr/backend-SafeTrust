@@ -2,6 +2,7 @@
 
 import crypto from 'crypto'
 import db, { Queryable } from '../db/pool'
+import { formatUsdcPrice } from '../lib/usdc-price'
 import { logger } from '../middleware/logger'
 import {
   getX402Engine,
@@ -82,7 +83,8 @@ function reusedReceipt(idempotencyKey: string, row: SettlementRow): X402Settleme
 
 /**
  * Stable key for a payment attempt: the same signed header always maps to the
- * same settlement record, so retries reuse the confirmed result.
+ * same settlement record, so retries reuse the confirmed result. Whole-cent
+ * amounts keep the two-decimal prefix that already settled rows were keyed with.
  */
 export function settlementIdempotencyKey(
   paymentHeader: string,
@@ -90,7 +92,7 @@ export function settlementIdempotencyKey(
 ): string {
   return crypto
     .createHash('sha256')
-    .update(`${amountUsdc.toFixed(2)}:${paymentHeader}`)
+    .update(`${formatUsdcPrice(amountUsdc)}:${paymentHeader}`)
     .digest('hex')
 }
 

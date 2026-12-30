@@ -12,8 +12,9 @@ import {
   logX402ExtensionOutcome,
   parseX402PublicBaseUrl,
 } from './x402-discovery'
+import { toX402Price } from '../lib/usdc-price'
 
-export const X402_PRICE = '$0.10'
+export const X402_PRICE = toX402Price('0.10')
 /**
  * Testnet default is Vellar's hosted testnet facilitator, which supports the
  * Bazaar discovery extension. It is community-run and not independently
