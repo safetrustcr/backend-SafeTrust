@@ -1,7 +1,7 @@
 import { RequestHandler, Router } from 'express'
 import { requireX402Payment } from '../../../middleware/x402-payment.middleware'
 import { resolveStellarNetwork } from '../../../config/x402'
-import { findSettledHoldFee } from '../../../services/x402-settlement.service'
+import { findSettledFeeReceipt, findSettledHoldFee } from '../../../services/x402-settlement.service'
 import { findHoldById } from '../../../repositories/hold.repository'
 import { createHoldHandler, releaseHoldHandler } from './hold.handler'
 import { createBookingHandler } from './create.handler'
@@ -56,7 +56,23 @@ router.delete('/hold/:id', requireRole(['guest']), releaseHoldHandler as unknown
 router.post(
   '/',
   requireRole(['guest']),
-  requireX402Payment(BOOKING_FEE_USDC),
+  requireX402Payment(BOOKING_FEE_USDC, {
+    // As for holds: a retry with a proof that already settled is rejected by
+    // the facilitator as a replay. Only the user who paid gets past the gate,
+    // and the handler reuses the settlement instead of charging again.
+    recoverSettledProof: async (paymentHeader, amountUsdc, context) => {
+      if (!context) return null
+      const settled = await findSettledFeeReceipt(paymentHeader, amountUsdc, context.uid)
+      if (!settled) return null
+      return {
+        payer: settled.payer,
+        amountUsdc,
+        network:
+          settled.network ??
+          resolveStellarNetwork(process.env.STELLAR_NETWORK || process.env.X402_NETWORK),
+      }
+    },
+  }),
   createBookingHandler as unknown as RequestHandler
 )
 

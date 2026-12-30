@@ -226,7 +226,9 @@ export interface X402Context {
  */
 export type SettledProofRecovery = (
   paymentHeader: string,
-  amountUsdc: number
+  amountUsdc: number,
+  /** Verified session of the caller; undefined on public routes. */
+  context?: { uid: string; tenantId: string }
 ) => Promise<{ payer?: string | null; amountUsdc: number; network: string } | null>
 
 export interface X402PaymentOptions {
@@ -388,7 +390,7 @@ export const requireX402Payment =
 
       if (!result.is_valid) {
         const recovered = options.recoverSettledProof
-          ? await options.recoverSettledProof(paymentHeader, amountUsdc)
+          ? await options.recoverSettledProof(paymentHeader, amountUsdc, req.context)
           : null
         if (recovered) {
           req.x402 = { ...recovered, paymentHeader }

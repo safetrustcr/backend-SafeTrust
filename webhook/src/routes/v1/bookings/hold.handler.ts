@@ -8,7 +8,12 @@ import {
   releasePendingHold,
 } from '../../../repositories/hold.repository'
 import { logger } from '../../../middleware/logger'
-import { findSettledHoldFee, settleBookingFee } from '../../../services/x402-settlement.service'
+import { setPaymentResponseHeader } from '../../../lib/x402-receipt'
+import {
+  findSettledFeeReceipt,
+  findSettledHoldFee,
+  settleBookingFee,
+} from '../../../services/x402-settlement.service'
 import { postAgentHoldPlacedMessage } from '../../../services/agent-event-message.service'
 import {
   AuthError,
@@ -117,6 +122,13 @@ export async function createHoldHandler(
         payment.amountUsdc
       )
       if (settledHold) {
+        const receipt = await findSettledFeeReceipt(
+          payment.paymentHeader,
+          payment.amountUsdc,
+          ctx.uid
+        )
+        if (receipt) setPaymentResponseHeader(res, receipt, payment.network)
+
         const existing = await findHoldById(settledHold.holdId, ctx.tenantId)
         // Property ids compare case-insensitively: the same UUID may arrive
         // upper-cased from a client, and it must still match the paid hold.
@@ -214,7 +226,7 @@ export async function createHoldHandler(
     }
 
     try {
-      await settleBookingFee({
+      const receipt = await settleBookingFee({
         paymentHeader: payment.paymentHeader,
         amountUsdc: payment.amountUsdc,
         payer: payment.payer,
@@ -224,6 +236,7 @@ export async function createHoldHandler(
         userId: ctx.uid,
         tenantId: ctx.tenantId,
       })
+      setPaymentResponseHeader(res, receipt, payment.network)
     } catch (error) {
       // Only a confirmed non-payment frees the dates. If the outcome is unknown
       // the guest may have been charged, so the hold is kept and the same proof
