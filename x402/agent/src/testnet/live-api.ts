@@ -8,10 +8,10 @@ import { DepositOutcomeUnknownError, ScenarioBlockedError, type ScenarioApi } fr
  * Backend work the live scenario depends on, per step. When a step fails the
  * way a missing piece would (404, unpayable 402), the run is reported as
  * blocked on these issues rather than as a broken scenario. A 401 is not one
- * of them: it means SAFETRUST_API_TOKEN is invalid or expired.
+ * of them: it means the session, or a supplied SAFETRUST_API_TOKEN, is invalid.
  */
 export const STEP_DEPENDENCIES: Record<string, string[]> = {
-  search_properties: ['#922', '#923'],
+  search_properties: ['#922'],
   verify_property_details: ['#926'],
   check_booking_conditions: ['#926'],
   hold_dates: ['#918', '#919', '#920', '#922', '#924'],

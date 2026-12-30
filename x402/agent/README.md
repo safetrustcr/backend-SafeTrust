@@ -4,10 +4,19 @@ An MCP (Model Context Protocol) server that lets any AI assistant search, hold, 
 
 ## How It Works
 
-### 1. Session (`SAFETRUST_API_TOKEN`)
-Every SafeTrust `/api` route requires a session: the agent sends a Firebase ID token (`SAFETRUST_API_TOKEN`) as `Authorization: Bearer <token>`. With a session, discovery calls (`search_properties`, `check_availability`) are **free** (`0.00 USDC`). The agent refuses to call the API without a token instead of inventing one.
+### 1. Session (wallet sign-in)
+Every SafeTrust `/api` route requires a session. The agent opens its own with only its wallet: it signs a one-time challenge from `/api/auth/wallet-session`, exchanges the result for a Firebase ID token, and renews that token before it expires. With a session, discovery calls (`search_properties`, `check_availability`) are **free** (`0.00 USDC`).
 
-The token has to be an **agent session**, not the guest's ordinary login: SafeTrust reads `actor` from the verified token claims only (`webhook/src/middleware/auth.middleware.ts`) and a token without `actor: "agent"` is treated as a user session, which pays its own deposit and therefore never sees an approval prompt. Session provisioning is not shipped yet (see `docs/architecture/agent-deposit-approvals.md`, "Agent sessions are not provisioned yet"): `webhook/src/services/claims.ts` writes role claims only, so an agent session is currently minted by an operator with the Firebase Admin SDK, e.g. `admin.auth().setCustomUserClaims(guestUid, { ...customClaims, actor: 'agent', wallet })`, and the client then refreshes its ID token.
+- The wallet must be a funded, single-signer account. SafeTrust creates a separate account for it with the guest role only.
+- A wallet that already belongs to a person's SafeTrust account is refused (`wallet_belongs_to_account`). Give the agent its own wallet.
+- The agent signs only a sign-in challenge for its own wallet and network, whose domain is the host name of `SAFETRUST_API_URL`. Set `SAFETRUST_WALLET_DOMAIN` if the server's `WALLET_CHALLENGE_DOMAIN` is a different name.
+- Tokens stay in memory and are never logged.
+
+To book for an existing account instead, set `SAFETRUST_API_TOKEN` to a Firebase ID token of that account. It takes precedence over wallet sign-in, and the agent cannot renew it: it stops working after about an hour.
+
+#### Deposit approvals need an agent session on the guest's account
+
+A wallet session is an ordinary guest session of the agent's own account, so it pays its own deposits and never asks for a deposit approval. To use approvals, the supplied `SAFETRUST_API_TOKEN` has to be an **agent session**, not the guest's ordinary login: SafeTrust reads `actor` from the verified token claims only (`webhook/src/middleware/auth.middleware.ts`) and a token without `actor: "agent"` is treated as a user session, which pays its own deposit and therefore never sees an approval prompt. Session provisioning is not shipped yet (see `docs/architecture/agent-deposit-approvals.md`, "Agent sessions are not provisioned yet"): `webhook/src/services/claims.ts` writes role claims only, so an agent session is currently minted by an operator with the Firebase Admin SDK, e.g. `admin.auth().setCustomUserClaims(guestUid, { ...customClaims, actor: 'agent', wallet })`, and the client then refreshes its ID token.
 
 A **dedicated agent account does not delegate the guest's deposit** under the current owner-UID checks: creating a request requires the session uid to be the reservation's guest (`reservations.guest_id`, `createApprovalRequest`), and reading one requires the session uid to own it (`agent_approval_requests.user_id`, `getApprovalRequest`), so an agent on any other account gets `403 Not your reservation` when it asks and cannot read the request back. In practice the claim has to be set on the guest's own account, where refreshed guest sessions become agent sessions: the create call succeeds, but `approve`/`decline` refuse any agent session (`403 user_session_required`) and listing refuses one too, so the guest has to decide from a token without the claim. Guest delegation needs the ownership checks to accept a separate agent identity; until then treat the flow as a guardrail being exercised by one account, not as delegation to a third-party agent. A plain guest token keeps working for everything a user session does; it simply is not an agent session.
 
@@ -72,7 +81,8 @@ When a paid x402 call ends ambiguously, the fee stays reserved in the session le
 | `STELLAR_RPC_URL` | Soroban RPC URL for x402 signing | Testnet SDK default; **required on mainnet** (agent refuses to start without it) |
 | `AGENT_PAYMENT_PROTOCOL` | Payment protocol for paid endpoints: `x402` or `mpp` | `x402` |
 | `SAFETRUST_API_URL` | Base URL of the SafeTrust backend API | `http://localhost:3000` |
-| `SAFETRUST_API_TOKEN` | Firebase ID token of the SafeTrust account the agent books for | **Required** |
+| `SAFETRUST_API_TOKEN` | Firebase ID token of an existing SafeTrust account to book for, instead of signing in with the wallet; expires after about an hour | Wallet sign-in |
+| `SAFETRUST_WALLET_DOMAIN` | Domain the sign-in challenge must name | Host name of `SAFETRUST_API_URL` |
 | `SAFETRUST_PLATFORM_WALLET` | Expected SafeTrust `payTo` address for x402 fees | Testnet platform wallet |
 | `AGENT_MAX_FEE_PER_CALL` | Max x402 fee per API call (USDC) | `0.10` |
 | `AGENT_FEE_BUDGET` | Max cumulative x402 fees per session (USDC) | `0.50` |
@@ -134,7 +144,6 @@ Claude configuration from `agent/dist/index.js` to `x402/agent/dist/index.js`.
         "STELLAR_SECRET_KEY": "S...",
         "STELLAR_NETWORK": "testnet",
         "SAFETRUST_API_URL": "http://localhost:3000",
-        "SAFETRUST_API_TOKEN": "<firebase-id-token>",
         "AGENT_MAX_FEE_PER_CALL": "0.10",
         "AGENT_FEE_BUDGET": "0.50",
         "AGENT_MAX_DEPOSIT": "50.00"
@@ -150,7 +159,6 @@ claude mcp add safetrust-booking \
   -e STELLAR_SECRET_KEY=S... \
   -e STELLAR_NETWORK=testnet \
   -e SAFETRUST_API_URL=http://localhost:3000 \
-  -e SAFETRUST_API_TOKEN=<firebase-id-token> \
   -- node /absolute/path/to/backend-SafeTrust/x402/agent/dist/index.js
 ```
 
@@ -177,7 +185,7 @@ claude mcp add safetrust-booking \
 cd x402/agent
 npm run setup:testnet      # agent, host and platform wallets: XLM from Friendbot + USDC trustline
 # fund the agent wallet with testnet USDC from https://faucet.circle.com (see the guide)
-SAFETRUST_API_URL=https://your-webhook.example SAFETRUST_API_TOKEN=<firebase-id-token> npm run scenario:testnet
+SAFETRUST_API_URL=https://your-webhook.example npm run scenario:testnet
 ```
 
 The full guide, including wallet safety, the Circle faucet, the La Fortuna seed, expected costs and which backend issues the run still waits on, is in [docs/stellar/testnet-scenario.md](../docs/stellar/testnet-scenario.md).

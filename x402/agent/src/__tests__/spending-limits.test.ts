@@ -230,6 +230,27 @@ describe('agent server spending limits (#944)', () => {
       expect(warn).toHaveLength(1);
     });
 
+    it('reads the limits with the wallet session when there is no token', async () => {
+      const { logger } = captureLogger();
+      let auth: string | null = null;
+      const effective = await loadEffectiveSpendingConfig({
+        baseUrl: 'https://api.safetrust.test',
+        walletSession: { getToken: async () => 'wallet-id-token' },
+        fetch: async (_input, init) => {
+          auth = new Headers(init?.headers).get('Authorization');
+          return new Response(JSON.stringify({
+            max_per_call: '0.0500000', session_budget: '0.5000000', max_deposit: '50.0000000',
+            currency: 'USDC', updated_at: null,
+          }));
+        },
+        env: {},
+        logger,
+      });
+
+      expect(auth).toBe('Bearer wallet-id-token');
+      expect(effective.maxFeePerCallUsdc).toBe(0.05);
+    });
+
     it('applies server-lowered limits to the MPP SpendingLedger setup', async () => {
       const { logger } = captureLogger();
       const fetchMock = jest.fn(async () =>

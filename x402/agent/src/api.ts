@@ -15,6 +15,7 @@ import {
   type ReconcileFeeReservationResult,
   type StellarNetworkName,
 } from './payments';
+import { WalletSession } from './wallet-session';
 
 /** Default SafeTrust webhook URL; the webhook listens on port 3000. */
 export const DEFAULT_SAFETRUST_API_URL = 'http://localhost:3000';
@@ -592,9 +593,12 @@ export interface SafeTrustApiClientOptions {
   paymentFetch?: (input: Parameters<typeof globalThis.fetch>[0], init?: PaymentFetchInit) => Promise<Response>;
   /**
    * Firebase ID token of the SafeTrust account the agent books for
-   * (default: SAFETRUST_API_TOKEN). Every `/api` route requires it.
+   * (default: SAFETRUST_API_TOKEN). Without one, the agent signs in with its
+   * own wallet and keeps that session renewed.
    */
   sessionToken?: string;
+  /** Wallet session to share with other callers (default: one for this wallet) */
+  walletSession?: WalletSession;
   /** Optional custom settlement query callback for reconciling pending x402/MPP fee reservations */
   queryFeeSettlement?: FeeSettlementResolver;
   /** Payment protocol for paid endpoints ('x402' default or 'mpp') */
@@ -634,8 +638,9 @@ async function failureText(response: Response): Promise<string> {
 /**
  * Typed client for the SafeTrust webhook API.
  *
- * - Every call is authenticated with the account's Firebase ID token
- *   (`SAFETRUST_API_TOKEN`); with a session, discovery is free.
+ * - Every call is authenticated with a Firebase ID token: the one supplied
+ *   (`SAFETRUST_API_TOKEN`), or one obtained by signing in with the wallet.
+ *   With a session, discovery is free.
  * - Uses `@x402/fetch` bound to `SpendingLedger` for paid endpoints (`hold_dates`, `create_booking`).
  * - Validates each response against the route's contract and fails on a
  *   missing or malformed field instead of filling in a default.
@@ -649,7 +654,7 @@ export class SafeTrustApiClient {
   private readonly baseFetch: typeof globalThis.fetch;
   private readonly paymentProtocol: PaymentProtocol;
   private readonly payFetch: (input: Parameters<typeof globalThis.fetch>[0], init?: PaymentFetchInit) => Promise<Response>;
-  private readonly sessionToken: string | null;
+  private readonly getSessionToken: () => Promise<string>;
 
   private readonly bookingsById = new Map<string, BookingRecord>();
   private readonly holdsById = new Map<string, HoldRecord>();
@@ -676,7 +681,19 @@ export class SafeTrustApiClient {
     this.keypair = Keypair.fromSecret(options.secretKey.trim());
     this.baseFetch = options.baseFetch ?? globalThis.fetch;
     const token = (options.sessionToken ?? process.env.SAFETRUST_API_TOKEN ?? '').trim();
-    this.sessionToken = token.length > 0 ? token : null;
+    if (token) {
+      this.getSessionToken = async () => token;
+    } else {
+      const session =
+        options.walletSession ??
+        new WalletSession({
+          baseUrl: this.baseUrl,
+          secretKey: options.secretKey,
+          network: this.ledger.getConfig().network,
+          fetch: this.baseFetch,
+        });
+      this.getSessionToken = () => session.getToken();
+    }
     this.queryFeeSettlement = options.queryFeeSettlement;
     this.paymentProtocol =
       options.paymentProtocol ?? this.ledger.getConfig().paymentProtocol;
@@ -730,15 +747,10 @@ export class SafeTrustApiClient {
     return this.holdsById.get(holdId);
   }
 
-  private getSessionHeaders(): Record<string, string> {
-    if (!this.sessionToken) {
-      throw new Error(
-        'SAFETRUST_API_TOKEN is required: SafeTrust /api routes need the Firebase ID token of the account the agent books for.'
-      );
-    }
+  private async getSessionHeaders(): Promise<Record<string, string>> {
     return {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${this.sessionToken}`,
+      Authorization: `Bearer ${await this.getSessionToken()}`,
     };
   }
 
@@ -750,7 +762,7 @@ export class SafeTrustApiClient {
     params: SearchPropertiesParams
   ): Promise<SearchPropertiesResponse> {
     const operation = 'search_properties';
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
     const qs = new URLSearchParams({
       check_in: params.checkIn,
       check_out: params.checkOut,
@@ -849,7 +861,7 @@ export class SafeTrustApiClient {
     params: CheckAvailabilityParams
   ): Promise<AvailabilityQuote> {
     const operation = 'check_availability';
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
     const qs = new URLSearchParams({
       check_in: params.checkIn,
       check_out: params.checkOut,
@@ -900,7 +912,7 @@ export class SafeTrustApiClient {
    */
   public async holdDates(params: HoldDatesParams): Promise<HoldRecord> {
     const operation = 'hold_dates';
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
 
     const response = await this.payFetch(`${this.baseUrl}/api/v1/bookings/hold`, {
       method: 'POST',
@@ -951,7 +963,7 @@ export class SafeTrustApiClient {
   public async releaseHold(
     params: ReleaseHoldParams
   ): Promise<ReleaseHoldResponse> {
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
     const response = await this.baseFetch(
       `${this.baseUrl}/api/v1/bookings/hold/${encodeURIComponent(params.holdId)}`,
       { method: 'DELETE', headers }
@@ -1063,7 +1075,7 @@ export class SafeTrustApiClient {
     // Check AGENT_MAX_DEPOSIT before paying, and again right before the x402
     // payment is created so a newer cached quote cannot bypass the cap.
     verifyLatestDepositCap();
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
 
     const body: Record<string, unknown> = {
       property_id: params.propertyId,
@@ -1151,7 +1163,7 @@ export class SafeTrustApiClient {
    */
   public async getFeeSettlementStatus(proofHash: string): Promise<FeeSettlementStatus> {
     const operation = 'reconcile_fee_reservation';
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
     const response = await this.baseFetch(
       `${this.baseUrl}/api/v1/payments/settlements/${encodeURIComponent(proofHash)}`,
       { method: 'GET', headers }
@@ -1193,7 +1205,7 @@ export class SafeTrustApiClient {
     const operation = 'confirm_fee_settlement';
     const response = await this.baseFetch(
       `${this.baseUrl}/api/v1/payments/settlements/${encodeURIComponent(proofHash)}`,
-      { method: 'GET', headers: this.getSessionHeaders() }
+      { method: 'GET', headers: await this.getSessionHeaders() }
     );
     if (response.status === 404) {
       return 'not_settled';
@@ -1242,7 +1254,7 @@ export class SafeTrustApiClient {
    */
   public async getBookingStatus(bookingId: string): Promise<BookingStatus> {
     const operation = 'booking_status';
-    const headers = this.getSessionHeaders();
+    const headers = await this.getSessionHeaders();
     const response = await this.baseFetch(
       `${this.baseUrl}/api/reservations/${encodeURIComponent(bookingId)}`,
       { method: 'GET', headers }
@@ -1305,7 +1317,7 @@ export class SafeTrustApiClient {
     const operation = 'request_deposit_approval';
     const response = await this.baseFetch(`${this.baseUrl}/api/v1/agent/approvals`, {
       method: 'POST',
-      headers: this.getSessionHeaders(),
+      headers: await this.getSessionHeaders(),
       body: JSON.stringify({ reservation_id: params.bookingId }),
     });
 
@@ -1330,7 +1342,7 @@ export class SafeTrustApiClient {
     const operation = 'get_deposit_approval';
     const response = await this.baseFetch(
       `${this.baseUrl}/api/v1/agent/approvals/${encodeURIComponent(approvalId)}`,
-      { method: 'GET', headers: this.getSessionHeaders() }
+      { method: 'GET', headers: await this.getSessionHeaders() }
     );
 
     if (!response.ok) {
@@ -1355,7 +1367,13 @@ export class SafeTrustApiClient {
     params: SubmitDepositParams
   ): Promise<SubmitDepositResponse> {
     const operation = 'fund_deposit';
-    const headers = this.getSessionHeaders();
+    // Nothing was submitted yet, so a failed sign-in is safe to retry.
+    const headers = await this.getSessionHeaders().catch((error: unknown) => {
+      throw new DepositSubmissionError(
+        `${operation} failed: ${error instanceof Error ? error.message : String(error)}`,
+        { definitive: true }
+      );
+    });
     const response = await this.baseFetch(
       `${this.baseUrl}/api/v1/bookings/${encodeURIComponent(params.bookingId)}/submit`,
       {

@@ -39,6 +39,9 @@ process.env.SAFETRUST_PLATFORM_WALLET = PLATFORM_WALLET;
 process.env.POSTGRES_PASSWORD = process.env.POSTGRES_PASSWORD ?? 'contract-test';
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? 'silent';
 process.env.DOTENV_CONFIG_QUIET = 'true';
+process.env.WALLET_CHALLENGE_DOMAIN = '127.0.0.1';
+process.env.FIREBASE_WEB_API_KEY = 'contract-web-api-key';
+process.env.WALLET_SESSION_RATE_LIMIT_MAX = '100';
 
 // ── In-memory database ────────────────────────────────────────────────────────
 
@@ -51,6 +54,10 @@ const mockDb = {
   escrows: new Map<string, Row>(),
   settlements: new Map<string, Row>(),
   wallets: new Map<string, string>(),
+  sessionChallenges: new Map<string, Row>(),
+  users: new Set<string>(),
+  /** Roles granted by wallet sign-in, by Firebase UID. */
+  roles: new Map<string, string[]>(),
   /** Hold activations to fail before one succeeds (a lost DB write). */
   failActivations: 0,
   unhandled: [] as string[],
@@ -98,6 +105,41 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
   const sql = rawSql.replace(/\s+/g, ' ').trim().toLowerCase();
   const rows = (list: Row[]) => ({ rows: list, rowCount: list.length });
   const count = (n: number) => ({ rows: [], rowCount: n });
+
+  // wallet-session: sign-in with only a wallet
+  if (sql.startsWith('delete from safetrust.wallet_session_challenges where expires_at')) return count(0);
+  if (sql.startsWith('insert into safetrust.wallet_session_challenges')) {
+    const [id, wallet_address, tenant_id, domain, network, nonce, expires_at] = params;
+    mockDb.sessionChallenges.set(id, { wallet_address, tenant_id, domain, network, nonce, expires_at });
+    return count(1);
+  }
+  if (sql.includes('from safetrust.wallet_session_challenges where challenge_id = $1 for update')) {
+    const challenge = mockDb.sessionChallenges.get(params[0]);
+    return rows(challenge ? [challenge] : []);
+  }
+  if (sql.startsWith('delete from safetrust.wallet_session_challenges where challenge_id')) {
+    return count(mockDb.sessionChallenges.delete(params[0]) ? 1 : 0);
+  }
+  if (sql.includes('from safetrust.agent_wallet_links')) return rows([{ claimed: false }]);
+  if (sql.startsWith('select id from safetrust.users where id = $1 or firebase_uid = $1')) {
+    return rows(mockDb.users.has(params[0]) ? [{ id: params[0] }] : []);
+  }
+  if (sql.startsWith('insert into safetrust.users')) {
+    mockDb.users.add(params[0]);
+    return count(1);
+  }
+  if (sql.startsWith('insert into safetrust.user_roles')) {
+    mockDb.roles.set(params[0], ['guest']);
+    return count(1);
+  }
+  if (sql.startsWith('select user_id from safetrust.user_wallets where wallet_address = $1')) {
+    const owner = [...mockDb.wallets].find(([, address]) => address === params[0]);
+    return rows(owner ? [{ user_id: owner[0] }] : []);
+  }
+  if (sql.startsWith('insert into safetrust.user_wallets')) {
+    mockDb.wallets.set(params[0], params[1]);
+    return count(1);
+  }
 
   // auth.middleware: role lookup
   if (sql.includes('from safetrust.user_roles')) return rows([{ name: 'guest' }]);
@@ -336,6 +378,12 @@ jest.mock('../../../../webhook/src/db/pool', () => {
 
 // Firebase is an external service: each test token stands for one user.
 jest.mock(
+  require.resolve('firebase-admin/app', {
+    paths: [require('node:path').resolve(__dirname, '../../../../webhook')],
+  }),
+  () => ({ getApp: () => ({}) })
+);
+jest.mock(
   require.resolve('firebase-admin/auth', {
     paths: [require('node:path').resolve(__dirname, '../../../../webhook')],
   }),
@@ -346,6 +394,7 @@ jest.mock(
         if (!match) throw new Error('invalid token');
         return { uid: match[1], email: `${match[1]}@example.com` };
       },
+      createCustomToken: async (uid: string) => `custom:${uid}`,
     }),
   })
 );
@@ -462,6 +511,9 @@ beforeEach(() => {
   mockDb.escrows.clear();
   mockDb.settlements.clear();
   mockDb.wallets.clear();
+  mockDb.sessionChallenges.clear();
+  mockDb.users.clear();
+  mockDb.roles.clear();
   mockDb.unhandled.length = 0;
   mockDb.failActivations = 0;
   mockDb.wallets.set(OWNER_ID, OWNER_WALLET);
@@ -823,5 +875,63 @@ describe('agent client against the real webhook routes', () => {
     bob.ledger.setFeeReservationProofHash(bobFee.id, proofHash!);
     bob.ledger.markFeeReservationPendingReconciliation(bobFee.id);
     expect((await bob.api.reconcilePendingFee(bobFee.id)).status).toBe('pending');
+  });
+});
+
+describe('sign-in with only a wallet (issue #923)', () => {
+  const realFetch = globalThis.fetch;
+
+  /** Horizon and Google are external; every SafeTrust call reaches the real app. */
+  beforeEach(() => {
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.hostname === 'horizon-testnet.stellar.org') {
+        const key = url.pathname.split('/').pop();
+        return Response.json({
+          thresholds: { low_threshold: 0, med_threshold: 0, high_threshold: 0 },
+          signers: [{ key, weight: 1 }],
+        });
+      }
+      if (url.hostname === 'identitytoolkit.googleapis.com') {
+        expect(url.searchParams.get('key')).toBe('contract-web-api-key');
+        const { token } = JSON.parse(String(init?.body));
+        return Response.json({
+          idToken: `${token.replace('custom:', '')}-token`,
+          refreshToken: 'refresh',
+          expiresIn: '3600',
+        });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+  });
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it('lets an agent with a new wallet reach the 402 challenge of the hold route', async () => {
+    seedApartments();
+    const keypair = Keypair.random();
+    const paid: number[] = [];
+    const api = new SafeTrustApiClient({
+      baseUrl,
+      ledger: makeAgent('unused').ledger,
+      secretKey: keypair.secret(),
+      sessionToken: '',
+      baseFetch: (input, init) => globalThis.fetch(input, init),
+      // Stop at the challenge: this test is about the session, not the payment.
+      paymentFetch: async (input, init) => {
+        const response = await globalThis.fetch(input, init as RequestInit);
+        paid.push(response.status);
+        return response;
+      },
+    });
+
+    const stay = { checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 };
+    const quote = await api.checkAvailability({ propertyId: VILLA_ID, ...stay });
+    expect(quote.available).toBe(true);
+    await expect(api.holdDates({ propertyId: VILLA_ID, ...stay })).rejects.toThrow('(402)');
+
+    expect(paid).toEqual([402]);
+    expect([...mockDb.roles.values()]).toEqual([['guest']]);
+    expect([...mockDb.wallets.values()]).toContain(keypair.publicKey());
+    expect(mockDb.unhandled).toEqual([]);
   });
 });

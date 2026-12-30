@@ -153,6 +153,8 @@ export interface LoadEffectiveSpendingConfigOptions {
   baseUrl?: string;
   /** Firebase ID token for SafeTrust /api routes (default: SAFETRUST_API_TOKEN). */
   sessionToken?: string;
+  /** Session to use when there is no token, so the wallet signs in instead. */
+  walletSession?: { getToken(): Promise<string> };
   /** Optional custom fetch (for testing or a mock transport). */
   fetch?: typeof globalThis.fetch;
   /** Environment to read the base config and fallbacks from (default: process.env). */
@@ -171,9 +173,11 @@ async function fetchAgentSpendingLimits(
   const baseUrl = (
     options.baseUrl ?? env.SAFETRUST_API_URL ?? DEFAULT_SAFETRUST_API_URL
   ).replace(/\/+$/, '');
-  const token = (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim();
+  const token =
+    (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim() ||
+    (await options.walletSession?.getToken());
   if (!token) {
-    throw new Error('SAFETRUST_API_TOKEN is required to read agent spending limits');
+    throw new Error('A SafeTrust session is required to read agent spending limits');
   }
 
   const doFetch = options.fetch ?? globalThis.fetch;
