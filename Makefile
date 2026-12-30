@@ -2,7 +2,7 @@
 #   make start safetrust hotel_industry
 
 ALL_TENANTS    := $(notdir $(wildcard metadata/tenants/*))
-ACTIONS        := help start restart reset stop status logs
+ACTIONS        := help start restart reset stop status logs test test-webhook
 TENANT_ACTIONS := start restart reset
 
 # Make reads every word after `make` as a target, so `make start safetrust`
@@ -66,6 +66,12 @@ status: ## Show the running containers
 
 logs: ## Follow the container logs
 	@docker compose logs -f
+
+test: ## Run the Karate API tests in Docker
+	@bin/test
+
+test-webhook: ## Run the webhook unit tests
+	@cd webhook && npm test
 
 # The tenant names are already passed to the action above, so do nothing here.
 $(ALL_TENANTS):
