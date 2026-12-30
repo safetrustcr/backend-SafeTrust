@@ -1,5 +1,7 @@
+import type { JestConfigWithTsJest } from 'ts-jest'
+
 /** Unit tests: no database, no network. */
-module.exports = {
+const config: JestConfigWithTsJest = {
   preset: 'ts-jest',
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
@@ -7,3 +9,5 @@ module.exports = {
   testPathIgnorePatterns: ['\\.integration\\.test\\.ts$'],
   transform: { '^.+\\.ts$': ['ts-jest', { tsconfig: 'tsconfig.test.json' }] },
 }
+
+export default config

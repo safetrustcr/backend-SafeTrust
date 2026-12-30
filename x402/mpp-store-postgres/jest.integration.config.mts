@@ -5,11 +5,13 @@
  * Uses its own config because the unit run deliberately ignores
  * `tests/integration/`.
  */
-const base = require('./jest.config.js');
+import type { JestConfigWithTsJest } from 'ts-jest'
+import base from './jest.config.mts'
 
-/** @type {import('ts-jest').JestConfigWithTsJest} */
-module.exports = {
+const config: JestConfigWithTsJest = {
   ...base,
   roots: ['<rootDir>/tests/integration'],
   testPathIgnorePatterns: ['/node_modules/'],
 }
+
+export default config
