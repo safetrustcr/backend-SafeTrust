@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { amountToStroops } from '../lib/stellar-amounts'
 import { PROPERTY_TYPES } from '../lib/property-types'
+import { DEPOSIT_ERROR, isValidDeposit } from '../lib/deposit'
+import { isPositiveCentAmount } from '../lib/usdc-amount'
 
 const nonEmptyString = z.string().trim().min(1)
 const positiveNumber = z.union([z.number(), z.string()]).refine((value) => {
@@ -187,7 +189,10 @@ export const propertyAvailabilityParamsSchema = z.object({
 export const createApartmentSchema = z.object({
   name: nonEmptyString,
   location: nonEmptyString,
-  pricePerMonth: positiveNumber,
+  pricePerNight: z.union([z.number(), z.string()])
+    .refine(isPositiveCentAmount, 'Must be a positive amount with at most two decimals'),
+  securityDeposit: z.union([z.number(), z.string()]).optional()
+    .refine((value) => value === undefined || isValidDeposit(value), DEPOSIT_ERROR),
   promotionPercent: z.union([z.number(), z.string()]).nullable().optional()
     .refine((value) => value == null || (
       Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 100

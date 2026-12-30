@@ -1,5 +1,5 @@
 import { query } from '../../db/pool'
-import { listApartments } from '../apartment.repository'
+import { createApartmentRecord, listApartments } from '../apartment.repository'
 
 jest.mock('../../db/pool', () => ({ query: jest.fn() }))
 
@@ -31,5 +31,16 @@ describe('listApartments repository', () => {
     expect(listSql).toContain('ORDER BY a.price ASC')
     expect(listSql).toContain('LIMIT $7 OFFSET $8')
     expect(listParams).toEqual(['%Beach%', 500, 1500, 2, true, 'luxury', 5, 5])
+  })
+})
+
+describe('createApartmentRecord repository', () => {
+  it('stores the deposit separately from the nightly price', async () => {
+    ;(query as jest.Mock).mockReset().mockResolvedValueOnce({ rows: [{ id: 'apartment-1' }] })
+    await createApartmentRecord({
+      ownerId: 'owner-1', name: 'Loft', description: '', price: 35, warrantyDeposit: 400,
+      address: '{}', rooms: 1, petFriendly: false,
+    })
+    expect((query as jest.Mock).mock.calls[0][1]).toEqual(['owner-1', 'Loft', '', 35, 400, '{}', 1, false])
   })
 })

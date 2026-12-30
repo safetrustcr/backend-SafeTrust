@@ -198,7 +198,7 @@ describe('route security', () => {
         'POST /api/apartments': {
           name: 'Test apartment',
           location: 'Test city',
-          pricePerMonth: 1000,
+          pricePerNight: 1000,
         },
         'PATCH /api/bid-requests/bid-id': { status: 'APPROVED' },
         'POST /api/bid-requests': {

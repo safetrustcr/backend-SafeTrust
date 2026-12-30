@@ -32,4 +32,4 @@ And header Authorization = 'Bearer ' + validToken
 And header x-test-uid = 'test-user'
 When method get
 Then status 200
-And match response.apartment == { id: '#string', name: '#? _ != null', address: '#present', price_per_month: '#present', bedrooms: '#present', bathrooms: '#present', pet_friendly: '#present', description: '#present', is_promoted: '#present', owner: { name: '#present', email: '#present', walletAddress: '#present' } }
+And match response.apartment == { id: '#string', name: '#? _ != null', address: '#present', price: '#present', bedrooms: '#present', bathrooms: '#present', pet_friendly: '#present', description: '#present', is_promoted: '#present', owner: { name: '#present', email: '#present', walletAddress: '#present' } }

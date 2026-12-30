@@ -23,7 +23,7 @@ SELECT
     '550e8400-e29b-41d4-a716-446655440001'::uuid,
     u.id,
     'PENDING',
-    1150.00,
+    38.00,
     NOW() + INTERVAL '1 month'
 FROM safetrust.users u WHERE u.firebase_uid = 'demo-tenant-uid-001'
 ON CONFLICT (id) DO NOTHING;
@@ -42,7 +42,7 @@ SELECT
     '550e8400-e29b-41d4-a716-446655440002'::uuid,
     u.id,
     'CANCELLED',
-    900.00,
+    30.00,
     NOW() + INTERVAL '2 months'
 FROM safetrust.users u WHERE u.firebase_uid = 'demo-tenant-uid-001'
 ON CONFLICT (id) DO NOTHING;

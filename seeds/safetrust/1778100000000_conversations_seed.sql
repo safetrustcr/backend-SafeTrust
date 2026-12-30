@@ -67,7 +67,7 @@ INSERT INTO safetrust.messages (
   (
     '00000000-0000-4000-8000-000000000001'::uuid,
     'demo-owner-uid-002',
-    'Hola! Sí, está disponible desde el 1 de agosto. El depósito es de $2,400 USDC via SafeTrust escrow.',
+    'Hola! Sí, está disponible desde el 1 de agosto. El depósito es de $80 USDC via SafeTrust escrow.',
     false,
     NOW() - INTERVAL '1 hour',
     'safetrust'
@@ -124,7 +124,7 @@ INSERT INTO safetrust.messages (
   (
     '00000000-0000-4000-8000-000000000002'::uuid,
     'demo-tenant-uid-001',
-    'SafeTrust: Your deposit of $950 USDC has been received and locked in escrow on the Stellar network. Your booking is confirmed.',
+    'SafeTrust: Your deposit of $64 USDC has been received and locked in escrow on the Stellar network. Your booking is confirmed.',
     true,
     'escrow_funded',
     NOW() - INTERVAL '2 days',
