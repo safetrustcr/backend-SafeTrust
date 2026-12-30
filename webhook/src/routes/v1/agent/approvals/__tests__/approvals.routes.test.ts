@@ -297,6 +297,7 @@ jest.mock('../../../../../db/pool', () => ({
 
 import approvalsRouter from '../index'
 import { errorHandler } from '../../../../../middleware/error-handler'
+import { signInUid } from '../../../../../lib/stellar-wallet'
 import { claimApprovalForSubmit } from '../../../../../services/agent-approval.service'
 
 const TENANT = 'safetrust'
@@ -446,6 +447,15 @@ describe('/api/v1/agent/approvals (issue #943)', () => {
       expect(second.status).toBe(200)
       expect(second.body.id).toBe(first.body.id)
       expect(db.state.approvals).toHaveLength(1)
+    })
+
+    it('refuses an agent on its own account, where nobody could answer', async () => {
+      const wallet = 'GOWNWALLET'
+      const res = await createRequest({ uid: signInUid('agent', wallet), actor: 'agent', agentWallet: wallet })
+
+      expect(res.status).toBe(409)
+      expect(res.body.code).toBe('approval_not_required')
+      expect(db.state.approvals).toHaveLength(0)
     })
 
     it('refuses a user session: only an agent asks', async () => {

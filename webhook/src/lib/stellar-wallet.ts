@@ -70,3 +70,11 @@ const SIGN_IN_UID_PREFIXES = {
 export function signInUid(kind: keyof typeof SIGN_IN_UID_PREFIXES, address: string): string {
   return SIGN_IN_UID_PREFIXES[kind] + createHash('sha256').update(address).digest('hex')
 }
+
+/**
+ * Whether this is the agent's own account, opened by signing in with `wallet`,
+ * as opposed to an agent acting on a person's account.
+ */
+export function isAgentOwnAccount(uid: string, wallet: string | null | undefined): boolean {
+  return Boolean(wallet) && uid === signInUid('agent', wallet!)
+}

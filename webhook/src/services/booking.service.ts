@@ -17,6 +17,7 @@ import {
   releaseApprovalClaim,
   shouldReleaseApprovalClaim,
 } from './agent-approval.service'
+import { isAgentOwnAccount } from '../lib/stellar-wallet'
 import { logger } from '../middleware/logger'
 
 const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/
@@ -1203,10 +1204,11 @@ export async function submitAgentBooking(
   // 2. An agent session may not move the guest's money on its own (issue #943).
   //    The claim is one conditional UPDATE, so an approval is used at most once
   //    and a lapsed one never works. A user session pays its own deposit and
-  //    needs no approval.
+  //    needs no approval, and neither does an agent on its own account: the
+  //    guest is the agent itself, so nobody else's money moves.
   let claimedApprovalId: string | undefined
   let approvedAmount: string | undefined
-  if (params.actor === 'agent') {
+  if (params.actor === 'agent' && !isAgentOwnAccount(userId, params.agentWallet)) {
     const claim = await claimApprovalForSubmit({ reservationId, tenantId })
     claimedApprovalId = claim.approvalId
     approvedAmount = claim.amount

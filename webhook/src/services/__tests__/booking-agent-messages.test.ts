@@ -45,6 +45,9 @@ const APT_ID = '11111111-1111-4111-8111-111111111111'
 const GUEST_ID = 'guest-1'
 const WALLET = 'GD5JPEHGGTDTK2N7OMDDCOW3DPO5KSFWACYWNYZNNOXD2UC7LQ4DHXMM'
 
+/** Parameters of the last reservation insert. */
+let insertedReservation: unknown[] = []
+
 function mockDirectBookingQueries() {
   mockDbQuery.mockReset()
   // assertBookingEligible: apartment, overlapping hold, overlapping reservation
@@ -60,12 +63,15 @@ function mockDirectBookingQueries() {
   mockWithTransaction.mockReset()
   mockWithTransaction.mockImplementationOnce(async (cb: (client: unknown) => Promise<unknown>) => {
     const client = {
-      query: jest.fn(async (sql: string) => {
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
         const lower = String(sql).toLowerCase()
         if (lower.includes('from safetrust.booking_holds')) return { rows: [] }
         if (lower.includes('select is_available')) return { rows: [{ is_available: true }] }
         if (lower.includes('from safetrust.reservations')) return { rows: [] }
-        if (lower.includes('insert into safetrust.reservations')) return { rows: [{ id: 'res-1' }] }
+        if (lower.includes('insert into safetrust.reservations')) {
+          insertedReservation = params
+          return { rows: [{ id: 'res-1' }] }
+        }
         return { rows: [], rowCount: 1 }
       }),
     }
@@ -109,6 +115,14 @@ describe('agent booking event messages', () => {
       agentWallet: createdVia === 'agent' ? WALLET : null,
     })
   }
+
+  it.each([
+    ['agent', 'agent', WALLET],
+    ['web', 'web', null],
+  ] as const)('stores who made a direct %s booking', async (createdVia, origin, wallet) => {
+    await book(createdVia)
+    expect(insertedReservation.slice(-2)).toEqual([origin, wallet])
+  })
 
   it('posts one booking message for an agent booking', async () => {
     const result = await book('agent')

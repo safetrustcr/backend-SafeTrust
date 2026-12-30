@@ -101,7 +101,12 @@ export async function verifyWalletSessionHandler(req: Request, res: Response): P
     case 'signed-in': {
       // Loaded on first use, as in services/claims.ts.
       const { getAuth } = await import('firebase-admin/auth')
-      const customToken = await getAuth().createCustomToken(result.uid)
+      const customToken = await getAuth().createCustomToken(result.uid, {
+        // Firebase copies these into every ID token of this session, including
+        // renewed ones; auth.middleware reads them (issue #942).
+        actor: 'agent',
+        wallet: result.address,
+      })
       logger.info('auth.wallet_session.signed_in', { uid: result.uid })
       return res.status(200).set('Cache-Control', 'no-store').json({
         customToken,

@@ -20,7 +20,7 @@ const mockGetApp = jest.fn()
 
 jest.mock('firebase-admin/app', () => ({ getApp: () => mockGetApp() }))
 jest.mock('firebase-admin/auth', () => ({
-  getAuth: () => ({ createCustomToken: (uid: string) => mockCreateCustomToken(uid) }),
+  getAuth: () => ({ createCustomToken: (...args: unknown[]) => mockCreateCustomToken(...args) }),
 }))
 jest.mock('../../../db/pool', () => ({
   withTransaction: (fn: (client: unknown) => unknown) => fn({}),
@@ -139,7 +139,7 @@ describe('wallet sign-in', () => {
       uid,
       wallet_address: wallet.publicKey(),
     })
-    expect(mockCreateCustomToken).toHaveBeenCalledWith(uid)
+    expect(mockCreateCustomToken).toHaveBeenCalledWith(uid, { actor: 'agent', wallet: wallet.publicKey() })
     expect(mockDb.users.get(uid)).toEqual(['guest'])
     expect(mockDb.wallets.get(wallet.publicKey())).toBe(uid)
   })
