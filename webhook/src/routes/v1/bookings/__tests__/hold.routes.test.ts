@@ -85,11 +85,11 @@ function receiptOf(res: request.Response) {
   )
 }
 
-function app(uid: string | null, actor?: 'user' | 'agent') {
+function app(uid: string | null, actor?: 'user' | 'agent', agentWallet?: string) {
   const a = express()
   a.use(express.json())
   a.use((req, _res, next) => {
-    if (uid) (req as any).context = { uid, tenantId: 'safetrust', roles: [], actor }
+    if (uid) (req as any).context = { uid, tenantId: 'safetrust', roles: [], actor, agentWallet }
     next()
   })
   a.use('/api/v1/bookings', bookingsRouter)
@@ -164,6 +164,23 @@ describe('v1 booking holds routes', () => {
     )
     expect(mockQuery.mock.calls[0][0]).toContain("status = 'active'")
     expect(mockPostAgentHoldPlacedMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['user', undefined, { createdVia: 'web', agentWallet: null }],
+    ['agent', 'GAGENT', { createdVia: 'agent', agentWallet: 'GAGENT' }],
+  ] as const)('records a hold made by a %s session, ignoring the body', async (actor, wallet, expected) => {
+    mockCreate.mockResolvedValue({ id: 'h1', expires_at: LIVE_EXPIRY, quote_deposit: '45', asset_code: 'USDC', price_total: '150.00' })
+    mockSettleBookingFee.mockResolvedValue({ idempotencyKey: 'k', transactionHash: 'tx', reused: false })
+    mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+
+    const res = await request(app('u1', actor, wallet))
+      .post('/api/v1/bookings/hold')
+      .set('payment-signature', 'abc')
+      .send({ ...body, created_via: actor === 'user' ? 'agent' : 'web', agent_wallet: 'GFORGED' })
+
+    expect(res.status).toBe(201)
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining(expected))
   })
 
   it('posts one hold message for an agent-created hold', async () => {

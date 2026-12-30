@@ -58,6 +58,8 @@ const mockDb = {
   users: new Set<string>(),
   /** Roles granted by wallet sign-in, by Firebase UID. */
   roles: new Map<string, string[]>(),
+  /** Claims Firebase would put in the ID tokens of a custom-token session. */
+  claims: new Map<string, Row>(),
   /** Hold activations to fail before one succeeds (a lost DB write). */
   failActivations: 0,
   unhandled: [] as string[],
@@ -120,6 +122,9 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
   if (sql.startsWith('delete from safetrust.wallet_session_challenges where challenge_id')) {
     return count(mockDb.sessionChallenges.delete(params[0]) ? 1 : 0);
   }
+  if (sql.includes('from safetrust.agent_spending_limits')) return rows([]);
+  // Message to the host about an agent action: no listing, so none is posted.
+  if (sql.startsWith('select name, owner_id from safetrust.apartments')) return rows([]);
   if (sql.includes('from safetrust.agent_wallet_links')) return rows([{ claimed: false }]);
   if (sql.startsWith('select id from safetrust.users where id = $1 or firebase_uid = $1')) {
     return rows(mockDb.users.has(params[0]) ? [{ id: params[0] }] : []);
@@ -207,6 +212,8 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
       quote_deposit: params[7],
       asset_code: 'USDC',
       payer_address: params[8],
+      created_via: params[10],
+      agent_wallet: params[11],
       expires_at: new Date(Date.now() + Number(params[9])),
     };
     mockDb.holds.set(hold.id, hold);
@@ -272,6 +279,8 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
       asset_code: params[6],
       status: 'escrow_created',
       tenant_id: params[7],
+      created_via: params[8],
+      agent_wallet: params[9],
       escrow_id: null as string | null,
     };
     mockDb.reservations.set(res.id, res);
@@ -392,9 +401,12 @@ jest.mock(
       verifyIdToken: async (token: string) => {
         const match = /^(\w+)-token$/.exec(token);
         if (!match) throw new Error('invalid token');
-        return { uid: match[1], email: `${match[1]}@example.com` };
+        return { ...mockDb.claims.get(match[1]), uid: match[1], email: `${match[1]}@example.com` };
       },
-      createCustomToken: async (uid: string) => `custom:${uid}`,
+      createCustomToken: async (uid: string, claims: Row) => {
+        mockDb.claims.set(uid, claims);
+        return `custom:${uid}`;
+      },
     }),
   })
 );
@@ -424,7 +436,8 @@ const settledByFacilitator = async () => ({
   error: null,
 });
 
-function makeAgent(uid: string, keypair = Keypair.random()) {
+/** `uid: null` signs in with the wallet instead of using a test token. */
+function makeAgent(uid: string | null, keypair = Keypair.random()) {
   const ledger = new SpendingLedger({
     maxFeePerCallUsdc: 0.1,
     feeBudgetUsdc: 0.5,
@@ -440,7 +453,7 @@ function makeAgent(uid: string, keypair = Keypair.random()) {
     baseUrl,
     ledger,
     secretKey: keypair.secret(),
-    sessionToken: `${uid}-token`,
+    sessionToken: uid === null ? '' : `${uid}-token`,
     baseFetch,
     paymentFetch: createPaymentFetch({
       baseFetch,
@@ -514,6 +527,7 @@ beforeEach(() => {
   mockDb.sessionChallenges.clear();
   mockDb.users.clear();
   mockDb.roles.clear();
+  mockDb.claims.clear();
   mockDb.unhandled.length = 0;
   mockDb.failActivations = 0;
   mockDb.wallets.set(OWNER_ID, OWNER_WALLET);
@@ -933,5 +947,35 @@ describe('sign-in with only a wallet (issue #923)', () => {
     expect([...mockDb.roles.values()]).toEqual([['guest']]);
     expect([...mockDb.wallets.values()]).toContain(keypair.publicKey());
     expect(mockDb.unhandled).toEqual([]);
+  });
+
+  it('records its hold and booking as made by the agent, and funds the deposit itself (#942)', async () => {
+    seedApartments();
+    const { api, keypair } = makeAgent(null);
+    const stay = { propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 };
+    const origin = { created_via: 'agent', agent_wallet: keypair.publicKey() };
+
+    const hold = await api.holdDates(stay);
+    expect(mockDb.holds.get(hold.holdId)).toMatchObject(origin);
+
+    const booking = await api.createBooking({ ...stay, holdId: hold.holdId });
+    expect(mockDb.reservations.get(booking.bookingId)).toMatchObject(origin);
+
+    mockStellarSubmission.mockResolvedValue({ success: true, stage: 'confirmed', txHash: 'tx-1' });
+    await api.submitSignedDeposit({
+      bookingId: booking.bookingId,
+      contractId: booking.contractId,
+      signedXdr: 'signed',
+      txHash: 'tx-1',
+      amountUsdc: booking.depositUsdc,
+    });
+    expect(mockStellarSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a Firebase user session as web', async () => {
+    seedApartments();
+    const { api } = makeAgent('alice');
+    const hold = await api.holdDates({ propertyId: VILLA_ID, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2 });
+    expect(mockDb.holds.get(hold.holdId)).toMatchObject({ created_via: 'web', agent_wallet: null });
   });
 });

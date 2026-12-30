@@ -1,7 +1,8 @@
 import { NextFunction, Response } from 'express'
 import { AuthenticatedRequest } from '../../../../middleware/auth.middleware'
+import { isAgentOwnAccount } from '../../../../lib/stellar-wallet'
 import { createApprovalRequest } from '../../../../services/agent-approval.service'
-import { AuthError, ForbiddenError } from '../../../../utils/errors'
+import { AuthError, ConflictError, ForbiddenError } from '../../../../utils/errors'
 import { createAgentApprovalSchema } from '../../../../validation'
 
 /**
@@ -22,6 +23,14 @@ export async function createApprovalHandler(
     if (ctx.actor !== 'agent') {
       throw new ForbiddenError('Only an agent session can request a deposit approval', {
         code: 'agent_session_required',
+      })
+    }
+
+    // Nobody could answer it: an agent may not decide, and its own account has
+    // no other user. /submit does not ask for one there.
+    if (isAgentOwnAccount(ctx.uid, ctx.agentWallet)) {
+      throw new ConflictError('An agent paying from its own account needs no approval; submit the deposit', {
+        code: 'approval_not_required',
       })
     }
 

@@ -1,6 +1,7 @@
 import { authMiddleware, resolveSessionTenantId } from '../auth.middleware'
 import { getAuth } from 'firebase-admin/auth'
 import db from '../../db/pool'
+import { signInUid } from '../../lib/stellar-wallet'
 
 // Mock firebase-admin/auth
 jest.mock('firebase-admin/auth', () => ({
@@ -107,6 +108,7 @@ describe('authMiddleware', () => {
         wallet: 'GAGENTWALLET',
       }),
     })
+    ;(db.query as jest.Mock).mockResolvedValue({ rows: [{ id: 'active-link' }] })
 
     await authMiddleware(req, res, next)
 
@@ -115,6 +117,36 @@ describe('authMiddleware', () => {
       actor: 'agent',
       agentWallet: 'GAGENTWALLET',
     })
+    expect(next).toHaveBeenCalled()
+  })
+
+  it('refuses an agent on another account without an active link', async () => {
+    req.headers['authorization'] = 'Bearer agent-token'
+    ;(getAuth as jest.Mock).mockReturnValue({
+      // The agent account of a different wallet is still another account.
+      verifyIdToken: jest.fn().mockResolvedValue({
+        uid: signInUid('agent', 'GOTHERWALLET'),
+        actor: 'agent',
+        wallet: 'GAGENTWALLET',
+      }),
+    })
+
+    await authMiddleware(req, res, next)
+
+    expect(res.status).toHaveBeenCalledWith(401)
+    expect(next).not.toHaveBeenCalled()
+  })
+
+  it('accepts a wallet sign-in session on its own account without a link', async () => {
+    req.headers['authorization'] = 'Bearer agent-token'
+    const uid = signInUid('agent', 'GAGENTWALLET')
+    ;(getAuth as jest.Mock).mockReturnValue({
+      verifyIdToken: jest.fn().mockResolvedValue({ uid, actor: 'agent', wallet: 'GAGENTWALLET' }),
+    })
+
+    await authMiddleware(req, res, next)
+
+    expect(req.context).toMatchObject({ uid, actor: 'agent', agentWallet: 'GAGENTWALLET' })
     expect(next).toHaveBeenCalled()
   })
 

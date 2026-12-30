@@ -19,18 +19,21 @@ jest.mock('../../../../services/confirmation.service', () => ({
 }))
 
 import bookingsRouter from '../index'
+import { signInUid } from '../../../../lib/stellar-wallet'
 import { errorHandler } from '../../../../middleware/error-handler'
+import * as approvals from '../../../../services/agent-approval.service'
+import { ForbiddenError } from '../../../../utils/errors'
 
 const RES_ID = '33333333-3333-4333-8333-333333333333'
 const CONTRACT_ID = 'CAATN5DTEST000000000000000000000000000000000000000000001'
 const SIGNED_XDR = 'AAAA_SIGNED_XDR_SUBMISSION_TEST_999'
 
-function app(uid: string | null) {
+function app(uid: string | null, session: Record<string, unknown> = {}) {
   const a = express()
   a.use(express.json())
   a.use((req, res, next) => {
     if (uid) {
-      ;(req as any).context = { uid, tenantId: 'safetrust', roles: [] }
+      ;(req as any).context = { uid, tenantId: 'safetrust', roles: [], ...session }
       next()
     } else {
       res.status(401).json({ error: 'Unauthorized', message: 'Missing or malformed Authorization header' })
@@ -144,6 +147,39 @@ describe('v1 submit booking route (POST /api/v1/bookings/:id/submit) - Issue #77
       call[0].toLowerCase().includes('funded')
     )
     expect(updateResQuery).toBeUndefined()
+  })
+
+  describe('guest approval for agent sessions (#942, #943)', () => {
+    const wallet = 'GAGENTWALLET'
+    const submitAs = (uid: string) => {
+      mockQuery.mockResolvedValueOnce({
+        rows: [{ id: RES_ID, guest_id: uid, status: 'escrow_created', contract_id: CONTRACT_ID }],
+      })
+      return request(app(uid, { actor: 'agent', agentWallet: wallet }))
+        .post(`/api/v1/bookings/${RES_ID}/submit`)
+        .send({ signed_xdr: SIGNED_XDR })
+    }
+    let claim: jest.SpyInstance
+
+    beforeEach(() => {
+      claim = jest.spyOn(approvals, 'claimApprovalForSubmit')
+        .mockRejectedValue(new ForbiddenError('approval needed', { code: 'approval_required' }))
+    })
+    afterEach(() => claim.mockRestore())
+
+    it("requires one when the agent acts on a person's account", async () => {
+      const res = await submitAs('guest-alice')
+      expect(res.status).toBe(403)
+      expect(res.body.code).toBe('approval_required')
+      expect(mockProcessHelperSubmission).not.toHaveBeenCalled()
+    })
+
+    it('needs none when the agent pays from its own account', async () => {
+      mockProcessHelperSubmission.mockResolvedValueOnce({ success: true, stage: 'confirmed', txHash: 'tx' })
+      const res = await submitAs(signInUid('agent', wallet))
+      expect(res.status).toBe(200)
+      expect(claim).not.toHaveBeenCalled()
+    })
   })
 
   it('returns 400 with error details when confirmation service fails submission', async () => {

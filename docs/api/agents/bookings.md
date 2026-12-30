@@ -307,7 +307,7 @@ Settlements recorded before migration `1796600000000_x402_settlement_owner` have
 
 Holds and reservations record the authenticated origin in the database:
 
-- `created_via` is `agent` for a verified agent session and `web` for a regular user session.
+- `created_via` is `agent` for a verified agent session, including one opened by [wallet sign-in](../../architecture/wallets-api.md#4-wallet-sign-in-for-agents), and `web` for a regular user session. Rows created before this field existed are `web`.
 - `agent_wallet` stores the wallet from the verified agent session token. It is `NULL` for web sessions.
 - These values are derived exclusively from verified authentication context. Client-supplied `created_via` or `agent_wallet` body fields are ignored.
 - When an active hold is converted, its origin metadata is copied to the reservation so the original creator remains auditable.
