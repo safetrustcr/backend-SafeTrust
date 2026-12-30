@@ -25,7 +25,7 @@ The same discovery metadata is declared on `POST /api/escrows/initialize`. Hold 
 
 See [x402 Bazaar discovery](../../stellar/x402-protocol.md#bazaar-discovery-metadata) for the full metadata list and how to check whether the facilitator accepted a listing.
 
-`/api/auth/wallet-challenge` currently verifies and registers a wallet for an already Firebase-authenticated user; it does not issue a wallet-only session. Wallet-only authentication is not supported by this API.
+An agent can get a session with nothing but its Stellar wallet: it signs the challenge from `POST /api/auth/wallet-session/challenge`, sends the signature to `POST /api/auth/wallet-session/verify`, and exchanges the returned custom token for a Firebase ID token. See [Wallet sign-in](../../architecture/wallets-api.md#4-wallet-sign-in-for-agents). This is separate from `/api/auth/wallet/challenge` and `/api/auth/wallet/verify`, which link a wallet to an account that is already signed in.
 
 ## Availability and quote
 
