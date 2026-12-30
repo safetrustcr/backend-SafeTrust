@@ -39,6 +39,7 @@ jest.mock('../../middleware/rate-limit', () => {
     authIpRateLimit: passThrough,
     authRateLimit: passThrough,
     publicRateLimit: passThrough,
+    walletSessionRateLimit: passThrough,
   }
 })
 
@@ -342,6 +343,7 @@ describe('public and internal route boundary', () => {
       'v1PropertiesRoute',
       'v1AgentServicesRoute',
       'publicRateLimit',
+      'walletSessionRoutes',
     ])
     expect(routesIndex.indexOf('router.use(confirmTransactionRoute)')).toBeGreaterThan(authBoundary)
 
@@ -411,6 +413,8 @@ describe('public and internal route boundary', () => {
 
   it('requires role middleware on every write route except the public allowlist', () => {
     const publicWrites = new Set([
+      'auth/wallet-session.ts:/challenge',
+      'auth/wallet-session.ts:/verify',
       'escrows/initialize.route.ts:/api/escrows/initialize',
       'reconciliation/index.ts:/sync-escrows',
       'reconciliation/index.ts:/prune-retention',

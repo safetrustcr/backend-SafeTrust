@@ -99,7 +99,6 @@ The agent uses the local `@safetrust/mpp` package, so build that first on a fres
 cd agent
 npm ci --legacy-peer-deps
 SAFETRUST_API_URL=https://your-webhook.example \
-SAFETRUST_API_TOKEN=<firebase-id-token> \
 SCENARIO_APPROVE=yes \
 npm run scenario:testnet
 ```
@@ -117,7 +116,7 @@ Repository configuration:
 | `TESTNET_AGENT_SECRET_KEY` | secret | the agent wallet's secret key |
 | `TESTNET_PLATFORM_WALLET` | variable | the platform public key |
 | `TESTNET_SAFETRUST_API_URL` | variable | the webhook under test |
-| `TESTNET_SAFETRUST_API_TOKEN` | secret | Firebase ID token of the account the agent books for; it expires after an hour, so refresh it before a run |
+| `TESTNET_SAFETRUST_API_TOKEN` | secret | optional: Firebase ID token of an existing account to book for. Leave it unset and the agent signs in with its wallet |
 
 The job masks the secret key and passes it only through the environment. The runner's redactor is a second safeguard. Without the secret and the URL, the job skips with a notice instead of failing.
 
@@ -125,7 +124,7 @@ The job masks the secret key and passes it only through the environment. The run
 
 | Step | Waiting on |
 |---|---|
-| Wallet-session search in La Fortuna | #922, #923 |
+| Wallet-session search in La Fortuna | #922 |
 | `verify_property_details`, `check_booking_conditions` (paid checks) | #926 |
 | `hold_dates` priced at 0.010 with an x402 receipt | #918, #919, #920, #922, #924 |
 | `create_booking` at 0.100, then escrow funding | #918, #920, #922, #924 |

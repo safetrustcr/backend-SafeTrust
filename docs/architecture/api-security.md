@@ -25,8 +25,11 @@ Reads under `/api` require authentication. Resource ownership is separately
 checked for bid status changes, reservations, wallet operations, and user-owned
 records.
 
-`GET /health/live`, `GET /health/ready`, `POST /api/escrows/initialize`, and
-`POST /reconciliation/sync-escrows` are the public route exceptions. Escrow
+`GET /health/live`, `GET /health/ready`, `POST /api/escrows/initialize`,
+`POST /api/auth/wallet-session/challenge`, `POST /api/auth/wallet-session/verify`,
+and `POST /reconciliation/sync-escrows` are the public route exceptions. The
+wallet-session routes create a guest session from a wallet signature (see
+[Wallet sign-in](wallets-api.md#4-wallet-sign-in-for-agents)). Escrow
 initialization requires x402 payment; reconciliation uses its Hasura event
 secret when configured and must have `HASURA_EVENT_SECRET` set in production.
 
@@ -60,6 +63,8 @@ after it succeeds. Public routes use the source IP. A 429 response includes
 | `AUTH_RATE_LIMIT_WINDOW_MS` | `900000` | Auth endpoint window |
 | `AUTH_RATE_LIMIT_MAX` | `10` | Requests per authenticated user per auth window |
 | `AUTH_IP_RATE_LIMIT_MAX` | `300` | Requests per IP before authentication |
+| `WALLET_SESSION_RATE_LIMIT_WINDOW_MS` | `900000` | Wallet sign-in window |
+| `WALLET_SESSION_RATE_LIMIT_MAX` | `10` | Wallet sign-in requests per IP per window |
 | `PUBLIC_RATE_LIMIT_WINDOW_MS` | `900000` | Public business-route window |
 | `PUBLIC_RATE_LIMIT_MAX` | `60` | Requests per IP per public window |
 | `HEALTH_RATE_LIMIT_WINDOW_MS` | `900000` | Health endpoint window |

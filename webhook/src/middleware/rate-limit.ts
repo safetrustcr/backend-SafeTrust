@@ -79,6 +79,14 @@ export const publicRateLimit = createLimiter(
   60
 )
 
+// Wallet sign-in is public and each challenge writes a row and calls Horizon,
+// so it is far stricter than publicRateLimit. One sign-in takes two requests.
+export const walletSessionRateLimit = createLimiter(
+  'WALLET_SESSION_RATE_LIMIT_WINDOW_MS',
+  'WALLET_SESSION_RATE_LIMIT_MAX',
+  10
+)
+
 export const claimsWebhookRateLimit = createLimiter(
   'WEBHOOK_RATE_LIMIT_WINDOW_MS',
   'WEBHOOK_RATE_LIMIT_MAX',

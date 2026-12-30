@@ -153,12 +153,27 @@ export interface LoadEffectiveSpendingConfigOptions {
   baseUrl?: string;
   /** Firebase ID token for SafeTrust /api routes (default: SAFETRUST_API_TOKEN). */
   sessionToken?: string;
+  /** Session to use when there is no token, so the wallet signs in instead. */
+  walletSession?: { getToken(): Promise<string> };
   /** Optional custom fetch (for testing or a mock transport). */
   fetch?: typeof globalThis.fetch;
   /** Environment to read the base config and fallbacks from (default: process.env). */
   env?: NodeJS.ProcessEnv;
   /** Optional logger override (default: stderr). */
   logger?: SpendingLimitLogger;
+}
+
+/**
+ * Stop waiting for `work` when `signal` aborts. The work itself goes on, so a
+ * slow sign-in still completes for the other users of the shared session.
+ */
+function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  const aborted = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('SafeTrust sign-in timed out')), {
+      once: true,
+    });
+  });
+  return Promise.race([work, aborted]);
 }
 
 async function fetchAgentSpendingLimits(
@@ -171,20 +186,23 @@ async function fetchAgentSpendingLimits(
   const baseUrl = (
     options.baseUrl ?? env.SAFETRUST_API_URL ?? DEFAULT_SAFETRUST_API_URL
   ).replace(/\/+$/, '');
-  const token = (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim();
-  if (!token) {
-    throw new Error('SAFETRUST_API_TOKEN is required to read agent spending limits');
-  }
-
   const doFetch = options.fetch ?? globalThis.fetch;
-  // One deadline covers both the request and reading the response body, so a
-  // server that sends headers and then stalls cannot hang agent startup.
+  // One deadline covers signing in, the request and reading the response body,
+  // so a server that stalls at any point cannot hang agent startup.
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
     SPENDING_LIMITS_REQUEST_TIMEOUT_MS
   );
   try {
+    const token =
+      (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim() ||
+      (options.walletSession &&
+        (await beforeAbort(options.walletSession.getToken(), controller.signal)));
+    if (!token) {
+      throw new Error('A SafeTrust session is required to read agent spending limits');
+    }
+
     const response = await doFetch(`${baseUrl}/api/v1/agent/limits`, {
       method: 'GET',
       headers: {

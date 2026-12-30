@@ -97,9 +97,13 @@ describe('SafeTrustApiClient contract with the webhook', () => {
     expect(urls[0].startsWith('http://localhost:3000/api/v1/properties/search?')).toBe(true);
   });
 
-  it('requires a session token instead of inventing one', async () => {
+  it('signs in with the wallet when there is no token, and never invents one', async () => {
     delete process.env.SAFETRUST_API_TOKEN;
-    const baseFetch = jest.fn(async () => jsonResponse(searchBody([])));
+    const urls: string[] = [];
+    const baseFetch = jest.fn(async (input: Parameters<typeof globalThis.fetch>[0]) => {
+      urls.push(urlOf(input));
+      return new Response(JSON.stringify({ code: 'wallet_belongs_to_account' }), { status: 409 });
+    });
     const api = new SafeTrustApiClient({
       baseUrl: BASE_URL,
       ledger: makeLedger(),
@@ -109,8 +113,22 @@ describe('SafeTrustApiClient contract with the webhook', () => {
 
     await expect(
       api.searchProperties({ checkIn: '2026-12-15', checkOut: '2026-12-18', guests: 2 })
-    ).rejects.toThrow('SAFETRUST_API_TOKEN is required');
-    expect(baseFetch).not.toHaveBeenCalled();
+    ).rejects.toThrow('wallet_belongs_to_account');
+    expect(urls).toEqual([`${BASE_URL}/api/auth/wallet-session/challenge`]);
+  });
+
+  it('reports a deposit as not submitted when signing in fails first', async () => {
+    delete process.env.SAFETRUST_API_TOKEN;
+    const api = new SafeTrustApiClient({
+      baseUrl: BASE_URL,
+      ledger: makeLedger(),
+      secretKey: Keypair.random().secret(),
+      baseFetch: async () => { throw new TypeError('fetch failed'); },
+    });
+
+    await expect(
+      api.submitSignedDeposit({ bookingId: 'b1', contractId: 'c1', signedXdr: 'x', txHash: 't', amountUsdc: 1 })
+    ).rejects.toMatchObject({ name: 'DepositSubmissionError', definitive: true });
   });
 
   it('sends only the search filters the backend supports, with its parameter names', async () => {

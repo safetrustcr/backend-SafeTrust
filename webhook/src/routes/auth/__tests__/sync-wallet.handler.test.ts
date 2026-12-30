@@ -107,6 +107,30 @@ describe('syncWalletHandler', () => {
     expect(query).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['ETH', VALID_STELLAR],
+    ['BSC', VALID_STELLAR],
+    ['ETH', 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'],
+  ])('refuses a Stellar address labelled %s', async (chain_type, wallet_address) => {
+    const res = makeResponse()
+
+    await runHandler(syncWalletHandler, makeRequest({ wallet_address, chain_type }), res)
+
+    expect(res.status).toHaveBeenCalledWith(400)
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'WALLET_CHALLENGE_REQUIRED' }))
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it('still registers an Ethereum address', async () => {
+    ;(query as jest.Mock).mockResolvedValueOnce({ wallet_address: VALID_ETH })
+    const res = makeResponse()
+
+    await runHandler(syncWalletHandler, makeRequest({ wallet_address: VALID_ETH, chain_type: 'ETH' }), res)
+
+    expect(res.status).toHaveBeenCalledWith(200)
+    expect(query).toHaveBeenCalledWith({ uid: 'user-1', address: VALID_ETH, chainType: 'ETH', isPrimary: false })
+  })
+
   it('returns 500 when the database upsert fails', async () => {
     ;(query as jest.Mock).mockRejectedValue(new Error('connection refused'))
 

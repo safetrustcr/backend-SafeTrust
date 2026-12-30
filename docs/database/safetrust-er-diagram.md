@@ -91,6 +91,11 @@ erDiagram
     text wallet_address
     timestamptz expires_at
   }
+  wallet_session_challenges {
+    uuid challenge_id PK
+    text wallet_address
+    timestamptz expires_at
+  }
   apartments {
     uuid id PK
     text owner_id FK

@@ -23,6 +23,7 @@ import {
   type FeeSettlementResolver,
   type PaymentProtocol,
 } from './payments';
+import type { WalletSession } from './wallet-session';
 
 export interface PendingDepositConfirmation {
   confirmationId: string;
@@ -50,6 +51,8 @@ export interface CreateBookingAgentServerOptions {
   ledger?: SpendingLedger;
   /** Firebase ID token for SafeTrust /api routes (default: SAFETRUST_API_TOKEN) */
   sessionToken?: string;
+  /** Wallet session used when there is no token (default: one for this wallet) */
+  walletSession?: WalletSession;
   /** Confirmation TTL in milliseconds for two-step prepare_deposit/confirm_deposit (default: 5 min) */
   confirmationTtlMs?: number;
   /**
@@ -163,6 +166,7 @@ export function createBookingAgentServer(
       secretKey,
       baseFetch: options.baseFetch,
       sessionToken: options.sessionToken,
+      walletSession: options.walletSession,
       queryFeeSettlement: options.queryFeeSettlement,
       paymentProtocol: options.paymentProtocol ?? ledger.getConfig().paymentProtocol,
     });

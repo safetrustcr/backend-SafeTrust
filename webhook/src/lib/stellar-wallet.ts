@@ -10,6 +10,7 @@
  * malformed input of any kind returns `false`.
  */
 
+import { createHash } from 'node:crypto'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 
 const SIGNATURE_HEX = /^[0-9a-fA-F]{128}$/
@@ -53,4 +54,19 @@ export function verifyStellarEd25519(
   } catch {
     return false
   }
+}
+
+const SIGN_IN_UID_PREFIXES = {
+  /** A person who signed in to the website with this wallet. */
+  human: 'stellar_',
+  /** An agent that signed in with only this wallet (issue #923). */
+  agent: 'agent_',
+} as const
+
+/**
+ * Firebase UID of the account a wallet signs in to. People and agents have
+ * separate prefixes, so an agent sign-in can never open a person's account.
+ */
+export function signInUid(kind: keyof typeof SIGN_IN_UID_PREFIXES, address: string): string {
+  return SIGN_IN_UID_PREFIXES[kind] + createHash('sha256').update(address).digest('hex')
 }
