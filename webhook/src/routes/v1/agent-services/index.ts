@@ -8,6 +8,7 @@ import {
   requireAgentPerCallLimit,
   requireX402Enabled,
 } from '../../../middleware/x402-payment.middleware'
+import { toX402Price, usdcPriceToBaseUnits } from '../../../lib/usdc-price'
 import { findPropertyExists } from '../../../repositories/property.repository'
 import { NotFoundError } from '../../../utils/errors'
 import {
@@ -50,7 +51,7 @@ function getAgentServicePaymentMiddleware(
         accepts: [
           {
             scheme: 'exact',
-            price: `$${price.toFixed(3)}`,
+            price: toX402Price(price),
             network: config.network,
             payTo: config.payTo,
           },
@@ -74,6 +75,9 @@ function x402AgentServiceGate(
   routeKey: string,
   description: string
 ): RequestHandler {
+  // Fail at startup, when routes are registered, instead of on a paid request.
+  usdcPriceToBaseUnits(price)
+
   return (req: Request, res: Response, next: NextFunction): void => {
     const injected = paymentMiddlewares.get(routeKey) ?? paymentMiddlewares.get('*')
     if (injected) {

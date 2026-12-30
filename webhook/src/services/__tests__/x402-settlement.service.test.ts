@@ -347,3 +347,20 @@ describe('x402 settlement service', () => {
     })
   })
 })
+
+describe('settlementIdempotencyKey', () => {
+  // Literal keys of payments settled before sub-cent support. If these change,
+  // a retry of a settled payment is no longer recognised as already paid.
+  it.each([
+    [0.01, '6acb9f0c6d360d81267471ea77b284c2c2b68b292629a1b11f6877f71401769b'],
+    [0.10, 'cbc65d6db67eec00bb2e49748763bcf0ce6c8b52b4d0733470b2631777437932'],
+  ])('keeps the existing key for %p USDC', (amount, key) => {
+    expect(settlementIdempotencyKey('x402-signed-proof', amount)).toBe(key)
+  })
+
+  it('gives every sub-cent amount its own key', () => {
+    const amounts = [0.0000001, 0.001, 0.005, 0.01, 0.10]
+    const keys = amounts.map((amount) => settlementIdempotencyKey(PROOF, amount))
+    expect(new Set(keys).size).toBe(amounts.length)
+  })
+})

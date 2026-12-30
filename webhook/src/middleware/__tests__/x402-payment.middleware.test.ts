@@ -474,4 +474,26 @@ describe('x402-payment.middleware', () => {
       expect(getAgentSpendingLimits).not.toHaveBeenCalled()
     })
   })
+
+  describe('price precision', () => {
+    afterEach(() => setX402ResourceServer(null))
+
+    it.each([
+      [0.0000001, '1'],
+      [0.001, '10000'],
+      [0.005, '50000'],
+      [0.01, '100000'],
+      [0.10, '1000000'],
+    ])('requests exactly %p USDC', async (price, amount) => {
+      setX402ResourceServer(
+        buildX402ResourceServer(createMockFacilitator('stellar:testnet'), 'stellar:testnet')
+      )
+      const [requirements] = await requirementsFor(price)
+      expect(requirements.amount).toBe(amount)
+    })
+
+    it.each([0, -0.01, 0.00000001, NaN])('refuses to register a route priced %p', (price) => {
+      expect(() => requireX402Payment(price)).toThrow(RangeError)
+    })
+  })
 })
