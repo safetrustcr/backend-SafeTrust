@@ -8,6 +8,7 @@ import {
   propertyAvailabilityRouteMetadata,
   propertySearchRouteMetadata,
 } from '../config/x402-discovery'
+import { toX402Price, usdcPriceToBaseUnits } from '../lib/usdc-price'
 import { invokeX402Middleware } from './x402-resource-context'
 
 const paymentMiddlewares = new Map<string, RequestHandler>()
@@ -59,7 +60,7 @@ function getPropertyPaymentMiddleware(
       [routeKey]: {
         accepts: [{
           scheme: 'exact',
-          price: `$${price.toFixed(3)}`,
+          price: toX402Price(price),
           network: config.network,
           payTo: config.payTo,
         }],
@@ -79,6 +80,9 @@ export function x402UnlessAuthenticated(
   price: number,
   routeKey = PROPERTY_SEARCH_ROUTE
 ): RequestHandler {
+  // Fail at startup, when routes are registered, instead of on a paid request.
+  usdcPriceToBaseUnits(price)
+
   return (req: Request, res: Response, next: NextFunction): void => {
     if (hasVerifiedSession(req)) {
       next()

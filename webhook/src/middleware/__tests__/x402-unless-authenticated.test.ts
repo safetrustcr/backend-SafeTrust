@@ -78,3 +78,9 @@ describe('x402UnlessAuthenticated', () => {
     expect(response.status).toBe(401)
   })
 })
+
+describe('x402UnlessAuthenticated price validation', () => {
+  it.each([0, -0.001, 0.00000001])('refuses to register a route priced %p', (price) => {
+    expect(() => x402UnlessAuthenticated(price)).toThrow(RangeError)
+  })
+})

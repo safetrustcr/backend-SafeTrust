@@ -71,6 +71,14 @@ SafeTrust enforces booking idempotency through
 even when the escrow already exists. Before signing another payment after a
 lost response, inspect the original transaction and query the escrow status.
 
+## Price precision
+
+Prices keep all 7 USDC decimals, so 0.005 USDC is charged as 0.005 USDC.
+`webhook/src/lib/usdc-price.ts` formats every x402 price. A price that is zero,
+negative or has more than 7 decimals stops the webhook at startup. The helper's
+output is also part of the settlement idempotency key, so its format must not
+change for amounts that have already been charged.
+
 ## Configuration
 
 | Variable | Default | Description |
