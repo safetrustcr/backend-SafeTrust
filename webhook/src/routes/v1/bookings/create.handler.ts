@@ -4,9 +4,11 @@ import { createAgentBooking } from '../../../services/booking.service'
 import {
   bindSettlementToReservation,
   findSettledBookingFee,
+  findSettledFeeReceipt,
   settleBookingFee,
   settlementIdempotencyKey,
 } from '../../../services/x402-settlement.service'
+import { setPaymentResponseHeader } from '../../../lib/x402-receipt'
 import {
   AuthError,
   ConflictError,
@@ -39,6 +41,14 @@ export async function createBookingHandler(
     }
 
     const x402 = req.x402
+
+    // A retry with a proof this user already paid with gets its receipt back,
+    // even when the booking is returned without reaching the fee step. A new
+    // proof sent for an already converted hold is never charged: no receipt.
+    if (x402?.paymentHeader) {
+      const settled = await findSettledFeeReceipt(x402.paymentHeader, x402.amountUsdc, ctx.uid)
+      if (settled) setPaymentResponseHeader(res, settled, x402.network)
+    }
 
     const result = await createAgentBooking({
       userId: ctx.uid,
@@ -76,6 +86,7 @@ export async function createBookingHandler(
           userId: ctx.uid,
           tenantId: ctx.tenantId,
         })
+        setPaymentResponseHeader(res, receipt, x402.network)
         return {
           reused: receipt.reused,
           reservationId: receipt.reservationId,

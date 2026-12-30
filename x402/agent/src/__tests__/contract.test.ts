@@ -321,7 +321,7 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
   }
 
   // x402-settlement.service
-  if (sql.startsWith('select status, tx_hash, hold_id, reservation_id, updated_at from safetrust.x402_settlements')) {
+  if (sql.startsWith('select status, tx_hash, network, payer_address, user_id, hold_id, reservation_id, updated_at from safetrust.x402_settlements')) {
     const row = mockDb.settlements.get(params[0]);
     return rows(row ? [row] : []);
   }

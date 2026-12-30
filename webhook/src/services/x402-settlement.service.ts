@@ -2,6 +2,7 @@
 
 import crypto from 'crypto'
 import db, { Queryable } from '../db/pool'
+import { formatUsdcPrice } from '../lib/usdc-price'
 import { logger } from '../middleware/logger'
 import {
   getX402Engine,
@@ -46,6 +47,8 @@ export interface X402SettlementInput {
 export interface X402SettlementReceipt {
   idempotencyKey: string
   transactionHash: string | null
+  network: string | null
+  payer: string | null
   /** True when a previously confirmed settlement was reused. */
   reused: boolean
   /**
@@ -58,14 +61,30 @@ export interface X402SettlementReceipt {
 interface SettlementRow {
   status: string
   tx_hash: string | null
+  network: string | null
+  payer_address: string | null
+  user_id: string | null
   hold_id: string | null
   reservation_id: string | null
   updated_at: Date | string
 }
 
+/** Receipt of a row that settled earlier: nothing is charged again. */
+function reusedReceipt(idempotencyKey: string, row: SettlementRow): X402SettlementReceipt {
+  return {
+    idempotencyKey,
+    transactionHash: row.tx_hash,
+    network: row.network ?? null,
+    payer: row.payer_address ?? null,
+    reused: true,
+    reservationId: row.reservation_id,
+  }
+}
+
 /**
  * Stable key for a payment attempt: the same signed header always maps to the
- * same settlement record, so retries reuse the confirmed result.
+ * same settlement record, so retries reuse the confirmed result. Whole-cent
+ * amounts keep the two-decimal prefix that already settled rows were keyed with.
  */
 export function settlementIdempotencyKey(
   paymentHeader: string,
@@ -73,7 +92,7 @@ export function settlementIdempotencyKey(
 ): string {
   return crypto
     .createHash('sha256')
-    .update(`${amountUsdc.toFixed(2)}:${paymentHeader}`)
+    .update(`${formatUsdcPrice(amountUsdc)}:${paymentHeader}`)
     .digest('hex')
 }
 
@@ -148,12 +167,29 @@ async function findSettlement(
   client: Queryable = db
 ): Promise<SettlementRow | undefined> {
   const result = await client.query<SettlementRow>(
-    `SELECT status, tx_hash, hold_id, reservation_id, updated_at
+    `SELECT status, tx_hash, network, payer_address, user_id,
+            hold_id, reservation_id, updated_at
        FROM safetrust.x402_settlements
       WHERE idempotency_key = $1`,
     [idempotencyKey]
   )
   return result.rows[0]
+}
+
+/**
+ * Receipt of a proof that already settled for this user, whatever it paid for.
+ * A proof that settled for someone else is reported like an unknown one, so a
+ * copied proof reveals nothing and authorizes nothing.
+ */
+export async function findSettledFeeReceipt(
+  paymentHeader: string,
+  amountUsdc: number,
+  userId: string
+): Promise<X402SettlementReceipt | undefined> {
+  const idempotencyKey = settlementIdempotencyKey(paymentHeader, amountUsdc)
+  const row = await findSettlement(idempotencyKey)
+  if (row?.status !== 'settled' || row.user_id !== userId) return undefined
+  return reusedReceipt(idempotencyKey, row)
 }
 
 export interface SettledBookingFeeBinding {
@@ -316,12 +352,7 @@ export async function settleBookingFee(
   if (existing?.status === 'settled') {
     assertHoldBinding(existing, holdId)
     logger.info('x402.settlement_reused', { idempotencyKey, purpose })
-    return {
-      idempotencyKey,
-      transactionHash: existing.tx_hash,
-      reused: true,
-      reservationId: existing.reservation_id,
-    }
+    return reusedReceipt(idempotencyKey, existing)
   }
 
   if (isFreshPending(existing)) {
@@ -380,12 +411,7 @@ export async function settleBookingFee(
       if (current?.status === 'settled') {
         assertHoldBinding(current, holdId)
         logger.info('x402.settlement_reused', { idempotencyKey, purpose })
-        return {
-          idempotencyKey,
-          transactionHash: current.tx_hash,
-          reused: true,
-          reservationId: current.reservation_id,
-        }
+        return reusedReceipt(idempotencyKey, current)
       }
       throw new ConflictError('Payment settlement is already in progress', {
         code: 'settlement_pending',
@@ -421,12 +447,7 @@ export async function settleBookingFee(
       const concurrent = await findSettlement(idempotencyKey)
       if (concurrent?.status === 'settled') {
         assertHoldBinding(concurrent, holdId)
-        return {
-          idempotencyKey,
-          transactionHash: concurrent.tx_hash,
-          reused: true,
-          reservationId: concurrent.reservation_id,
-        }
+        return reusedReceipt(idempotencyKey, concurrent)
       }
       throw new ConflictError('Payment settlement is already in progress', {
         code: 'settlement_pending',
@@ -492,5 +513,12 @@ export async function settleBookingFee(
   )
 
   logger.info('x402.settled', { idempotencyKey, purpose, transactionHash })
-  return { idempotencyKey, transactionHash, reused: false, reservationId: null }
+  return {
+    idempotencyKey,
+    transactionHash,
+    network: input.network || outcome.network || null,
+    payer: input.payer ?? null,
+    reused: false,
+    reservationId: null,
+  }
 }

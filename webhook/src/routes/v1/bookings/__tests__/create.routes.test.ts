@@ -1,11 +1,14 @@
 import express from 'express'
 import request from 'supertest'
+import { x402Client } from '@x402/core/client'
+import { x402HTTPClient } from '@x402/core/http'
 
 const mockQuery = jest.fn()
 const mockWithTransaction = jest.fn()
 const mockSettleBookingFee = jest.fn()
 const mockBindSettlementToReservation = jest.fn()
 const mockFindSettledBookingFee = jest.fn()
+const mockFindSettledFeeReceipt = jest.fn()
 const mockAssertDepositWithinLimit = jest.fn()
 
 jest.mock('../../../../services/x402-settlement.service', () => ({
@@ -14,6 +17,7 @@ jest.mock('../../../../services/x402-settlement.service', () => ({
   bindSettlementToReservation: (...args: unknown[]) =>
     mockBindSettlementToReservation(...args),
   findSettledBookingFee: (...args: unknown[]) => mockFindSettledBookingFee(...args),
+  findSettledFeeReceipt: (...args: unknown[]) => mockFindSettledFeeReceipt(...args),
 }))
 
 jest.mock('../../../../db/pool', () => ({
@@ -45,6 +49,13 @@ import { setX402Engine } from '../../../../middleware/x402-payment.middleware'
 const APT_ID = '11111111-1111-4111-8111-111111111111'
 const HOLD_ID = '22222222-2222-4222-8222-222222222222'
 
+/** Decode the receipt the way an SDK client does. */
+function receiptOf(res: request.Response) {
+  return new x402HTTPClient(new x402Client()).getPaymentSettleResponse(
+    (name) => res.headers[name.toLowerCase()]
+  )
+}
+
 function app(uid: string | null, actor?: 'user' | 'agent') {
   const a = express()
   a.use(express.json())
@@ -72,6 +83,7 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     })
     mockBindSettlementToReservation.mockResolvedValue(undefined)
     mockFindSettledBookingFee.mockResolvedValue(undefined)
+    mockFindSettledFeeReceipt.mockResolvedValue(undefined)
     mockAssertDepositWithinLimit.mockResolvedValue(undefined)
     process.env.X402_ENABLED = 'true'
     process.env.SAFETRUST_PLATFORM_WALLET = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
@@ -421,6 +433,10 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
       deposit: '50.00',
       asset: 'USDC',
       unsigned_xdr: expect.any(String),
+    })
+    // The stubbed receipt has no network: the verified one is used.
+    expect(receiptOf(res)).toEqual({
+      success: true, transaction: 'settlement-tx-hash', network: 'stellar:testnet',
     })
     expect(mockWithTransaction).toHaveBeenCalledTimes(1)
     expect(mockSettleBookingFee).toHaveBeenCalledTimes(1)
@@ -954,5 +970,63 @@ describe('v1 create booking route (POST /api/v1/bookings) - Issue #778', () => {
     expect(res.body.code).toBe('settlement_reservation_mismatch')
     expect(mockSettleBookingFee).not.toHaveBeenCalled()
     expect(mockWithTransaction).not.toHaveBeenCalled()
+  })
+
+  describe('PAYMENT-RESPONSE receipt on retry', () => {
+    // clearAllMocks keeps unused mockResolvedValueOnce rows from earlier tests.
+    beforeEach(() => mockQuery.mockReset())
+
+    const settled = {
+      idempotencyKey: 'payment-key',
+      transactionHash: 'booking-tx',
+      network: 'stellar:testnet',
+      payer: 'GPAYER',
+      reused: true,
+      reservationId: null,
+    }
+    const mockConvertedHold = () =>
+      mockQuery.mockResolvedValueOnce({
+        rows: [{
+          id: HOLD_ID, tenant_id: 'safetrust', apartment_id: APT_ID, user_id: 'agent-1',
+          status: 'converted', expires_at: new Date(Date.now() + 600000), is_expired: false,
+          reservation_id: 'res-1', contract_id: 'C1', unsigned_xdr: 'XDR', quote_deposit: '50.00',
+        }],
+      })
+    const retry = () =>
+      request(app('agent-1')).post('/api/v1/bookings').set('payment-signature', 'proof').send({ hold_id: HOLD_ID })
+    /** The facilitator refuses a proof that was already spent. */
+    const rejectReplay = () =>
+      setX402Engine({
+        validateX402Payment: () => JSON.stringify({ is_valid: false, invalid_reason: 'replayed' }),
+      })
+
+    it('sends no receipt for a converted hold when the new proof was not charged', async () => {
+      mockConvertedHold()
+      const res = await retry()
+      expect(res.status).toBe(200)
+      expect(res.headers['payment-response']).toBeUndefined()
+      expect(mockSettleBookingFee).not.toHaveBeenCalled()
+    })
+
+    it('lets the payer retry a spent proof and repeats its transaction hash', async () => {
+      rejectReplay()
+      mockFindSettledFeeReceipt.mockResolvedValue(settled)
+      mockConvertedHold()
+      const res = await retry()
+      expect(res.status).toBe(200)
+      expect(receiptOf(res)).toEqual({
+        success: true, transaction: 'booking-tx', network: 'stellar:testnet', payer: 'GPAYER',
+      })
+      expect(mockFindSettledFeeReceipt).toHaveBeenCalledWith('proof', 0.1, 'agent-1')
+      expect(mockSettleBookingFee).not.toHaveBeenCalled()
+    })
+
+    it('still answers 402 for a rejected proof this user did not settle', async () => {
+      rejectReplay()
+      const res = await retry()
+      expect(res.status).toBe(402)
+      expect(res.headers['payment-response']).toBeUndefined()
+      expect(mockQuery).not.toHaveBeenCalled()
+    })
   })
 })

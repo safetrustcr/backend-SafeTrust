@@ -13,6 +13,7 @@ import {
   exceedsUsdcLimit,
   getAgentSpendingLimits,
 } from '../services/agent-spending-limits.service'
+import { toX402Price, usdcPriceToBaseUnits } from '../lib/usdc-price'
 import { logger } from './logger'
 
 export interface X402SettlementResult {
@@ -70,7 +71,7 @@ export async function requirementsFor(amountUsdc: number): Promise<PaymentRequir
       {
         scheme: 'exact',
         payTo: config.payTo,
-        price: `$${amountUsdc.toFixed(2)}`,
+        price: toX402Price(amountUsdc),
         network: config.network,
       },
     ],
@@ -85,7 +86,7 @@ function buildResourceInfo(req: Request, amountUsdc: number) {
   const url = host ? `${protocol}://${host}${path}` : path
   return {
     url,
-    description: `SafeTrust x402 payment ($${amountUsdc.toFixed(2)} USDC)`,
+    description: `SafeTrust x402 payment (${toX402Price(amountUsdc)} USDC)`,
     mimeType: 'application/json',
   }
 }
@@ -225,7 +226,9 @@ export interface X402Context {
  */
 export type SettledProofRecovery = (
   paymentHeader: string,
-  amountUsdc: number
+  amountUsdc: number,
+  /** Verified session of the caller; undefined on public routes. */
+  context?: { uid: string; tenantId: string }
 ) => Promise<{ payer?: string | null; amountUsdc: number; network: string } | null>
 
 export interface X402PaymentOptions {
@@ -307,8 +310,11 @@ export function requireAgentPerCallLimit(amountUsdc: number): RequestHandler {
 }
 
 export const requireX402Payment =
-  (amountUsdc: number, options: X402PaymentOptions = {}) =>
-  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  (amountUsdc: number, options: X402PaymentOptions = {}) => {
+  // Fail at startup, when routes are registered, instead of on a paid request.
+  usdcPriceToBaseUnits(amountUsdc)
+
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (process.env.X402_ENABLED !== 'true') {
       requireX402Enabled(req, res, next)
       return
@@ -384,7 +390,7 @@ export const requireX402Payment =
 
       if (!result.is_valid) {
         const recovered = options.recoverSettledProof
-          ? await options.recoverSettledProof(paymentHeader, amountUsdc)
+          ? await options.recoverSettledProof(paymentHeader, amountUsdc, req.context)
           : null
         if (recovered) {
           req.x402 = { ...recovered, paymentHeader }
@@ -422,3 +428,4 @@ export const requireX402Payment =
       res.status(500).json({ error: 'Payment validation failed' })
     }
   }
+}

@@ -1,5 +1,7 @@
 import express from 'express'
 import request from 'supertest'
+import { x402Client } from '@x402/core/client'
+import { x402HTTPClient } from '@x402/core/http'
 
 const mockQuery = jest.fn()
 jest.mock('../../../../db/pool', () => ({
@@ -14,10 +16,12 @@ jest.mock('../../../../repositories/hold.repository', () => ({
 
 const mockSettleBookingFee = jest.fn()
 const mockFindSettledHoldFee = jest.fn()
+const mockFindSettledFeeReceipt = jest.fn()
 const mockPostAgentHoldPlacedMessage = jest.fn()
 jest.mock('../../../../services/x402-settlement.service', () => ({
   settleBookingFee: (...a: unknown[]) => mockSettleBookingFee(...a),
   findSettledHoldFee: (...a: unknown[]) => mockFindSettledHoldFee(...a),
+  findSettledFeeReceipt: (...a: unknown[]) => mockFindSettledFeeReceipt(...a),
 }))
 
 jest.mock('../../../../services/agent-event-message.service', () => ({
@@ -74,6 +78,13 @@ function holdRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
+/** Decode the receipt the way an SDK client does. */
+function receiptOf(res: request.Response) {
+  return new x402HTTPClient(new x402Client()).getPaymentSettleResponse(
+    (name) => res.headers[name.toLowerCase()]
+  )
+}
+
 function app(uid: string | null, actor?: 'user' | 'agent', agentWallet?: string) {
   const a = express()
   a.use(express.json())
@@ -95,6 +106,7 @@ describe('v1 booking holds routes', () => {
       validateX402Payment: () => JSON.stringify({ is_valid: true, payer_address: 'GPAYER', amount_usdc: 0.01, network: 'stellar:testnet' }),
     })
     mockFindSettledHoldFee.mockResolvedValue(undefined)
+    mockFindSettledFeeReceipt.mockResolvedValue(undefined)
     mockPostAgentHoldPlacedMessage.mockResolvedValue(null)
   })
 
@@ -418,5 +430,59 @@ describe('v1 booking holds routes', () => {
     mockQuery.mockResolvedValueOnce({ rows: [{ user_id: 'u1', status: 'active' }] }).mockResolvedValueOnce({ rowCount: 1, rows: [] })
     const res = await request(app('u1')).delete('/api/v1/bookings/hold/22222222-2222-4222-8222-222222222222')
     expect(res.status).toBe(204)
+  })
+
+  describe('PAYMENT-RESPONSE receipt', () => {
+    const settled = {
+      idempotencyKey: 'k', transactionHash: 'hold-tx', network: 'stellar:testnet', payer: 'GPAYER',
+    }
+    const expected = {
+      success: true, transaction: 'hold-tx', network: 'stellar:testnet', payer: 'GPAYER',
+    }
+    const created = {
+      id: 'h1', expires_at: LIVE_EXPIRY, quote_deposit: '45', asset_code: 'USDC', price_total: '150.00',
+    }
+    const pay = () =>
+      request(app('u1')).post('/api/v1/bookings/hold').set('payment-signature', 'abc').send(body)
+
+    it('is returned for a paid hold', async () => {
+      mockCreate.mockResolvedValue(created)
+      mockSettleBookingFee.mockResolvedValue({ ...settled, reused: false })
+      mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+      const res = await pay()
+      expect(res.status).toBe(201)
+      expect(receiptOf(res)).toEqual(expected)
+    })
+
+    it('is still returned when the paid hold cannot be activated yet', async () => {
+      mockCreate.mockResolvedValue(created)
+      mockSettleBookingFee.mockResolvedValue({ ...settled, reused: false })
+      mockQuery.mockResolvedValue({ rowCount: 0, rows: [] })
+      const res = await pay()
+      expect(res.status).toBe(503)
+      expect(receiptOf(res)).toEqual(expected)
+    })
+
+    it('repeats the same transaction hash on retry without charging', async () => {
+      mockFindSettledHoldFee.mockResolvedValueOnce({ idempotencyKey: 'k', holdId: 'h1' })
+      mockFindSettledFeeReceipt.mockResolvedValueOnce({ ...settled, reused: true })
+      mockQuery.mockResolvedValueOnce({ rows: [holdRow({ status: 'active' })] })
+      const res = await pay()
+      expect(res.status).toBe(201)
+      expect(receiptOf(res)).toEqual(expected)
+      expect(mockFindSettledFeeReceipt).toHaveBeenCalledWith('abc', 0.01, 'u1')
+      expect(mockSettleBookingFee).not.toHaveBeenCalled()
+    })
+
+    it('is absent when settlement is declined', async () => {
+      mockCreate.mockResolvedValue(created)
+      mockSettleBookingFee.mockRejectedValueOnce(
+        new PaymentRequiredError('declined', { code: 'settlement_failed' })
+      )
+      mockQuery.mockResolvedValue({ rowCount: 1, rows: [] })
+      const res = await pay()
+      expect(res.status).toBe(402)
+      expect(res.headers['payment-response']).toBeUndefined()
+    })
   })
 })
