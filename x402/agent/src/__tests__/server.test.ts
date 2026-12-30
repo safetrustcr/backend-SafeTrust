@@ -49,7 +49,7 @@ describe('MCP Booking Agent Server', () => {
           name: 'Villa Arenal Vista',
           propertyType: 'house',
           nightlyPrice: '50.00',
-        }]));
+        }], true));
       }
       if (url.endsWith('/api/v1/bookings/b1/submit')) {
         return jsonResponse(submitBody({ reservationId: 'b1', contractId }));
@@ -150,7 +150,7 @@ describe('MCP Booking Agent Server', () => {
     expect(searchUrl?.searchParams.get('check_out')).toBe('2099-12-20');
     expect(searchUrl?.searchParams.get('guests')).toBe('4');
     expect(searchUrl?.searchParams.get('property_type')).toBe('house,cottage');
-    expect(searchUrl?.searchParams.get('max_price')).toBe('100');
+    expect(searchUrl?.searchParams.get('max_price')).toBe('100.00');
     expect(searchUrl?.searchParams.get('max_total_price')).toBe('200.00');
     expect(searchUrl?.searchParams.get('min_price')).toBe('20.00');
     expect(searchUrl?.searchParams.get('pet_friendly')).toBe('true');
