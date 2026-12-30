@@ -151,7 +151,7 @@ async function mockQuery(rawSql: string, params: any[] = []): Promise<{ rows: Ro
 
   // property.repository: search
   if (sql.includes('safetrust.search_apartments(')) {
-    const [, , maxPrice, guests, minBedrooms, checkIn, checkOut, , limit, offset] = params;
+    const [, , maxPrice, guests, minBedrooms, checkIn, checkOut, , , , limit, offset] = params;
     const list = [...mockDb.apartments.values()]
       .filter((a) => a.max_guests == null || a.max_guests >= guests)
       .filter((a) => minBedrooms == null || (a.bedrooms ?? 0) >= minBedrooms)
