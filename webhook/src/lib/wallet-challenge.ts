@@ -20,10 +20,14 @@ export function requireWalletChallengeConfig(): WalletChallengeConfig {
 }
 
 async function isSingleSignerAccount(address: string, network: string): Promise<boolean> {
+  if (network !== 'mainnet' && network !== 'testnet') {
+    throw new Error('Unsupported Stellar network')
+  }
   const horizon = network === 'mainnet'
     ? 'https://horizon.stellar.org'
     : 'https://horizon-testnet.stellar.org'
-  const response = await fetch(`${horizon}/accounts/${address}`)
+  const accountPath = `/accounts/${encodeURIComponent(address)}`
+  const response = await fetch(new URL(accountPath, horizon).toString())
   if (response.status === 404) return false
   if (!response.ok) throw new Error('Stellar account lookup failed')
   const account = await response.json() as {

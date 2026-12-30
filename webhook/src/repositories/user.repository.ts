@@ -14,9 +14,10 @@ interface UserRoleRow extends QueryResultRow {
   role: UserRole
 }
 
+// Wallet accounts have no email claim, so a missing email keeps the stored one.
 const RECONCILE_USER_SQL = `
   UPDATE safetrust.users
-  SET last_seen = NOW(), email = $2, firebase_uid = $1
+  SET last_seen = NOW(), email = COALESCE($2, email), firebase_uid = $1
   WHERE id = $1 OR firebase_uid = $1
   RETURNING id, firebase_uid, email, last_seen
 `

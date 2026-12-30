@@ -1,6 +1,7 @@
 import { Keypair } from '@stellar/stellar-sdk';
 import {
   SESSION_REFRESH_MARGIN_MS,
+  SESSION_RETRY_DELAY_MS,
   WALLET_SESSION_PURPOSE,
   WalletSession,
 } from '../wallet-session';
@@ -107,6 +108,35 @@ describe('WalletSession', () => {
     expect(await session.getToken()).toBe('id-1');
     now += 60_000;
     await expect(session.getToken()).rejects.toThrow('token refresh: network error');
+  });
+
+  it('waits before it retries a failed refresh', async () => {
+    const { session, calls, state } = setup();
+    await session.getToken();
+    const refresh = state.refresh;
+    state.refresh = async () => json({}, 503);
+    now += HOUR_MS - SESSION_REFRESH_MARGIN_MS;
+    expect(await Promise.all([session.getToken(), session.getToken()])).toEqual(['id-1', 'id-1']);
+    now += SESSION_RETRY_DELAY_MS - 1;
+    expect(await session.getToken()).toBe('id-1');
+    expect(calls.slice(3)).toEqual(['refresh refresh-1']);
+
+    state.refresh = refresh;
+    now += 1;
+    expect(await session.getToken()).toBe('id-2');
+    expect(calls.slice(3)).toEqual(['refresh refresh-1', 'refresh refresh-1']);
+  });
+
+  it('does not reuse an expired token while waiting to retry', async () => {
+    const { session, state } = setup();
+    await session.getToken();
+    const refresh = state.refresh;
+    state.refresh = async () => json({}, 503);
+    now += HOUR_MS - 1_000;
+    expect(await session.getToken()).toBe('id-1');
+    state.refresh = refresh;
+    now += 1_000;
+    expect(await session.getToken()).toBe('id-2');
   });
 
   it.each([

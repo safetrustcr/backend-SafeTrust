@@ -23,6 +23,17 @@ describe('syncUser repository', () => {
     )
   })
 
+  it('keeps the stored email when the token has none', async () => {
+    const user = { id: 'agent_1', firebase_uid: 'agent_1', email: 'agent_1@wallet.invalid' }
+    ;(query as jest.Mock).mockResolvedValueOnce({ rows: [user] })
+
+    await expect(syncUser('agent_1', undefined)).resolves.toEqual(user)
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('email = COALESCE($2, email)'),
+      ['agent_1', undefined]
+    )
+  })
+
   it('recovers a concurrent insert from the existing-user fallback query', async () => {
     const user = {
       id: 'firebase-user',
