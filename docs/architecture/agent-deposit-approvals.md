@@ -71,15 +71,27 @@ the deposit there, or by having the escrow contract accept only a signature the
 agent cannot produce. Until then, this feature is a guardrail on the SafeTrust
 API surface, not a cryptographic guarantee.
 
-## Agent sessions are not provisioned yet
+## Agents on their own account
+
+An agent that signs in with only its wallet (#923) is an agent session on its
+own account, `agent_<sha256(wallet)>`. It needs no approval to submit a deposit:
+the guest on the reservation is the agent, the deposit comes from its own
+wallet, and there is no other user who could answer. Asking for one is refused
+with `409 approval_not_required`. The agent spending limits still apply.
+
+The exemption needs the session uid to be the hash of the wallet in the same
+verified token (`isAgentOwnAccount`), so it cannot be used on a person's account.
+
+## Delegated agent sessions are not provisioned yet
 
 The backend classifies a caller as an agent only from the verified Firebase claim
 `actor: "agent"` (`middleware/auth.middleware.ts`), never from a header or body
 field, and approvals are always bound to the guest on the reservation
-(`agent_approval_requests.user_id = reservations.guest_id`). What is missing is a
-way to *mint* that session: `services/claims.ts` writes only the Hasura role
-claims and no code path issues `actor`, so today an agent session can only be
-produced by an operator setting the claim by hand. That leaves a real limitation
+(`agent_approval_requests.user_id = reservations.guest_id`). Wallet sign-in
+mints that claim only for the agent's own account. What is missing is a way to
+mint a session that acts on a *guest's* account: today that can only be produced
+by an operator setting the claim by hand, with an active `agent_wallet_links`
+row for the wallet. That leaves a real limitation
 this PR does not close:
 
 - an agent holding the guest's plain Firebase ID token is classified as `user`,

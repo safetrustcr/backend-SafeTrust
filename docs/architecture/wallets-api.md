@@ -146,6 +146,7 @@ An agent that holds only a Stellar key can open its own SafeTrust session. Both 
 - **Single use, five minutes.** A challenge is deleted when it is redeemed, in the same transaction that creates the account.
 - **Bound to its context.** The signed text names the wallet, tenant, domain (`WALLET_CHALLENGE_DOMAIN`) and network. Its purpose is `SafeTrust agent sign-in`, so a wallet-linking or agent-link signature is not accepted here, or the reverse.
 - **Single-signer accounts only.** The account must exist on the network (be funded) and be controlled by its own key alone.
+- **Marked as an agent.** The ID token carries the claims `actor: "agent"` and `wallet`, so `req.context.actor` is `agent` and `req.context.agentWallet` is the wallet. Holds and bookings are recorded with `created_via = 'agent'`, and the agent spending limits apply (the platform defaults, because an agent session cannot change them).
 - **Guest only.** The account is `agent_<sha256(address)>` and gets the `guest` role. If it ever has any other set of roles, sign-in is refused.
 - **Never a person's account.** Sign-in is refused with `409 WALLET_BELONGS_TO_ACCOUNT` when the wallet is registered to another account, is an active agent wallet of one, or is a person's own website sign-in. Opening that account would give anyone holding the wallet key access to all of it.
 
