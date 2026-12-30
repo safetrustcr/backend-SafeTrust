@@ -132,7 +132,7 @@ rows to a user through `x402_settlements.user_id` is the change described in
 column exists the guest filter goes through the hold.
 
 `metadata/tenants/*/databases/tables` is checked by
-`scripts/check-metadata-permissions.mjs` in CI: a table file missing from
+`scripts/check-metadata-permissions.mts` in CI: a table file missing from
 `tables.yaml`, a write permission on a read-only table, a hidden column leaking
 into a guest select, or a guest filter that is not exactly
 `hold.user_id = X-Hasura-User-Id` fails the `Hasura Metadata Permissions` job.
@@ -145,5 +145,5 @@ The agent approval and spending-limit tables (`agent_approval_requests`,
 `agent_spending_limits`) are not tracked yet because their migrations land with
 [#943](https://github.com/safetrustcr/backend-SafeTrust/issues/943) and
 [#944](https://github.com/safetrustcr/backend-SafeTrust/issues/944). They are
-added to the same rules in `scripts/check-metadata-permissions.mjs` (guest
+added to the same rules in `scripts/check-metadata-permissions.mts` (guest
 select only, no `claim_token`, no writes) in the follow-up that tracks them.
