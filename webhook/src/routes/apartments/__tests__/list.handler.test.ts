@@ -113,6 +113,25 @@ describe('apartments/list.handler', () => {
     expect(createApartmentRecord).toHaveBeenLastCalledWith(expect.objectContaining({ warrantyDeposit }))
   })
 
+  it.each([17.455, '17.455', 0.001, 0, -5, 'abc'])('rejects a %p nightly price', async (pricePerNight) => {
+    const body = { name: 'Loft', location: 'Downtown', pricePerNight }
+    expect(createApartmentSchema.safeParse(body).success).toBe(false)
+    const res = makeResponse()
+    await runHandler(createApartment, { user: { uid: 'owner-1' }, body } as unknown as AuthenticatedRequest, res)
+    expect(res.status).toHaveBeenCalledWith(400)
+    expect(createApartmentRecord).not.toHaveBeenCalled()
+  })
+
+  it('defaults the deposit to exactly two nights of a price with cents', async () => {
+    ;(createApartmentRecord as jest.Mock).mockResolvedValue({ id: 'apt-1' })
+    await runHandler(createApartment, {
+      user: { uid: 'owner-1' }, body: { name: 'Loft', location: 'Downtown', pricePerNight: '17.46' },
+    } as AuthenticatedRequest, makeResponse())
+    expect(createApartmentRecord).toHaveBeenCalledWith(expect.objectContaining({
+      price: 17.46, warrantyDeposit: 34.92,
+    }))
+  })
+
   it.each([9.99, 5000.01, '20.123', null])('rejects a %p deposit', async (securityDeposit) => {
     ;(createApartmentRecord as jest.Mock).mockClear()
     const body = { name: 'Loft', location: 'Downtown', pricePerNight: 35, securityDeposit }

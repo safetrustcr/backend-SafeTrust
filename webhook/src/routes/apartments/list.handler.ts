@@ -9,6 +9,7 @@ import {
   listApartments as findApartments,
 } from '../../repositories/apartment.repository'
 import { DEPOSIT_ERROR, defaultDeposit, isValidDeposit } from '../../lib/deposit'
+import { isPositiveCentAmount } from '../../lib/usdc-amount'
 
 /**
  * Format apartment entity so decimal columns (price, warranty_deposit) from pg driver are converted to numbers,
@@ -164,10 +165,10 @@ export const createApartment = async (
     throw new ValidationError('Missing required fields: name, location, pricePerNight')
   }
 
-  const parsedPrice = Number(pricePerNight)
-  if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-    throw new ValidationError('Invalid pricePerNight')
+  if (!isPositiveCentAmount(pricePerNight)) {
+    throw new ValidationError('Invalid pricePerNight. Must be a positive amount with at most two decimals')
   }
+  const parsedPrice = Number(pricePerNight)
 
   if (securityDeposit !== undefined && !isValidDeposit(securityDeposit)) {
     throw new ValidationError(`Invalid securityDeposit. ${DEPOSIT_ERROR}`)
