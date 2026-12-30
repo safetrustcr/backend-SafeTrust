@@ -128,6 +128,24 @@ The booking is created from the hold's own stay. `property_id`, `check_in`, `che
 }
 ```
 
+#### Payment receipt (`PAYMENT-RESPONSE`)
+
+When the fee is settled, this endpoint and `POST /api/v1/bookings/hold` return the standard x402 v2 receipt in the `PAYMENT-RESPONSE` header, as base64 JSON. Decode it with `x402HTTPClient.getPaymentSettleResponse`:
+```json
+{
+  "success": true,
+  "transaction": "3a1f...",
+  "network": "stellar:testnet",
+  "payer": "GB7T..."
+}
+```
+
+- **Errors after payment**: the receipt is sent as soon as the fee settles, so an error response can carry it too. It means the fee was charged: retry with the same proof instead of paying again.
+- **Retries**: the user who paid can retry with the same proof. The response repeats the same transaction hash and nothing is charged.
+- **No receipt**: the header is absent when nothing was charged, for example when a new proof is sent for a hold that was already converted.
+
+Browser clients on an allowed origin can read both `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE`.
+
 **`402 Payment Required`** (Missing or invalid x402 payment proof for the $0.10 booking fee, or settlement was not confirmed)
 
 The booking fee must be **settled**, not merely verified, before the reservation is created. If the facilitator declines settlement the booking fails and no reservation or escrow is created:

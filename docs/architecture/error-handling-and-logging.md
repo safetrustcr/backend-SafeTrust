@@ -161,6 +161,7 @@ protect those routes.
 for example `https://app.safetrust.example`, plus any staging origin that calls
 the production API. Each entry must be an exact `scheme://host[:port]` with no
 path, and an invalid entry fails startup. The browser can read the
-`X-Request-Id` response header (`exposedHeaders`). An origin that is not
+`X-Request-Id`, `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` response headers
+(`exposedHeaders`). An origin that is not
 allowed gets no CORS headers, so the browser blocks the response, and the
 server still processes the request normally.

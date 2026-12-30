@@ -12,6 +12,7 @@ const mockSettleX402Payment = jest.fn()
 
 import {
   bindSettlementToReservation,
+  findSettledFeeReceipt,
   paymentProofHash,
   settleBookingFee,
   settlementIdempotencyKey,
@@ -29,6 +30,9 @@ function settledRow(holdId: string | null, reservationId: string | null = null) 
   return {
     status: 'settled',
     tx_hash: 'settled-tx-hash',
+    network: 'stellar:testnet',
+    payer_address: 'GPAYER',
+    user_id: 'guest-1',
     hold_id: holdId,
     reservation_id: reservationId,
     updated_at: new Date(),
@@ -62,6 +66,8 @@ describe('x402 settlement service', () => {
     expect(receipt).toEqual({
       idempotencyKey: settlementIdempotencyKey(PROOF, AMOUNT),
       transactionHash: 'settled-tx-hash',
+      network: 'stellar:testnet',
+      payer: 'GPAYER',
       reused: true,
       reservationId: null,
     })
@@ -345,5 +351,26 @@ describe('x402 settlement service', () => {
       expect(String(sql)).toContain('SET reservation_id = $2')
       expect(params).toEqual(['key-1', RES_ID])
     })
+  })
+})
+
+describe('findSettledFeeReceipt', () => {
+  beforeEach(() => mockQuery.mockReset())
+
+  it('returns the stored receipt to the user who paid', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [settledRow(HOLD_ID)] })
+    await expect(findSettledFeeReceipt(PROOF, AMOUNT, 'guest-1')).resolves.toMatchObject({
+      transactionHash: 'settled-tx-hash', network: 'stellar:testnet', payer: 'GPAYER', reused: true,
+    })
+  })
+
+  it.each([
+    ['another user', settledRow(HOLD_ID), 'guest-2'],
+    ['an unattributed settlement', { ...settledRow(HOLD_ID), user_id: null }, 'guest-1'],
+    ['a pending settlement', { ...settledRow(HOLD_ID), status: 'pending' }, 'guest-1'],
+    ['an unknown proof', undefined, 'guest-1'],
+  ])('returns nothing for %s', async (_name, row, userId) => {
+    mockQuery.mockResolvedValueOnce({ rows: row ? [row] : [] })
+    await expect(findSettledFeeReceipt(PROOF, AMOUNT, userId)).resolves.toBeUndefined()
   })
 })

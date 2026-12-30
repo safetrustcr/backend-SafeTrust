@@ -54,7 +54,11 @@ export function resolveCorsPolicy(env: NodeJS.ProcessEnv = process.env): CorsPol
 }
 
 export function corsOptions(policy: CorsPolicy): CorsOptions {
-  const shared: CorsOptions = { exposedHeaders: ['X-Request-Id'], maxAge: 600 }
+  const shared: CorsOptions = {
+    // The PAYMENT-* headers carry the x402 challenge and settlement receipt.
+    exposedHeaders: ['X-Request-Id', 'PAYMENT-REQUIRED', 'PAYMENT-RESPONSE'],
+    maxAge: 600,
+  }
   switch (policy.kind) {
     case 'any':       return { ...shared, origin: '*' }
     case 'allowlist': return { ...shared, origin: policy.origins }

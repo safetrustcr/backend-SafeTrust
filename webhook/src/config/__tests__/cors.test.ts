@@ -49,10 +49,20 @@ describe('resolveCorsPolicy', () => {
 describe('CORS headers', () => {
   const allowlist = { NODE_ENV: 'production', CORS_ALLOWED_ORIGINS: 'https://app.example.com' }
 
-  it('allows a listed origin and exposes X-Request-Id', async () => {
+  it('allows a listed origin and exposes the request id and x402 headers', async () => {
     const res = await request(appWith(allowlist)).get('/ping').set('Origin', 'https://app.example.com')
     expect(res.headers['access-control-allow-origin']).toBe('https://app.example.com')
-    expect(res.headers['access-control-expose-headers']).toBe('X-Request-Id')
+    expect(res.headers['access-control-expose-headers']).toBe(
+      'X-Request-Id,PAYMENT-REQUIRED,PAYMENT-RESPONSE'
+    )
+  })
+
+  it('exposes the same headers under every policy without widening the origins', () => {
+    const exposedHeaders = ['X-Request-Id', 'PAYMENT-REQUIRED', 'PAYMENT-RESPONSE']
+    expect(corsOptions({ kind: 'none' })).toMatchObject({ origin: false, exposedHeaders })
+    expect(corsOptions({ kind: 'any' })).toMatchObject({ origin: '*', exposedHeaders })
+    expect(corsOptions({ kind: 'allowlist', origins: ['https://app.example.com'] }))
+      .toMatchObject({ origin: ['https://app.example.com'], exposedHeaders })
   })
 
   it('gives an unlisted origin no CORS header, without failing the request', async () => {
