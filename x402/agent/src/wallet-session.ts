@@ -7,6 +7,9 @@ export const WALLET_SESSION_PURPOSE = 'SafeTrust agent sign-in';
 /** Renew the ID token this long before Firebase expires it. */
 export const SESSION_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
+/** After a failed refresh, keep using a still-valid token this long before trying again. */
+export const SESSION_RETRY_DELAY_MS = 30_000;
+
 /** One deadline for a whole sign-in or refresh, so a stalled server cannot hang the agent. */
 export const SESSION_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -70,6 +73,13 @@ interface Tokens {
   refreshToken: string;
   apiKey: string;
   expiresAt: number;
+  /** When to renew: shortly before expiry, or later after a failed refresh. */
+  renewAt: number;
+}
+
+function lifetime(seconds: number): Pick<Tokens, 'expiresAt' | 'renewAt'> {
+  const expiresAt = Date.now() + seconds * 1000;
+  return { expiresAt, renewAt: expiresAt - SESSION_REFRESH_MARGIN_MS };
 }
 
 /**
@@ -100,7 +110,8 @@ export class WalletSession {
 
   /** A valid ID token. Concurrent callers share one sign-in or refresh. */
   public async getToken(): Promise<string> {
-    if (this.tokens && this.tokens.expiresAt - Date.now() > SESSION_REFRESH_MARGIN_MS) {
+    const now = Date.now();
+    if (this.tokens && now < this.tokens.renewAt && now < this.tokens.expiresAt) {
       return this.tokens.idToken;
     }
     this.pending ??= this.renew().finally(() => {
@@ -123,7 +134,10 @@ export class WalletSession {
           error.statusCode < 500 &&
           error.statusCode !== 429;
         // An outage does not end a session that is still valid.
-        if (!rejected && current.expiresAt > Date.now()) return current.idToken;
+        if (!rejected && current.expiresAt > Date.now()) {
+          current.renewAt = Date.now() + SESSION_RETRY_DELAY_MS;
+          return current.idToken;
+        }
         if (!rejected) throw error;
         this.tokens = null;
       }
@@ -161,7 +175,7 @@ export class WalletSession {
       idToken: issued.idToken,
       refreshToken: issued.refreshToken,
       apiKey: firebaseApiKey,
-      expiresAt: Date.now() + issued.expiresIn * 1000,
+      ...lifetime(issued.expiresIn),
     };
   }
 
@@ -177,7 +191,7 @@ export class WalletSession {
       idToken: renewed.id_token,
       refreshToken: renewed.refresh_token,
       apiKey: current.apiKey,
-      expiresAt: Date.now() + renewed.expires_in * 1000,
+      ...lifetime(renewed.expires_in),
     };
   }
 

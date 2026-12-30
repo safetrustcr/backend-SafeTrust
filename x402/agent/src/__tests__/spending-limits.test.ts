@@ -251,6 +251,35 @@ describe('agent server spending limits (#944)', () => {
       expect(effective.maxFeePerCallUsdc).toBe(0.05);
     });
 
+    it('stops waiting for a slow sign-in without cancelling it', async () => {
+      jest.useFakeTimers();
+      try {
+        const { logger, warn } = captureLogger();
+        const fetchMock = jest.fn();
+        let finishSignIn: (token: string) => void = () => undefined;
+        const signIn = new Promise<string>((resolve) => {
+          finishSignIn = resolve;
+        });
+
+        const loading = loadEffectiveSpendingConfig({
+          baseUrl: 'https://api.safetrust.test',
+          walletSession: { getToken: () => signIn },
+          fetch: fetchMock as unknown as typeof globalThis.fetch,
+          env: {},
+          logger,
+        });
+        await jest.advanceTimersByTimeAsync(5_000);
+
+        expect((await loading).maxFeePerCallUsdc).toBe(0.1);
+        expect(warn.join()).toContain('sign-in timed out');
+        expect(fetchMock).not.toHaveBeenCalled();
+        finishSignIn('late-token');
+        await expect(signIn).resolves.toBe('late-token');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('applies server-lowered limits to the MPP SpendingLedger setup', async () => {
       const { logger } = captureLogger();
       const fetchMock = jest.fn(async () =>

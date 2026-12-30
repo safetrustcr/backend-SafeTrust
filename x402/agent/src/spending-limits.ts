@@ -163,6 +163,19 @@ export interface LoadEffectiveSpendingConfigOptions {
   logger?: SpendingLimitLogger;
 }
 
+/**
+ * Stop waiting for `work` when `signal` aborts. The work itself goes on, so a
+ * slow sign-in still completes for the other users of the shared session.
+ */
+function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  const aborted = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('SafeTrust sign-in timed out')), {
+      once: true,
+    });
+  });
+  return Promise.race([work, aborted]);
+}
+
 async function fetchAgentSpendingLimits(
   options: LoadEffectiveSpendingConfigOptions
 ): Promise<ServerAgentSpendingLimits> {
@@ -173,22 +186,23 @@ async function fetchAgentSpendingLimits(
   const baseUrl = (
     options.baseUrl ?? env.SAFETRUST_API_URL ?? DEFAULT_SAFETRUST_API_URL
   ).replace(/\/+$/, '');
-  const token =
-    (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim() ||
-    (await options.walletSession?.getToken());
-  if (!token) {
-    throw new Error('A SafeTrust session is required to read agent spending limits');
-  }
-
   const doFetch = options.fetch ?? globalThis.fetch;
-  // One deadline covers both the request and reading the response body, so a
-  // server that sends headers and then stalls cannot hang agent startup.
+  // One deadline covers signing in, the request and reading the response body,
+  // so a server that stalls at any point cannot hang agent startup.
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
     SPENDING_LIMITS_REQUEST_TIMEOUT_MS
   );
   try {
+    const token =
+      (options.sessionToken ?? env.SAFETRUST_API_TOKEN ?? '').trim() ||
+      (options.walletSession &&
+        (await beforeAbort(options.walletSession.getToken(), controller.signal)));
+    if (!token) {
+      throw new Error('A SafeTrust session is required to read agent spending limits');
+    }
+
     const response = await doFetch(`${baseUrl}/api/v1/agent/limits`, {
       method: 'GET',
       headers: {
