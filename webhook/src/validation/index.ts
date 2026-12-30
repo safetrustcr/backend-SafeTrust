@@ -47,6 +47,11 @@ export const verifyWalletChallengeSchema = z.object({
 }).passthrough()
 export type VerifyWalletChallengeBody = z.infer<typeof verifyWalletChallengeSchema>
 
+export const verifyWalletSessionSchema = z.object({
+  challengeId: uuid,
+  signature: z.string().regex(/^[a-fA-F0-9]{128}$/),
+})
+
 export const apartmentParamsSchema = z.object({
   id: databaseUuid,
 })

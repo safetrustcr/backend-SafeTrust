@@ -77,6 +77,14 @@ describe('wallets handlers', () => {
     })
   })
 
+  it('protects the sign-in wallet of an agent account', async () => {
+    const uid = `agent_${createHash('sha256').update(WALLET_1).digest('hex')}`
+    const res = makeResponse()
+    await runHandler(unlinkWalletHandler, makeRequest({ address: WALLET_1 }, uid), res)
+    expect(res.status).toHaveBeenCalledWith(409)
+    expect(unlinkUserWallet).not.toHaveBeenCalled()
+  })
+
   it('rejects invalid addresses and the sign-in wallet before unlinking', async () => {
     const invalid = makeResponse()
     await runHandler(unlinkWalletHandler, makeRequest({ address: 'invalid' }), invalid)

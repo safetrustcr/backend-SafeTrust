@@ -11,6 +11,7 @@ import confirmTransactionRoute from './escrows/confirm-transaction.route'
 
 import healthRoutes from './health.route'
 import authRoutes from './auth'
+import walletSessionRoutes from './auth/wallet-session'
 import apartmentRoutes from './apartments'
 import bidRequestsRoute from './bid-requests'
 import reservationsRoute from './reservations'
@@ -41,6 +42,10 @@ router.use('/api/v1/agent-services', v1AgentServicesRoute)
 
 // Apartment reads are optionally x402-paid; writes enforce auth in their router.
 router.use('/api/apartments', publicRateLimit, apartmentRoutes)
+
+// Sign-in with only a Stellar wallet (issue #923): no session exists yet, so it
+// is mounted before the /api authentication boundary.
+router.use('/api/auth/wallet-session', walletSessionRoutes)
 
 // ── 4. Authenticated routes (Firebase auth required) ──────────────────────────
 router.use('/api', apiRouteIpRateLimit, authMiddleware as unknown as RequestHandler, apiRateLimit)
