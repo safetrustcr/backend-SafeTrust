@@ -12,6 +12,9 @@ import { AuthError, ConflictError, ValidationError } from '../../utils/errors'
 
 const VALID_CHAIN_TYPES: readonly ChainType[] = ['ETH', 'STELLAR', 'BSC']
 
+/** Shaped like a Stellar account (G…) or contract (C…), whatever chain the caller names. */
+const STELLAR_ADDRESS_SHAPE = /^[GC][A-Z2-7]{55}$/
+
 export async function syncWalletHandler(
   req: AuthenticatedRequest & { body: Partial<SyncWalletPayload> },
   res: Response
@@ -34,10 +37,9 @@ export async function syncWalletHandler(
   if (typeof is_primary !== 'boolean') {
     throw new ValidationError('is_primary must be a boolean')
   }
-  if (
-    chain_type === 'STELLAR' &&
-    (isStellarAddress(wallet_address) || /^C[A-Z2-7]{55}$/.test(wallet_address))
-  ) {
+  // Addresses are unique across chains, so a Stellar address saved here under
+  // another chain would lock its owner out of wallet sign-in.
+  if (STELLAR_ADDRESS_SHAPE.test(wallet_address)) {
     throw new ValidationError('WALLET_CHALLENGE_REQUIRED', {
       code: 'wallet_challenge_required',
     })
